@@ -160,3 +160,8 @@ pub(super) const FILES: &[Reference] = &[
         ],
     },
 ];
+
+#[rustfmt::skip]
+pub(super) const UNCHANGED_UTILS: &[(&str, &str, u64)] = &[
+    ("e85385d70194efe82cc8a6d0f66f5115", "8bbb98a853748654e802a473bce5e79fd9bd9d04f26270262c2c8edca6545787", 469316),
+];

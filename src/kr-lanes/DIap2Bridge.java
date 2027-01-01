@@ -3,7 +3,6 @@ package kr.danpung.dnative;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.RandomAccessFile;
 
 /**
  * Iap2ServerApp 전용 libDCarPlay.so 브리지. Iap2Service.&lt;clinit&gt;의 loadLibrary("Iap2Acc") 바로 다음 명령어에서
@@ -23,15 +22,13 @@ public final class DIap2Bridge {
 
     static final String PKG = "com.tcc.iap2server";
     static final int BIND_OK = 0, BIND_DEFERRED = 1;
-    private static final long WINDOW_MS = 600000L, HEALTHY_MS = 5000L, RECHECK_MS = 1000L;
     // 같은 프로세스의 스레드끼리 FileChannel.lock() 중첩(OverlappingFileLockException)을 직렬화한다.
     private static final Object FILE_LOCK = new Object();
     private static Platform platform = new Platform();
     private static String boot;
-    private static boolean accLoaded, loaded, bound, deferred, bindFailed, broken, fused, checked, session;
-    private static long lastCheckMs, sessionSinceMono;
-    private static String ownGuard;
-    private static Thread watcher;
+    private static boolean accLoaded, loaded, bound, deferred, bindFailed, broken, fused, checked;
+    private static long lastCheckMs;
+    private static final NativeFiles.Health HEALTH = new NativeFiles.Health(DIap2Bridge.class, FILE_LOCK);
 
     // Android Context 없이 쓰는 경로와 호스트 시험의 주입 지점.
     static class Platform extends NativeFiles {
@@ -49,18 +46,9 @@ public final class DIap2Bridge {
         void unbind() { nativeUnbindIap2Session(); }
     }
 
-    static synchronized void resetForTest(Platform replacement) {
-        platform = replacement;
-        boot = null;
-        accLoaded = loaded = bound = deferred = bindFailed = broken = fused = checked = session = false;
-        lastCheckMs = sessionSinceMono = 0L;
-        ownGuard = null;
-        DIap2Bridge.class.notifyAll();
-    }
-
     /** CarPlay 레일 킬스위치만 본다. 공조 스위치(DCore.off·DClimate.off·dcrash.climate)는 이 앱과 무관하다. */
     static boolean disabled() {
-        return platform.off("D.off") || platform.off("D.off.safemode") || platform.off("DCarPlay.off") || platform.fused("dcrash.carplay", boot);
+        return platform.switchedOff("DCarPlay.off") || platform.fused("dcrash.carplay", boot);
     }
 
     private static boolean identify() throws IOException {
@@ -72,61 +60,14 @@ public final class DIap2Bridge {
         return true;
     }
 
-    // 프로세스 잠금 안에서만 호출한다. 시각 0은 이번 부팅의 세션 퓨즈로 예약한다.
-    private static boolean latchUnclean(long[] guard) throws IOException {
-        if (guard[0] < 2) return false;
-        if (guard[1] != 0) platform.writeMarker("sess_guard", boot + " " + guard[0] + " 0");
-        return true;
-    }
-
-    /** 반드시 프로세스 잠금 안에서 수행한다. DEFERRED면 같은 적재 카운트로 다음 바인딩을 기다린다. */
     private static void bindLocked() throws IOException {
-        String marker = "v=1 boot=" + boot;
-        long[] starts = platform.counter("starts", boot);
-        if (marker.equals(platform.readMarker("loading")) || latchUnclean(platform.counter("sess_guard", boot)) || starts[1] > 2) {
-            fused = loaded;
-            return;
-        }
-        if (!loaded) {
-            long now = platform.now();
-            if (starts[1] == 0 || now < starts[0] || now - starts[0] >= WINDOW_MS) {
-                starts[0] = now;
-                starts[1] = 0;
-            }
-            long count = starts[1] + 1;
-            platform.writeMarker("starts", boot + " " + starts[0] + " " + count);
-            if (count > 2) {
-                return;
-            }
-        }
-        platform.writeMarker("loading", marker);
-        try {
-            if (!loaded) {
-                int abi;
-                try {
-                    abi = platform.loadAbi();
-                } catch (Throwable failure) {
-                    broken = true;
-                    return;
-                }
-                if (abi != 2) {
-                    broken = true;
-                    return;
-                }
-                loaded = true;
-            }
-            int result;
-            try {
-                result = platform.bind();
-            } catch (Throwable failure) {
-                result = -1;
-            }
-            bound = result == BIND_OK;
-            deferred = result == BIND_DEFERRED;
-            if (!bound && !deferred) bindFailed = true;
-        } finally {
-            try { platform.clearMarker("loading"); } catch (IOException ignored) {}
-        }
+        int result=platform.load(FILE_LOCK,boot,loaded,false,true);
+        if(result==NativeFiles.FUSED){fused=loaded;return;}
+        if(result==NativeFiles.BAD_ABI){broken=true;return;}
+        loaded=true;
+        bound=result==BIND_OK;
+        deferred=result==BIND_DEFERRED;
+        bindFailed=result==NativeFiles.BAD_BIND;
     }
 
     private static void unbindLocked() {
@@ -142,7 +83,7 @@ public final class DIap2Bridge {
     private static synchronized boolean enabled(boolean hotPath) {
         if (!accLoaded) return false;
         long now = platform.monoMs();
-        if (hotPath && checked && now >= lastCheckMs && now - lastCheckMs < RECHECK_MS) return bound;
+        if (hotPath && checked && NativeFiles.recent(now, lastCheckMs)) return bound;
         checked = true;
         lastCheckMs = now;
         try {
@@ -155,17 +96,10 @@ public final class DIap2Bridge {
                 unbindLocked();
                 return false;
             }
-            if (bound || bindFailed || session) return bound;
+            if (bound || bindFailed || platform.armed()) return bound;
             // 킬스위치·퓨즈 확인 뒤에만 files/를 만든다(다른 세 브리지와 같은 순서).
             if (!NativeFiles.ownFilesDir(platform.files)) return false;
-            synchronized (FILE_LOCK) {
-                RandomAccessFile guard = platform.guardLock();
-                try {
-                    bindLocked();
-                } finally {
-                    guard.close();
-                }
-            }
+            bindLocked();
         } catch (Throwable failure) {
             if (!loaded) bound = false;
         }
@@ -201,71 +135,16 @@ public final class DIap2Bridge {
     public static synchronized void sessionStart() {
         try {
             if (!enabled(true) || boot == null) return;
-            if (ownGuard != null) {
-                long elapsed = platform.monoMs() - sessionSinceMono;
-                if (elapsed >= 0L && elapsed < HEALTHY_MS) return;
-                // This process survived its own guard: clear it before arming, so it never counts as unclean.
-                clearOwnGuard();
+            platform.confirm(FILE_LOCK);
+            if (platform.armed()) return;
+            if (!platform.armSession(boot,FILE_LOCK)) {
+                fused=true;
+                unbindLocked();
+                return;
             }
-            synchronized (FILE_LOCK) {
-                RandomAccessFile guard = platform.guardLock();
-                try {
-                    long[] previous = platform.counter("sess_guard", boot);
-                    if (latchUnclean(previous)) {
-                        fused = true;
-                        unbindLocked();
-                        return;
-                    }
-                    String marker = boot + " " + (previous[0] + 1) + " " + Math.max(1L, platform.now());
-                    platform.writeMarker("sess_guard", marker);
-                    ownGuard = marker;
-                    session = true;
-                    sessionSinceMono = platform.monoMs();
-                } finally {
-                    guard.close();
-                }
-            }
-            if (watcher == null) {
-                Thread t = new Thread(new Runnable() {
-                    public void run() { watch(); }
-                }, "DIap2-health");
-                t.setDaemon(true);
-                t.start();
-                watcher = t;
-            }
-            DIap2Bridge.class.notifyAll();
+            HEALTH.watch(platform, "DIap2-health");
         } catch (Throwable ignored) {
             // 가드 파일 I/O 실패는 바인딩을 강등하지 않는다.
         }
-    }
-
-    private static void clearOwnGuard() throws IOException {
-        if (ownGuard == null) return;
-        synchronized (FILE_LOCK) {
-            platform.clearMatchingGuard(platform.files, ownGuard);
-        }
-        ownGuard = null;
-        session = false;
-    }
-
-    private static synchronized void watch() {
-        for (;;) {
-            try {
-                if (ownGuard == null) {
-                    DIap2Bridge.class.wait();
-                } else {
-                    long elapsed = Math.max(0L, platform.monoMs() - sessionSinceMono);
-                    if (elapsed >= HEALTHY_MS) clearOwnGuard();
-                    else DIap2Bridge.class.wait(HEALTHY_MS - elapsed);
-                }
-            } catch (Throwable failure) {
-                try { DIap2Bridge.class.wait(RECHECK_MS); } catch (InterruptedException ignored) {}
-            }
-        }
-    }
-
-    /** 호스트 시험: 감시 스레드 없이 5초 생존을 확인한다. */
-    static synchronized void sessionHealthyForTest() throws IOException {
-        if (ownGuard != null && platform.monoMs() - sessionSinceMono >= HEALTHY_MS) clearOwnGuard();
     }
 }

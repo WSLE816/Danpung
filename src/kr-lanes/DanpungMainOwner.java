@@ -20,15 +20,28 @@ public final class DanpungMainOwner {
     static final String ARRIVAL = "sys.danpung.arrive";
     private static String cpArrival;
     private static long serial;
-    // Keep the six-field receipt. Consecutive CP writes use the low 32 bits within one ownership interval.
-    private static final long CP_WRITES = 0xffffffffL;
+    private static boolean nextInterval;
     private static final String[] OWN = new String[3];
-    private static final long[] WRITTEN = new long[3];
     private static final String[] BEFORE = new String[3];
     private static final boolean[] UNPUBLISHED = new boolean[3];
     private static final boolean[] RETIRED = new boolean[3];
 
+    private static final ThreadLocal<int[]> WORK = new ThreadLocal<int[]>();
+
     private DanpungMainOwner() { }
+
+    private static int[] buffer() {
+        int[] row = WORK.get();
+        return row != null ? row : new int[182];
+    }
+
+    // Admission may report a health change through Android properties. An
+    // immediate callback needs a different row until this command returns.
+    private static int call(int op, int[] row, long now, long aux) {
+        WORK.set(null);
+        try { return DLanesBridge.guidance(op, row, now, aux); }
+        finally { WORK.set(row); }
+    }
 
     /** Call only after updateTBTInfo returned successfully, never on formatting. */
     public static synchronized void sent(int role) {
@@ -38,7 +51,7 @@ public final class DanpungMainOwner {
 
     /** A session or receiver can change without a successful main clear. Only the next write publishes it. */
     static synchronized void newCpSession() {
-        serial |= CP_WRITES;
+        nextInterval = true;
     }
 
     /** Call only after an authorized main clear returned successfully. */
@@ -50,35 +63,47 @@ public final class DanpungMainOwner {
         if (role != AA && role != CP) return;
         try {
             long now = SystemClock.elapsedRealtime();
-            int pid = Process.myPid();
-            if (now < 0 || pid <= 0) return;
-            serial = serial == Long.MAX_VALUE ? 1 : serial + 1;
-            String token = "1;" + role + ";" + pid + ";" + serial + ";" + now + ";" + active;
-            // Six bounded decimal fields fit Android's 91-byte property value.
-            if (token.length() > 90) return;
+            int[] row = buffer();
+            row[0] = role;
+            row[1] = Process.myPid();
+            row[2] = active;
+            row[3] = nextInterval ? 1 : 0;
+            String token = DLanesBridge.packedText(row, 30, call(187, row, now, serial));
+            if (token == null) {
+                OWN[role] = null;
+                return;
+            }
+            serial = ((long)row[0] << 32) | (row[1] & 0xffffffffL);
+            nextInterval = false;
             OWN[role] = token;
-            WRITTEN[role] = now;
             RETIRED[role] = false;
             UNPUBLISHED[role] = true;
             BEFORE[role] = SystemProperties.get(KEY, "");
             SystemProperties.set(KEY, token);
-            UNPUBLISHED[role] = !token.equals(SystemProperties.get(KEY, ""));
+            // A nested write can finish first. Only acknowledge this exact attempt.
+            if (token.equals(SystemProperties.get(KEY, "")) && token == OWN[role]) UNPUBLISHED[role] = false;
         } catch (Throwable ignored) { }
     }
 
-    private static final int ACTIVE = 0, ARRIVAL_OWNER = 2, PEER = 3, CLEAR_VETO = 4,
-            FOCUS = 7, WRITER = 8;
+    private static final int ACTIVE = 0, CLEARED = 1, ARRIVAL_OWNER = 2, PEER = 3, CLEAR_VETO = 4,
+            FOCUS = 7, WRITER = 8, HELD = 9;
     private static final int RECEIPT = 51, CONTINUES = 52, FINISH = 53, PUBLISH = 54;
 
-    // The system service and string identities stay on this side. Rust
-    // returns PID, decimal width, serial, timestamp, writer end and role.
+    // No caller may hold the returned scratch across another service call.
     private static int[] query(int mode, int role, int flags, String token, long now) {
-        int[] data = DLanesBridge.property(token, 8);
-        if (data == null) return null;
-        data[0] = mode;
-        data[1] = role;
-        data[2] = flags;
-        return DLanesBridge.guidance(RECEIPT, data, now, 0) == 1 ? data : null;
+        int[] row = buffer();
+        row[0] = mode;
+        row[1] = role;
+        row[2] = flags;
+        if (mode == HELD) {
+            long stopped = DanpungStandard.stood;
+            row[3] = (int)(stopped >>> 32);
+            row[4] = (int)stopped;
+        }
+        int n = DLanesBridge.copyProperty(token, row, 8);
+        int result = call(RECEIPT, row, now, n + 8);
+        if (mode == CLEAR_VETO && result == 2) RETIRED[role] = true;
+        return result == 1 ? row : null;
     }
 
     private static int flags(int role, String token) {
@@ -91,32 +116,28 @@ public final class DanpungMainOwner {
         if (role != AA && role != CP) return false;
         try {
             String token = SystemProperties.get(KEY, "");
-            int[] data = DLanesBridge.property(token, 8);
-            if (data == null) return !RETIRED[role];
-            data[0] = CLEAR_VETO;
-            data[1] = role;
-            data[2] = flags(role, token);
-            int decision = DLanesBridge.guidance(RECEIPT, data, SystemClock.elapsedRealtime(), 0);
-            if (decision == 2) RETIRED[role] = true;
-            return decision == 1;
+            return query(CLEAR_VETO, role, flags(role, token), token, SystemClock.elapsedRealtime()) != null;
         } catch (Throwable ignored) { return !RETIRED[role]; }
     }
 
     // Only local Binder writes manufacture OWN. Verify their write/readback
     // identity without parsing a peer token or coupling GPM to Navi's lifetime.
-    private static String owned(int role, String suffix) {
-        if (role != AA && role != CP || RETIRED[role] || UNPUBLISHED[role]) return null;
+    private static String owned(int role, int kind) {
+        if (role != AA && role != CP) return null;
         try {
             String token = OWN[role];
-            return token != null && token.endsWith(suffix) && token.equals(SystemProperties.get(KEY, ""))
-                    && SystemClock.elapsedRealtime() >= WRITTEN[role] ? token : null;
+            if (token == null || !token.equals(SystemProperties.get(KEY, ""))) return null;
+            return query(kind, role, flags(role, token), token, SystemClock.elapsedRealtime()) == null ? null : token;
         } catch (Throwable ignored) { return null; }
     }
 
-    static synchronized boolean ownsActive(int role) { return owned(role, ";1") != null; }
-    static synchronized String activeToken(int role) { return owned(role, ";1"); }
-    static synchronized boolean ownsClear(int role) { return owned(role, ";0") != null; }
-    static synchronized String clearedToken(int role) { return owned(role, ";0"); }
+    // Compare local writes by identity even when SystemProperties denied publication.
+    static synchronized String aaWrite() { return OWN[AA]; }
+
+    static synchronized boolean ownsActive(int role) { return owned(role, ACTIVE) != null; }
+    static synchronized String activeToken(int role) { return owned(role, ACTIVE); }
+    static synchronized boolean ownsClear(int role) { return owned(role, CLEARED) != null; }
+    static synchronized String clearedToken(int role) { return owned(role, CLEARED); }
 
     static String peer(int role) {
         try {
@@ -125,14 +146,18 @@ public final class DanpungMainOwner {
         } catch (Throwable ignored) { return ""; }
     }
 
+    // Borrowed until the next property operation. Only the two-phone
+    // snapshot escapes the callback and takes its own copy in DanpungGuide.
+    static int[] pair(int op, String first, String second, long now) {
+        int[] row = buffer();
+        int a = DLanesBridge.copyProperty(first, row, 0);
+        int used = a + DLanesBridge.copyProperty(second, row, a);
+        if (used == 0 || call(op, row, now, (used << 8) | a) != 1) return null;
+        return row;
+    }
+
     static boolean continuedCp(String before, String after) {
-        long now = SystemClock.elapsedRealtime();
-        int[] a = query(ACTIVE, CP, 0, before, now), b = query(ACTIVE, CP, 0, after, now);
-        if (a == null || b == null) return false;
-        int[] pair = new int[12];
-        System.arraycopy(a, 0, pair, 0, 6);
-        System.arraycopy(b, 0, pair, 6, 6);
-        return DLanesBridge.guidance(CONTINUES, pair, now, 0) == 1;
+        return pair(CONTINUES, before, after, SystemClock.elapsedRealtime()) != null;
     }
 
     private static int[] current(int mode, int role, String token, long now) {
@@ -141,8 +166,12 @@ public final class DanpungMainOwner {
         } catch (Throwable ignored) { return null; }
     }
 
-    static boolean current(int role, String token, long now) { return currentReceipt(role, token, now) != null; }
-    static int[] currentReceipt(int role, String token, long now) { return current(ACTIVE, role, token, now); }
+    static boolean current(int role, String token, long now) { return current(ACTIVE, role, token, now) != null; }
+    static boolean held(int role, String token, long now) { return current(HELD, role, token, now) != null; }
+    static void sample(String token, long now, int[] data) {
+        int[] owner = current(ACTIVE, AA, token, now);
+        if (owner != null) System.arraycopy(owner, 0, data, 3, 6);
+    }
     static boolean arrivalOwner(int role, String token, long now) { return current(ARRIVAL_OWNER, role, token, now) != null; }
 
     static String writer(long now) {
@@ -175,18 +204,29 @@ public final class DanpungMainOwner {
         } catch (Throwable ignored) { }
     }
 
+    static boolean explicitArrival() {
+        try { return "1".equals(SystemProperties.get("persist.danpung.arrival", "")); }
+        catch (Throwable unavailable) { return false; }
+    }
+
+    private static boolean allowed(int[] values,int role,String token,long at) {
+        values[0]=DanpungMapTheme.generation();
+        values[5]=explicitArrival()?1:0;
+        long now=SystemClock.elapsedRealtime();
+        values[6]=arrivalOwner(role,token,now)?1:0;
+        return DLanesBridge.guidance(PUBLISH,values,now,at)==1;
+    }
+
     static boolean publishArrival(int role, int cycle, int meters, int display, int symbol,
                                   int speed, String token) {
         try {
             long now = SystemClock.elapsedRealtime();
-            int[] values = {DanpungMapTheme.generation(), cycle, meters, display, symbol};
-            if (DLanesBridge.guidance(PUBLISH, values, now, 0) != 1
-                    || !"1".equals(SystemProperties.get("persist.danpung.arrival", ""))
-                    || !arrivalOwner(role, token, now)) return false;
-            Context app = DanpungTrapBar.application();
-            if (app == null) return false;
-            SystemProperties.set(ARRIVAL, token);
-            if (!token.equals(SystemProperties.get(ARRIVAL, ""))) return false;
+            Context app=DanpungTrapBar.application();
+            int[] values={0,cycle,meters,display,symbol,0,0};
+            if(app==null||!allowed(values,role,token,now))return false;
+            SystemProperties.set(ARRIVAL,token);
+            if(!token.equals(SystemProperties.get(ARRIVAL,"")))return false;
+            if(!allowed(values,role,token,now)){cancelArrival(token);return false;}
             app.sendBroadcast(new Intent(DanpungStockArrival.ACTION).setPackage(DanpungTrapBar.NAVI)
                     .addFlags(DanpungTrapBar.FLAG_RECEIVER_REGISTERED_ONLY)
                     .putExtra("v", 3).putExtra("role", role).putExtra("gen", cycle).putExtra("at", now)
@@ -209,14 +249,5 @@ public final class DanpungMainOwner {
     static void cancelCp() {
         cancelArrival(cpArrival);
         cpArrival = null;
-    }
-
-    static synchronized void resetForTest() {
-        serial = 0;
-        cpArrival = null;
-        for (int role = AA; role <= CP; role++) {
-            OWN[role] = null; BEFORE[role] = null; WRITTEN[role] = 0;
-            RETIRED[role] = false; UNPUBLISHED[role] = false;
-        }
     }
 }

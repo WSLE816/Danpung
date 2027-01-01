@@ -18,7 +18,7 @@ const PARTIAL: i32 = 0;
 const LIVE: i32 = 1;
 const EXPIRED: i32 = 2;
 
-fn raw(pair: Pair, level: i32) -> i32 {
+pub(super) fn raw(pair: Pair, level: i32) -> i32 {
     match pair {
         DriverTemp | PassengerTemp => ((level as f32) * 0.5).to_bits() as i32,
         Directions => 0,
@@ -26,15 +26,6 @@ fn raw(pair: Pair, level: i32) -> i32 {
         _ if pair.seat().is_some() && level > MAX_HEAT => MAX_HEAT.wrapping_sub(level),
         _ => level,
     }
-}
-
-pub(crate) extern "system" fn native_control_raw(
-    _: JniEnv,
-    _: *mut c_void,
-    slot: i32,
-    level: i32,
-) -> i32 {
-    Pair::from_slot(slot).map_or(0, |pair| raw(pair, level))
 }
 
 struct Batch {

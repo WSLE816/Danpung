@@ -19,7 +19,27 @@ public class CpScreenRecovery {
     static class Video extends FakeAutoOps {
         final DanpungProjectionOwner.AutoCarPlayReflect adapter=new DanpungProjectionOwner.AutoCarPlayReflect();
         boolean frontCamera;
-        public DanpungProjectionOwner.ScreenSample video(long gen){return adapter.video(gen);}
+        int race, reads;
+        boolean enterEnabled=true;
+        public String prop(String key){return key.endsWith("autoenter")&&!enterEnabled?"0":"1";}
+        public int getScreen(Object service) {
+            int result=super.getScreen(service);
+            if(race==1)phoneCall=1;
+            if(race==2)rearView=true;
+            if(race==3)enterEnabled=false;
+            if(race==4)vehicleScreen="stock.map";
+            return result;
+        }
+        public DanpungProjectionOwner.ScreenSample video(long gen){
+            DanpungProjectionOwner.ScreenSample sample=adapter.video(gen);
+            if(++reads==2){
+                if(race==5)rearView=true;
+                if(race==6)screen=2;
+                if(race==7)frontCamera=true;
+                if(race==8)activated=false;
+            }
+            return sample;
+        }
         public Handler commandHandler(CarPlayService s){return adapter.commandHandler(s);}
         public boolean videoCommand(DanpungProjectionOwner.ScreenTask task,int cmd){
             return adapter.videoCommand(task,cmd);
@@ -341,6 +361,22 @@ public class CpScreenRecovery {
             check(v.enterCalls == 1,
                     "same owner initial STAGE_ENTER must still succeed for screen=" + screenVal + " got=" + v.enterCalls);
         }
+        // The OEM getters may synchronously publish a changed guard before
+        // returning. Include first activation, without a prior ResumeIntent.
+        String missed="";
+        for(int stage=0;stage<3;stage++)for(int race=0;race<=(stage==0?4:8);race++) {
+            init(false);
+            boolean retry=stage==2;
+            page(1,1,retry?1:3);
+            v.foreground=false;
+            v.screen=stage==0?2:1;
+            DanpungProjectionOwner.cpAutoActivated(listener.R,1);
+            if(retry){v.clock.advance(1300);page(1,1,3);}
+            v.race=race;v.reads=0;
+            v.clock.advance(30000);
+            if(v.enterCalls!=(race==0?1:0))missed+=" "+stage+"/"+race+"="+v.enterCalls;
+        }
+        check(missed.length()==0,"late guard during screen or frame read"+missed);
         System.out.println("wireless_initial_enter_owner_switch=ok screens=0,1,2");
     }
     public static void main(String[] args)throws Exception{

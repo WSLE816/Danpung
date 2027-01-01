@@ -63,3 +63,26 @@ fn set_reply_carries_opaque_id_and_raw_float_bits() {
     );
     assert_eq!(dst, [4, 4, 3, -1, -1, -1]);
 }
+
+#[test]
+fn incoming_requests_keep_channel_13_type_and_rejection_separate() {
+    let mut note = [0; 4];
+    for kind in 0..=65535 {
+        let mode = match kind {
+            0x8003 => 1,
+            0x8001 => 2,
+            _ => 0,
+        };
+        assert_eq!(route(&mut note, 2, kind, None), Some(mode));
+        if mode == 0 {
+            assert_eq!(note, [12, kind, 2, if kind == 0x8006 { 1 } else { 2 }]);
+        }
+    }
+    assert_eq!(route(&mut note, 1, 0, None), Some(0));
+    assert_eq!(note, [12, 0, 1, 1]);
+    assert_eq!(route(&mut note, 8193, LISTEN, None), None);
+    assert_eq!(route(&mut note, 6, ACTION, Some(-1)), Some(0));
+    assert_eq!(note, [12, 0x8006, 6, 1]);
+    assert_eq!(route(&mut note, 6, ACTION, Some(9)), Some(0));
+    assert_eq!(note, [10, 9, 0, 0]);
+}

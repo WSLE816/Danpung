@@ -244,7 +244,7 @@ pub unsafe extern "C" fn dcp_host_catalog(
         Mode::S2 => Catalog::Ultra,
     };
     let Some(caps) = s.latch.caps() else { return -1 };
-    let needed = catalog.bytes().len();
+    let needed = catalog.wire_len();
     if out.is_null() && capacity == 0 {
         return needed as i32;
     }
@@ -257,7 +257,8 @@ pub unsafe extern "C" fn dcp_host_catalog(
         out.write_bytes(0, needed);
         slice::from_raw_parts_mut(out, needed)
     };
-    catalog.write_filtered(caps, bytes).map_or(-1, |n| n as i32)
+    let Ok(mut scratch) = d_kitkat_rt::FallibleVec::try_zeroed(catalog.scratch_len()) else { return -1 };
+    catalog.write_compact(caps, bytes, &mut scratch).map_or(-1, |n| n as i32)
 }
 
 #[no_mangle]

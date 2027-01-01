@@ -135,7 +135,7 @@ pub unsafe fn info(c: &CoreCtx, info: Cf, kind: Catalog, policy: &Policy, info_f
     // SAFETY: number is only used for checked display or area dictionaries.
     let number = |o, key| unsafe { api.int(o, key).unwrap_or(0).clamp(0, 99_999_999) as u32 };
     let theme = u32::from(kind != Catalog::Standard);
-    let bytes = kind.bytes().len();
+    let bytes = kind.wire_len();
     let width = number(d, k.width_pixels);
     let height = number(d, k.height_pixels);
     record(b"danpung-cpc.info", b".danpung-cpc.info.tmp", &[
@@ -633,6 +633,17 @@ pub fn log_night_tx(
     line.push(b" pol=");
     line.push_u32(u32::from(pol.min(2)));
     line.emit_tcc_info();
+}
+
+pub fn log_zoom(c: &CoreCtx, stage: u32, direction: u32, status: i32, http: u32) {
+    let (log, category) = logger(c);
+    // SAFETY: the command contains no strings from the driver or the phone.
+    // The format specifies precisely these four 32-bit integer arguments.
+    unsafe {
+        log(category, c"danpung-climate".as_ptr(), 50,
+            c"### cpmapzoom v=1 stage=%u dir=%u status=%d http=%u\n".as_ptr(),
+            stage, direction, status, if (100..=599).contains(&http) { http } else { 0 });
+    }
 }
 
 pub fn log_appear_v2(c: &CoreCtx, generation: u32, why: u8, ticket: u32, status: i32, http: u32) {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.dnative;
 
+import kr.danpung.test.RuntimeFixture;
+
 import java.io.File;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -26,7 +28,7 @@ public final class HostLaneLibrary extends DLanesBridge.Platform {
                 || !control.mkdir() || !new File(data, pkg).mkdirs()) throw new AssertionError("fixture");
         Files.write(cmd.toPath(), (pkg + "\0").getBytes(StandardCharsets.US_ASCII));
         Files.write(boot.toPath(), "test-boot\n".getBytes(StandardCharsets.US_ASCII));
-        DLanesBridge.resetForTest(this);
+        RuntimeFixture.bridge(DLanesBridge.class, this);
     }
 
     @Override boolean libraryPresent() { return new File(library).isFile(); }
@@ -51,7 +53,7 @@ public final class HostLaneLibrary extends DLanesBridge.Platform {
     }
 
     public void expect(boolean enabled) {
-        if (DLanesBridge.hotEnabledForTest() != enabled
+        if (RuntimeFixture.lanesHot() != enabled
                 || !(enabled ? "on" : "off").equals(DLanesBridge.state()))
             throw new AssertionError("DLanes mode " + DLanesBridge.state());
     }

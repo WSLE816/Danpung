@@ -1,13 +1,12 @@
 package kr.danpung;
 
+import kr.danpung.dnative.DLanesCodec;
 import kr.danpung.dnative.DAaBridge;
 import kr.danpung.dnative.DLanesBridge;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.WeakHashMap;
 
 /**
@@ -20,7 +19,18 @@ public final class DanpungNavBridge {
     private static final WeakHashMap<Object, Output> OUTPUTS = new WeakHashMap<Object, Output>();
     /** Weak, bounded tombstones: late standalone lane callbacks cannot restart an ended owner. */
     private static final WeakHashMap<Object, Boolean> RETIRED_LEGACY = new WeakHashMap<Object, Boolean>();
+    // destroy() is terminal. Unlike a legacy lane timeout, this follows
+    // each surviving Android object rather than the eight-frame archive.
+    private static final WeakHashMap<Object, Boolean> CLOSED = new WeakHashMap<Object, Boolean>();
     private static WeakReference<Object> activeReceiver;
+    private static Object writer;
+    private static byte[] writing;
+    private static void cancelWrite(Object receiver) {
+        if (receiver == null || receiver == writer) {
+            writer = null;
+            writing = null;
+        }
+    }
     private static WeakReference<Object> activeMainReceiver;
     /** The last GpmNaviTBTManager that delivered an AA turn or distance (the stop() target before SOUND_ON). */
     private static WeakReference<Object> lastReceiver;
@@ -36,42 +46,81 @@ public final class DanpungNavBridge {
     // The bridge supplies Android object identities and the raw callbacks.
     // libDAA validates the main, chooses symbols and advances the timers.
     private static final int MATCH = 1, KNOWN = 2, AHEAD = 3, NEXT = 4, CIRCLE = 5,
-            APPROACH = 6, OPEN = 7, INITIAL = 8, AWAIT = 9, MOVE = 10, RECENT = 11,
-            RETIRE = 12, LEGACY = 13, BASIS = 14, PREPARE = 15, RESUME = 16, HELD = 17, LANE_SIDE = 18;
+            APPROACH = 6, OPEN = 7, INITIAL = 8,
+            RETIRE = 12, LEGACY = 13, PREPARE = 15, RESUME = 16, LANE_SIDE = 18,
+            PULSE = 208, IDLE = 28, ACCEPT = 29,
+            ARCHIVE = 161, LEGACY_INPUT = 162, QUIET_COMMIT = 163, DISTANCE = 164, STOP = 165,
+            CALLBACK = 181, ALLOCATE = 182, RESTORE_LIST = 183, CIRCLE_ICON = 184, RETAIN = 185;
     private static final int[] NO_DATA = new int[1];
 
     private static int decide(int op, int[] args, long now, long at) {
         return DAaBridge.projection(op, args, null, now, at);
     }
 
+    private static int observe(int event,int... facts) {
+        return decide(206,facts,event,0);
+    }
+
+    // Mirrors libDAA guidance/display.rs. Java reads the current observation;
+    // only Rust can advance a receipt or alter its deadline.
+    private static final int SLOT=2, READY=4, BLOCKED=8, OWNED=4096, PENDING=8192,
+            PASSED=16384, RICH=65536, LEGACY_ONLY=131072, ARCHIVED=262144;
+    private static final int RESET=1, STEP=2, FINISH=3, RAW_TURN=4, TURN=5, METERS=6, WAIT=7,
+            SENT=8, BLOCK=9, CLEAR=10, PASS=11, BEGIN_RICH=12, DRAWN=13, HOLD=14, RAW_LANE=15,
+            RETIRED=16, DROP_LANE=17, INVALID=18, RESTORE=19, RELEASE=20, LIVE=21, REPEATING=22,
+            CLEANUP=23, STILL_CURRENT=24, RICH_DISTANCE=26;
+
     private static final class Output {
         // 타입은 private으로 유지하고 Java 7 대상 빌드의 생성자 접근용 합성 클래스를 피한다.
-        Output() { }
+        Output() { state[4] = -1; }
         final DanpungAaRoute route = new DanpungAaRoute();
 
         WeakReference<Object> cluster;
         byte[] sent;
         long at;
-        boolean rich;
         long epoch, stepGeneration;
-        boolean semanticReady, semanticSlot, firstMainPending, passed;
         int event, side;
-        boolean mainOwned, mainBlocked, pendingMain, holding;
-         
-        int moving, kmh = -1;
-         
-        long awaitAt;
+        // Seven receipt words, then ten call-local arguments. Fill after all Binder calls.
+        final int[] state = new int[17];
+        void clock(int i, long value) { state[i]=(int)value; state[i+1]=(int)(value>>>32); }
+        int pulse(long now, int speed) {
+            DanpungRouteFilter f = route.filter;
+            DanpungNav.Snapshot s = route.confirmed;
+            state[5]=speed;
+            state[7]=route.policy.gap;
+            state[8]=s!=null && s.routeEpoch==epoch && s.stepGeneration==stepGeneration ? 1:0;
+            state[9]=f.distance();
+            state[10]=DanpungTurn.emittedMeters;
+            clock(11,f.distanceAt());
+            clock(13,route.readyAt);
+            clock(15,legacyAt);
+            return decide(PULSE,state,now,at);
+        }
+        int revision() { return state[6]; }
+        boolean sameRevision(int revision) { return update(STILL_CURRENT, 0, revision); }
+        boolean has(int mask) { return (state[0]&mask)==mask; }
+        boolean advance(int op) { return update(op,0,0); }
+        boolean update(int op,int facts,long now) {
+            return decide(207,state,now,op|(facts<<8))==1;
+        }
         DanpungLegacyLanes.Result legacy;
         long legacyEpoch, legacyGeneration, legacyAt;
-        boolean legacyOnly, legacyRetired;
     }
      
+    private static Output outputFor(Object receiver) {
+        Output out=OUTPUTS.get(receiver);
+        if (out==null && decide(ALLOCATE,NO_DATA,0,OUTPUTS.size())==1) {
+            out=new Output();
+            OUTPUTS.put(receiver,out);
+        }
+        return out;
+    }
+
     private static int facts(Output out, DanpungNav.Snapshot s) {
-        return (s != null && s.fresh && !s.steps.isEmpty() && out.epoch == s.routeEpoch
-                && out.stepGeneration == s.stepGeneration ? 1 : 0)
-                | (out.semanticSlot ? 2 : 0) | (out.semanticReady ? 4 : 0)
-                | (out.mainBlocked ? 8 : 0) | (out.awaitAt != 0 ? 16 : 0)
-                | (out.firstMainPending ? 32 : 0) | (DanpungTurn.broken ? 64 : 0);
+        return (s != null && s.currentIndex() >= 0 ? 1 : 0)
+                | (s != null && out.epoch != s.routeEpoch ? 1024 : 0)
+                | (s != null && out.stepGeneration != s.stepGeneration ? 2048 : 0)
+                | out.state[0] | (DanpungTurn.broken ? 64 : 0);
     }
 
     private static final int VERSION = 20, INIT = 21, START = 22, STATUS = 23, PACKET = 24, LEGACY_EVENT = 25;
@@ -127,37 +176,19 @@ public final class DanpungNavBridge {
     public static void navStatus(int status) {
         try {
             synchronized (DanpungLane.class) {
-                if (status == 2 || status == 3) TUNNEL.cancel();
+                Object owner=activeMainReceiver==null?null:activeMainReceiver.get();
+                Output current=owner==null?null:OUTPUTS.get(owner);
+                int plan=observe(6,status,current==null?-1:current.event);
+                if(plan>0)TUNNEL.cancel();
                 DanpungArrival.state(status);
-                if (status == 2) {
-                    Object owner = activeMainReceiver == null ? null : activeMainReceiver.get();
-                    Output current = owner == null ? null : OUTPUTS.get(owner);
-                    if (current != null && current.event == 19 && mayKeep(owner, current)) {
-                        long now = DanpungGuide.now();
-                        DanpungArrival.prepare(owner, current.route, DanpungNav.snapshot(owner, now), current.side, now);
+                if(plan>0){
+                    if((plan&4)!=0&&mayKeep(owner,current)){
+                        long now=DanpungGuide.now();
+                        DanpungArrival.prepare(owner,current.route,DanpungNav.snapshot(owner,now),current.side,now);
                     }
-                }
-            }
-            if (status == 2 || status == 3) {
-                if (status == 2) DLanesBridge.sessionEnd();
-                // Both an end and a reroute end the old authority over AA positions.
-                // Keep the stock lane feed and main receipt through a reroute.
-                synchronized (DanpungLane.class) {
+                    if((plan&2)!=0)DLanesBridge.sessionEnd();
                     discard();
-                    DanpungLaneEstimate.withdraw();
-                    DanpungTurn.reset(status == 2 ? "navstatus-2" : "navstatus-3");
-                    DanpungResend.session(DanpungGuide.AA);
-                    DanpungNav.endAll();
-                    for (Output out : OUTPUTS.values()) {
-                        if (out == null) continue;
-                        out.route.reset();
-                        out.pendingMain = false;
-                        out.semanticReady = false;
-                        out.semanticSlot = false;
-                        out.awaitAt = 0L;
-                        out.holding = false;
-                    }
-                    DanpungGuide.AA.richHeld = false;
+                    endGuidance((plan&2)!=0?"navstatus-2":"navstatus-3");
                 }
             }
             if (DanpungLog.metrics()) session(STATUS, DanpungGuide.now(), status, null, null);
@@ -177,10 +208,10 @@ public final class DanpungNavBridge {
      * nothing else after it found a new route.
      */
     private static void heard(Object receiver, boolean turn) {
-        if (turn || speaker == null && !states) speaker = new WeakReference<Object>(receiver);
-        if (speaker != null && speaker.get() == receiver) {
-            rival = DanpungMainOwner.peer(DanpungMainOwner.AA);
-        }
+        int plan=observe(2,turn?1:0,speaker!=null?1:0,states?1:0,speaker!=null&&speaker.get()==receiver?1:0);
+        if(plan<0)return;
+        if((plan&1)!=0)speaker=new WeakReference<Object>(receiver);
+        if((plan&2)!=0)rival=DanpungMainOwner.peer(DanpungMainOwner.AA);
     }
 
     /**
@@ -193,11 +224,17 @@ public final class DanpungNavBridge {
         synchronized (DanpungLane.class) {
             if (replaced(receiver)) return false;
             Output out = OUTPUTS.get(receiver);
-            if (out != null && (out.passed || out.route.blocksDrawing(DanpungGuide.now()))) return false;
-            Object current = speaker == null ? null : speaker.get();
-            if (current == null ? over : current != receiver) return false;
-            String peer = DanpungMainOwner.peer(DanpungMainOwner.AA);
-            return peer.length() == 0 || peer.equals(rival) || DanpungMainOwner.continuedCp(rival, peer);
+            Object current=speaker==null?null:speaker.get();
+            int draw=observe(3,out!=null&&out.has(PASSED)?1:0,out!=null&&out.route.blocksDrawing(DanpungGuide.now())?1:0,
+                    current!=null?1:0,current==receiver?1:0,over?1:0);
+            // With no binding and no Danpung output, leave the original GPM
+            // callback alone. Never approve a pending or retired custom draw.
+            if (draw<0) return out==null && speaker==null && !CLOSED.containsKey(receiver)
+                    && !RETIRED_LEGACY.containsKey(receiver);
+            if (draw!=1) return false;
+            String peer=DanpungMainOwner.peer(DanpungMainOwner.AA);
+            return observe(4,peer.isEmpty()?1:0,peer.equals(rival)?1:0,
+                    !peer.isEmpty()&&!peer.equals(rival)&&DanpungMainOwner.continuedCp(rival,peer)?1:0)==1;
         }
     }
 
@@ -219,34 +256,22 @@ public final class DanpungNavBridge {
      * The monitor covers only its fixed-size record and outgoing snapshot. */
     private static void session(int op, long now, int arg, int[] init, DanpungNav.Diagnostics d) {
         boolean enabled = DanpungLog.metrics();
-        String[] lines;
+        String lines;
         synchronized (DanpungNavBridge.class) {
             int[] v = SESSION;
             v[0] = arg;
             if (init != null) System.arraycopy(init, 0, v, 1, init.length);
             if (op == PACKET) {
                 v[1] = d == null ? 0 : d.kind;
-                if (d != null) {
-                    v[2] = d.stepFields;
-                    v[3] = d.destinationFields;
-                    v[4] = d.stepCount;
-                    for (int i = 0; i < d.stepCount; i++) v[64 + i] = d.laneFields(i);
-                }
+                if (d != null) d.copySession(v);
             }
             v[7] = enabled ? 1 : 0;
             int result = decide(op, v, now, DanpungLog.generation());
             if (result <= 0) return;
-            lines = new String[4];
-            if ((result & 1) != 0) lines[0] = "navproto v=1 major=" + v[8] + " minor=" + v[9];
-            if ((result & 2) != 0) lines[1] = "navinit v=1 channel=" + v[10] + " interval=" + v[11]
-                    + " type=" + v[12] + " width=" + v[13] + " height=" + v[14] + " depth=" + v[15];
-            if ((result & 4) != 0) lines[2] = "navsession v=1 sid=" + v[16] + " state=" + v[17]
-                    + " position=" + v[18] + " lanestate=" + v[19] + " maxlanes=" + v[20]
-                    + " maxsteps=" + v[21] + " maxdest=" + v[22] + " maxposdest=" + v[23]
-                    + " lturn=" + v[24] + " ldist=" + v[25] + " status=" + v[26] + " last=" + v[27];
-            if ((result & 8) != 0) lines[3] = "navstart v=1 sid=" + v[28];
+            v[0] = result;
+            lines = DAaBridge.record(109, v);
         }
-        for (String line : lines) if (line != null) DanpungLane.metric("aa", line);
+        if (lines != null) for (String line : lines.split("\n")) DanpungLane.metric("aa", line);
     }
 
     private static void sessionEvent(Object receiver, int event, long now) {
@@ -272,80 +297,59 @@ public final class DanpungNavBridge {
                     // A new route can start without a preceding ACTIVE. Clean up
                     // before BEGIN so the old release cannot drop its assembly.
                     if (event == DanpungNav.BEGIN) DanpungArrival.beforeBegin(receiver);
-                    boolean wasSuppressed = DanpungNav.suppressLegacy(receiver, now);
-                    boolean kept = event == DanpungNav.COMMIT && TUNNEL.matches(receiver) && TUNNEL.holding(now);
-                    // A valid position can beat the first 5 s heartbeat after FRESH_MS.
-                    // Extend only the same receiver's displayed step. hold() preserves a live
-                    // assembly, and accept() still checks its length, CRC and message age.
-                    if (event == DanpungNav.COMMIT) {
-                        Output prior = OUTPUTS.get(receiver);
-                        kept |= prior != null && DanpungStandard.stood > 0 && canHold(receiver, prior, now);
-                        if (prior != null && prior.rich && now >= prior.at
-                                && now - heardAt(prior) > DanpungNav.FRESH_MS
-                                && canHold(receiver, prior, now)
-                                && !shouldRetire(prior, now, guidanceAt(prior))
-                                && DanpungNav.assembling(receiver, now)) DanpungNav.hold(receiver, now);
-                    }
+                    // Only END may close an active suppression window. Valid
+                    // chunks are still assembling and never arm a new window.
+                    boolean wasSuppressed = event == DanpungNav.END && DanpungNav.suppressLegacy(receiver, now);
+                    boolean kept = event == DanpungNav.COMMIT && beforeCommit(receiver,now);
                     int status = DanpungNav.accept(receiver, text, side, event, angle, number, now, kept, SHAPE_COUNTER);
                     sessionEvent(receiver, event, now);
-                    if (event == DanpungNav.END && wasSuppressed) {
+                    if (status == DanpungNav.CONTROL && event != DanpungNav.END) return false;
+                    DanpungNav.Snapshot snapshot = status > DanpungNav.CONTROL ? DanpungNav.snapshot(receiver, now) : null;
+                    int plan = decide(ACCEPT, new int[]{status, snapshot != null && snapshot.fresh ? 1 : 0,
+                            over ? 1 : 0, speaker != null ? 1 : 0, wasSuppressed ? 1 : 0}, now, event);
+                    if (plan < 0) { invalidate(receiver); return false; }
+                    if ((plan & 8) != 0) {
                         DanpungTurn.richEnd();
                         Output output = OUTPUTS.get(receiver);
-                        if (output != null && output.pendingMain) {
-                            if (!output.semanticReady) blockMain(receiver, output);
-                            output.pendingMain = false;
-                        }
+                        if (output != null && output.advance(FINISH)) blockMain(receiver, output);
                     }
-                    if (status == DanpungNav.STATE || status == DanpungNav.POSITION) {
-                        if (status == DanpungNav.STATE) states = true;
-                        DanpungNav.Snapshot snapshot = DanpungNav.snapshot(receiver, now);
-                        if (snapshot == null || !snapshot.fresh) {
-                            trace(receiver, now, 0, 0, 0);
-                            // The last distance of a guidance that is over says nothing about what is still on display.
-                            if (!over || speaker != null) invalidate(receiver);
-                        } else acceptDisplay(receiver, snapshot, status, now);
-                    } else if (status == DanpungNav.REJECTED) {
-                        if (event == DanpungNav.COMMIT) trace(receiver, now, 0, 0, 0);
-                        invalidate(receiver);
-                    }
+                    if ((plan & 16) != 0) states = true;
+                    if ((plan & 1) != 0) acceptDisplay(receiver, snapshot, status, now);
+                    if ((plan & 2) != 0) trace(receiver, now, 0, 0, 0);
+                    if ((plan & 4) != 0) invalidate(receiver);
                     return false; // transport control is never an OEM maneuver
                 }
                 Output active = OUTPUTS.get(receiver);
-                if (active != null && active.route.buffering()
-                        && (active.route.pending() || DanpungNav.suppressLegacy(receiver, now))) {
-                    if (DanpungNav.suppressLegacy(receiver, now) && event < 0x20)
-                        active.route.rememberTurn(DanpungNav.snapshot(receiver, now), text, side, event, angle, number);
-                    return false;
-                }
-                legacyCallback(false, now);
-                if (event == DanpungTurn.EV_LANES) {
-                    consumedLegacy = true;
-                    legacy(receiver, text, now);
-                    return false; // Never reopen the original side-based lane encoder.
-                }
-                if (semanticScope(receiver, now)) {
-                    if (event == DanpungTurn.EV_DUMP) {
-                        DanpungNav.Snapshot snapshot = DanpungNav.snapshot(receiver, now);
-                        if (hasCurrentMain(snapshot)) {
-                            // Preserve the existing estimator's source tag, without
-                            // forwarding or persisting the raw NAVDUMP contents.
-                            DanpungTurn.in(receiver, text != null && text.startsWith("P ") ? "P " : "S ",
-                                    side, event, angle, number);
-                        }
+                int action=decide(CALLBACK,new int[]{event,active!=null && active.route.buffering()?1:0,
+                        active!=null && active.route.pending()?1:0,DanpungNav.suppressLegacy(receiver,now)?1:0,
+                        active!=null && active.route.delivering()?1:0},0,0);
+                if (action==1) active.route.rememberTurn(DanpungNav.snapshot(receiver,now),text,side,event,angle,number);
+                // A disabled hook yields to OEM events, never to the lane extension.
+                if (action<0) return event!=DanpungTurn.EV_LANES;
+                if (action<2) return false;
+                legacyCallback(false,now);
+                switch (action) {
+                    case 2:
+                        consumedLegacy=true;
+                        legacy(receiver,text,now);
                         return false;
-                    }
-                    // Ahead-turn/HUD records keep their original route through OEM code.
-                    if (event >= 0x20) return true;
-                    DanpungNav.Snapshot snapshot = DanpungNav.snapshot(receiver, now);
-                    boolean pass = snapshot == null || hasCurrentMain(snapshot)
-                            && nativeMatches(snapshot.steps.get(0).type(), event, side);
-                    traceMain(receiver, snapshot, event, side, pass ? 1 : 2, now);
-                    if (pass) heard(receiver, true);
-                    return pass;
+                    case 3:
+                        if (hasCurrentMain(DanpungNav.snapshot(receiver,now)))
+                            DanpungTurn.onGpmTurn(receiver,text!=null && text.startsWith("P ")?"P ":"S ",side,event,angle,number);
+                        return false;
+                    case 4: return true;
+                    case 5:
+                        DanpungNav.Snapshot snapshot=DanpungNav.snapshot(receiver,now);
+                        boolean pass=snapshot==null || hasCurrentMain(snapshot)
+                                && nativeMatches(snapshot.type(0),event,side);
+                        traceMain(receiver,snapshot,event,side,pass?1:2,now);
+                        if (pass) heard(receiver,true);
+                        return pass;
+                    default:
+                        expire(now);
+                        if (action==7) heard(receiver,true);
+                        return true;
                 }
-                expire(now);
-                if (event < 0x20) heard(receiver, true);
-                return true;
             } catch (Throwable failure) {
                 trace(receiver, now, 4, 0, 3);
                 invalidate(receiver);
@@ -356,16 +360,15 @@ public final class DanpungNavBridge {
 
     private static boolean semanticScope(Object receiver, long now) {
         Output out = OUTPUTS.get(receiver);
-        return (out != null && out.route.delivering) || DanpungNav.suppressLegacy(receiver, now);
+        return (out != null && out.route.delivering()) || DanpungNav.suppressLegacy(receiver, now);
     }
 
     private static void prepareMain(Object receiver, Output output, DanpungNav.Snapshot snapshot) {
-        output.semanticReady = false;
-        output.semanticSlot = false;
-        if (output.epoch != snapshot.routeEpoch || output.stepGeneration != snapshot.stepGeneration) {
+        boolean changed=output.epoch!=snapshot.routeEpoch||output.stepGeneration!=snapshot.stepGeneration;
+        boolean clear=output.update(STEP,(changed?1:0)|(hasCurrentMain(snapshot)?2:0),0);
+        if (changed) {
             if (TUNNEL.matches(receiver)) TUNNEL.cancel();
-            output.firstMainPending = true;
-            output.route.ready(null, false);
+            output.route.clearReady();
             DanpungTurn.emittedMeters = -1;
             // The step on screen under a new number has the same arrow and road. Its distance may still wait.
             if (!snapshot.sameState(output.route.confirmed)) DanpungResend.blank(DanpungGuide.AA);
@@ -373,9 +376,7 @@ public final class DanpungNavBridge {
         output.epoch = snapshot.routeEpoch;
         output.stepGeneration = snapshot.stepGeneration;
         // Only step zero owns the OEM main. A later fork may own the lane strip.
-        output.pendingMain = hasCurrentMain(snapshot);
-        if (output.pendingMain) output.mainBlocked = true;
-        else blockMain(receiver, output);
+        if(clear)blockMain(receiver,output);
     }
 
     private static void acceptDisplay(Object receiver, DanpungNav.Snapshot snapshot, int status, long now)
@@ -383,7 +384,7 @@ public final class DanpungNavBridge {
         DanpungArrival.cancel();
         Output out = OUTPUTS.get(receiver);
         if (out != null) {
-            out.route.keeping = false;
+            out.route.begin();
             if (out.epoch != 0 && out.epoch != snapshot.routeEpoch) {
                 out.route.reset();
                 DanpungLaneEstimate.withdraw();
@@ -394,31 +395,33 @@ public final class DanpungNavBridge {
             if (!flush && mayKeep(receiver, out) && DanpungMainOwner.ownsActive(1)
                     && out.route.defer(receiver, snapshot, status, now,
                             TUNNEL.matches(receiver) && TUNNEL.holding(now),
-                            out.semanticReady ? out.stepGeneration : 0)) {
+                            out.has(READY) ? out.stepGeneration : 0)) {
                 // Complete the transport scope normally. No mutation of the last
                 // confirmed turn, HUD list, lanes, gauge or resend cache.
                 DanpungNav.armSuppression(receiver, now);
                 return;
             }
-            if (out.route.keeping) snapshot = DanpungNav.snapshot(receiver, now);
+            if (out.route.keeping()) snapshot = DanpungNav.snapshot(receiver, now);
         }
-        if (!render(receiver, snapshot, now)) { invalidate(receiver); return; }
+        int rendered = render(receiver, snapshot, now);
+        if (rendered < 0) return; // nested callback changed ownership
+        if (rendered == 0) { invalidate(receiver); return; }
         out = OUTPUTS.get(receiver);
         // Passage clears AA ownership while the next road may still be waiting
         // for its position. Recover only its own callback, never over a CP main.
-        boolean buffering = out.passed && out.route.buffering();
+        boolean buffering = out.has(PASSED) && out.route.buffering();
         int[] receipt = {status, out.route.same(snapshot) ? 1 : 0, out.route.pending() ? 1 : 0,
-                out.passed ? 1 : 0, buffering ? 1 : 0,
+                out.has(PASSED) ? 1 : 0, buffering ? 1 : 0,
                 buffering && DanpungMainOwner.peer(1).length() != 0 ? 1 : 0,
                 out.epoch != snapshot.routeEpoch || out.stepGeneration != snapshot.stepGeneration ? 1 : 0,
-                out.route.keeping ? 1 : 0};
+                out.route.keeping() ? 1 : 0};
         int plan = decide(PREPARE, receipt, now, 0);
         if (plan < 0) { invalidate(receiver); return; }
         if ((plan & 1) != 0) prepareMain(receiver, out, snapshot);
         DanpungNav.armSuppression(receiver, now);
         if ((plan & 2) != 0) {
-            out.route.deliver(receiver, true, false);
-            if (out.pendingMain) { out.pendingMain = false; blockMain(receiver, out); }
+            if(!out.route.deliver(receiver,true,false))return;
+            if(out.update(FINISH,1,0))blockMain(receiver,out);
         } else if ((plan & 4) != 0) out.route.cancel();
     }
 
@@ -427,18 +430,22 @@ public final class DanpungNavBridge {
         Output out = OUTPUTS.get(receiver);
         if (out == null || out.route != route || !route.pending()) return;
         boolean changed = route.change();
-        if (!changed && now < route.filter.deadline) return;
+        if (decide(RESUME, new int[]{changed ? 1 : 0}, now, route.filter.deadline) != 1) return;
         if (DanpungNav.assembling(receiver, now)) {
             // A newer COMMIT will replace or re-evaluate this candidate. Never call
             // back into GPM while chunks of a different message are still arriving.
-            if (!DanpungGuide.post(route, DanpungNav.ASSEMBLY_MS)) route.cancel();
+            int delay = decide(RESUME, NO_DATA, 0, 0);
+            if (delay < 1 || !DanpungGuide.post(route, delay)) route.cancel();
             return;
         }
         DanpungNav.Snapshot s = DanpungNav.snapshot(receiver, now);
         boolean current = hasCurrentMain(s), same = current && route.same(s);
+        int ticket=route.ticket();
+        String token=DanpungMainOwner.activeToken(1);
         int[] receipt = {current ? 1 : 0, same ? 1 : 0, same && mayKeep(receiver, out) ? 1 : 0,
-                DanpungMainOwner.ownsActive(1) ? 1 : 0, changed ? 1 : 0,
-                route.filter.waiting == DanpungRouteFilter.RISE ? 1 : 0, route.filter.late ? 1 : 0, route.whole ? 1 : 0};
+                token!=null ? 1 : 0, changed ? 1 : 0,
+                route.filter.waiting == DanpungRouteFilter.RISE ? 1 : 0, route.filter.late ? 1 : 0, route.whole() ? 1 : 0,
+                current && (out.epoch != s.routeEpoch || out.stepGeneration != s.stepGeneration) ? 1 : 0};
         int plan = decide(RESUME, receipt, now, 0);
         if (plan <= 0) { route.cancel(); return; }
         if (plan == 1) {
@@ -446,16 +453,22 @@ public final class DanpungNavBridge {
             route.detach();
             return;
         }
+        boolean invoking=false;
         try {
-            boolean needTurn = out.epoch != s.routeEpoch || out.stepGeneration != s.stepGeneration;
-            if (!render(receiver, s, now)) { route.cancel(); return; }
+            boolean needTurn = plan == 3;
+            int rendered = render(receiver,s,now);
+            if (rendered < 0) return;
+            if (rendered == 0) { if(ticket==route.ticket())route.cancel(); return; }
+            if(!route.rendered(ticket,receiver,token))return;
             if (needTurn) prepareMain(receiver, out, s);
             route.filter.expired(s.stepGeneration);
-            route.deliver(receiver, needTurn, true);
-            if (out.pendingMain) { out.pendingMain = false; blockMain(receiver, out); }
+            invoking=true;
+            if(!route.deliver(receiver,needTurn,true))return;
+            if(out.update(FINISH,1,0))blockMain(receiver,out);
         } catch (Throwable unavailable) {
+            if(!invoking&&ticket!=route.ticket())return;
             route.cancel();
-            if (out.pendingMain) { out.pendingMain = false; blockMain(receiver, out); }
+            if(out.update(FINISH,1,0))blockMain(receiver,out);
         }
     }
 
@@ -463,7 +476,7 @@ public final class DanpungNavBridge {
     public static boolean distance(Object receiver, int meters, int display, int unit) {
         synchronized (DanpungLane.class) {
             Output out = OUTPUTS.get(receiver);
-            if (out != null && out.route.pending() && !out.route.delivering) {
+            if (out != null && out.route.pending() && !out.route.delivering()) {
                 long now = DanpungGuide.now();
                 if (DanpungNav.suppressLegacy(receiver, now))
                     out.route.rememberDistance(DanpungNav.snapshot(receiver, now), meters, display, unit);
@@ -481,7 +494,7 @@ public final class DanpungNavBridge {
                 long now = DanpungGuide.now();
                 legacyCallback(true, now);
                 Output active = OUTPUTS.get(receiver);
-                if (active != null && active.route.pending() && !active.route.delivering) return false;
+                if (active != null && active.route.pending() && !active.route.delivering()) return false;
                 if (!semanticScope(receiver, now)) {
                     heard(receiver, false);
                     return true;
@@ -489,8 +502,8 @@ public final class DanpungNavBridge {
                 DanpungNav.Snapshot snapshot = DanpungNav.snapshot(receiver, now);
                 if (hasCurrentMain(snapshot)) {
                     Output output = OUTPUTS.get(receiver);
-                    boolean pass = output != null && output.semanticReady && output.semanticSlot
-                            && output.epoch == snapshot.routeEpoch && output.stepGeneration == snapshot.stepGeneration
+                    boolean pass = output != null && output.update(RICH_DISTANCE,
+                            output.epoch == snapshot.routeEpoch && output.stepGeneration == snapshot.stepGeneration ? 0 : 1, 0)
                             && DanpungTurn.richDistance(output.event, output.side);
                     traceMain(receiver, snapshot, output == null ? -1 : output.event,
                             output == null ? 0 : output.side, pass ? 5 : 6, now);
@@ -509,22 +522,19 @@ public final class DanpungNavBridge {
         return field.get(receiver);
     }
 
-    static boolean render(Object receiver, DanpungNav.Snapshot snapshot, long now) throws Exception {
+    static int render(Object receiver, DanpungNav.Snapshot snapshot, long now) throws Exception {
         DLanesBridge.sessionStart();
         DLanesBridge.sessionHealthy();
         Object cluster = cluster(receiver);
-        if (cluster == null) { trace(receiver, now, 0, 0, 0); return false; }
+        if (cluster == null) { trace(receiver, now, 0, 0, 0); return 0; }
         int index = snapshot.laneIndex();
-        byte[] frame = index < 0 ? DanpungLane.clearFrame(null) : frame(snapshot.steps.get(index));
+        byte[] frame = index < 0 ? DanpungLane.clearFrame(null) : frame(snapshot,index);
         boolean unrepresentable = frame == null;
-        if (unrepresentable) frame = DanpungLane.clearFrame(null);
-        Output output = OUTPUTS.get(receiver);
-        if (output == null) {
-            if (OUTPUTS.size() >= DanpungNav.MAX_RECEIVERS) {
-                trace(receiver, now, frame[1] == 0 ? 1 : 2, 0, 0);
-                return false;
-            }
-            output = new Output(); OUTPUTS.put(receiver, output);
+        if (unrepresentable && index >= 0) frame = DanpungLane.clearFrame(null);
+        Output output=outputFor(receiver);
+        if (output==null) {
+            trace(receiver,now,DanpungLane.lanes(frame)==0?1:2,0,0);
+            return 0;
         }
         int[] prior = {index, output.legacy != null && output.legacy.present ? 1 : 0,
                 output.legacyEpoch == snapshot.routeEpoch && output.legacyGeneration == snapshot.stepGeneration ? 1 : 0};
@@ -541,50 +551,34 @@ public final class DanpungNavBridge {
             DanpungResend.session(DanpungGuide.AA);
         }
         RETIRED_LEGACY.remove(receiver); // A complete validated semantic update is a fresh owner boundary.
-        output.legacyOnly = false; output.legacyRetired = false;
         output.cluster = new WeakReference<Object>(cluster);
         activeReceiver = new WeakReference<Object>(receiver);
-        output.rich = true; // failure cleanup must release an ownership claim made below
+        output.advance(BEGIN_RICH); // include failed sends in ownership cleanup
         if (ownerChanged) DanpungGuide.richClaim(cluster);
         int meters = useLegacy || unrepresentable ? -1 : snapshot.distanceForStep(index);
-        int arrow = index < 0 || unrepresentable ? 0 : snapshot.steps.get(index).hint;
+        int arrow = index < 0 || unrepresentable ? 0 : snapshot.hint(index);
         int side = Math.max(0, decide(LANE_SIDE, NO_DATA, now, arrow));
-        DanpungGuide.rich(cluster, frame[1] & 255, side, arrow, meters);
-        byte[] send = DanpungLane.aaGate(cluster, frame);
-        int diagnosticOutput = send == null ? 0 : 2;
-        if (send != null && (ownerChanged || output.sent == null || !same(output.sent, send))) {
-            send(cluster, send);
-            output.sent = send.clone();
-            diagnosticOutput = 1;
-        }
-        output.rich = true;
-        output.at = now;
-        if (output.route.filter.distanceAt() < 0 || snapshot.positionAt == now
-                && snapshot.currentDistance != output.route.filter.distance()) {
-            output.moving = 0;
-            output.kmh = -1;
-        }
-        if (output.holding) {
-            output.holding = false;
-            traceMain(receiver, snapshot, -1, 0, 9, now);
-        }
-        DanpungLane.decision("aa", "rich lanes=" + (frame[1] & 255) + " step=" + index
-                + " primary=" + snapshot.primaryIndex() + " lane_m=" + meters,
-                " epoch=" + snapshot.routeEpoch + " generation=" + snapshot.stateGeneration);
-        trace(receiver, now, unrepresentable ? 3 : frame[1] == 0 ? 1 : 2,
+        // The AA primary and the lane strip have independent receipts.
+        // An unavailable strip cannot authorize a clear or stop a fresh primary.
+        int laneCount = DanpungLane.lanes(frame);
+        if (frame != null) DanpungGuide.rich(cluster, laneCount, side, arrow, meters);
+        byte[] send = frame == null ? null : DanpungLane.aaGate(cluster, frame);
+        int diagnosticOutput = deliverLane(receiver, output, cluster, send, ownerChanged);
+        if (diagnosticOutput < 0) return -1;
+        output.at=now;
+        int motion=(output.route.filter.distanceAt()<0?1:0)|(snapshot.positionAt==now?2:0)
+                |(snapshot.currentDistance!=output.route.filter.distance()?4:0);
+        if(output.update(DRAWN,motion,now))traceMain(receiver,snapshot,-1,0,9,now);
+        DanpungLane.decision("aa",4,laneCount,index,snapshot.primaryIndex(),meters,
+                snapshot.routeEpoch,snapshot.stateGeneration,null);
+        trace(receiver, now, unrepresentable ? 3 : laneCount == 0 ? 1 : 2,
                 send == null ? 2 : 1, diagnosticOutput);
-        return true;
+        return 1;
     }
 
-    /** Format once on the live trace path. Keep the ordinary file fence and timestamp in note(). */
-    private static void logMetric(StringBuilder message) {
-        try {
-            if (DanpungLog.on()) {
-                DanpungLane.note("aa", message.toString());
-            } else if (DanpungLog.metrics()) {
-                android.util.Log.i(DanpungLane.TAG, message.insert(0, "dp src=aa ").toString());
-            }
-        } catch (Throwable ignored) { /* Keep subsequent diagnostics independent. */ }
+    private static void metric(int op, int... args) {
+        String line = DAaBridge.record(op, args);
+        if (line != null) DanpungLane.metric("aa", line);
     }
 
     /** Diagnostics are observations only; failure must never alter navigation or suppression. */
@@ -593,9 +587,33 @@ public final class DanpungNavBridge {
             if (!DanpungLog.metrics()) return;
             DanpungNav.Diagnostics d = DanpungNav.diagnostics(receiver);
             DanpungNav.Snapshot snapshot = DanpungNav.snapshot(receiver, now);
-            logMetric(diagnosticLine(d, snapshot, frame, gate, output));
-            StringBuilder lane = laneLine(d, snapshot);
-            if (lane != null) logMetric(lane);
+            int count = snapshot == null ? 0 : snapshot.stepCount;
+            int[] v = new int[8 + (d == null ? 12 : d.size()) + 6 * count];
+            v[0] = diagnosticSequence(d);
+            v[1] = d == null ? 0 : d.kind;
+            v[2] = d == null ? 0 : d.length;
+            v[3] = d == null ? 0 : d.parseStatus;
+            v[4] = snapshot == null ? -1 : snapshot.laneIndex();
+            v[5] = frame; v[6] = gate; v[7] = output;
+            v[8] = DanpungNav.DIAG_UNAVAILABLE; v[9] = -1;
+            int next = d == null ? 20 : d.copyCounts(v);
+            if (snapshot != null) snapshot.trace(v,next);
+            byte[] bytes = new byte[2048];
+            int ev = 0;
+            int power = -1;
+            if (d != null && d.kind == DanpungNav.STATE_KIND && snapshot != null && snapshot.fresh) {
+                ev = ("1".equals(android.os.SystemProperties.get("sys.danpung.evm","")) ? 1 : 0)
+                        | ("1".equals(android.os.SystemProperties.get("sys.danpung.diag","")) ? 2 : 0)
+                        | ("1".equals(android.os.SystemProperties.get("sys.danpung.aaev","")) ? 4 : 0);
+                power = snapshot.charging(0, 2);
+            }
+            int end = DAaBridge.projection(26, v, bytes, ev, power);
+            if (end <= 0) return;
+            int begin = 0;
+            for (int i = 0; i <= end; i++) if (i == end || bytes[i] == 10) {
+                DanpungLane.metric("aa", new String(bytes, begin, i - begin, "US-ASCII"));
+                begin = i + 1;
+            }
         } catch (Throwable ignored) { }
     }
 
@@ -605,17 +623,17 @@ public final class DanpungNavBridge {
         DanpungLegacyLanes.Result result = DanpungLegacyLanes.parse(text);
         DanpungNav.Snapshot snapshot = DanpungNav.snapshot(receiver, now);
         Output out = OUTPUTS.get(receiver);
-        boolean rich = snapshot != null && snapshot.fresh;
-        boolean selected = legacyAllowed(receiver, out) && (!rich || snapshot.laneIndex() < 0);
+        int selection = legacyInput(receiver, out, snapshot);
+        boolean selected = selection > 0;
         int sent = 0;
         if (selected) {
             try {
-                if (rich && out != null) {
+                if (selection == 2 && out != null) {
                     out.legacy = result.valid ? result : null;
                     out.legacyEpoch = snapshot.routeEpoch; out.legacyGeneration = snapshot.stepGeneration;
                     out.legacyAt = now;
-                    sent = render(receiver, snapshot, now) ? 1 : 2;
-                } else if (!rich) {
+                    sent = render(receiver, snapshot, now) > 0 ? 1 : 2;
+                } else if (selection == 1) {
                     sent = result.present ? independentLegacy(receiver, result, now)
                             : clearIndependentLegacy(receiver, out, false);
                 }
@@ -628,18 +646,17 @@ public final class DanpungNavBridge {
 
     private static void retireLegacy(Object receiver) {
         Output out = OUTPUTS.get(receiver);
-        if (out != null) { out.legacyRetired = true; out.legacy = null; }
-        if (receiver != null && (RETIRED_LEGACY.containsKey(receiver)
-                || RETIRED_LEGACY.size() < DanpungNav.MAX_RECEIVERS)) RETIRED_LEGACY.put(receiver, Boolean.TRUE);
+        if (out != null) { out.advance(RETIRED); out.legacy = null; }
+        if (decide(ARCHIVE, new int[] {receiver != null ? 1 : 0, retired(receiver) ? 1 : 0,
+                RETIRED_LEGACY.size()}, 0, 0) == 1) RETIRED_LEGACY.put(receiver, Boolean.TRUE);
     }
 
-    private static boolean legacyAllowed(Object receiver, Output out) {
-        if (receiver == null || (out != null && out.legacyRetired) || RETIRED_LEGACY.containsKey(receiver)) return false;
+    private static int legacyInput(Object receiver, Output out, DanpungNav.Snapshot s) {
         Object active = activeReceiver == null ? null : activeReceiver.get();
-        if (active != null && active != receiver) return false;
-        // Do not evict a tombstone to admit an unproven late callback. A validated
-        // semantic update may still establish a new receiver via render().
-        return active == receiver || out != null || RETIRED_LEGACY.size() < DanpungNav.MAX_RECEIVERS;
+        return decide(LEGACY_INPUT, new int[] {receiver != null ? 1 : 0, retired(receiver) ? 1 : 0,
+                RETIRED_LEGACY.size(), active == null ? 0 : active == receiver ? 1 : 2,
+                out != null ? 1 : 0, out != null && out.has(ARCHIVED) ? 1 : 0,
+                s != null && s.fresh ? 1 : 0, s == null ? -1 : s.laneIndex()}, 0, 0);
     }
 
     /** Standalone legacy has explicit arrows but no reliable recommendation or distance provenance. */
@@ -649,32 +666,18 @@ public final class DanpungNavBridge {
         if (cluster == null) return 2;
         DLanesBridge.sessionStart();
         DLanesBridge.sessionHealthy();
-        Output out = OUTPUTS.get(receiver);
-        if (out == null) {
-            if (OUTPUTS.size() >= DanpungNav.MAX_RECEIVERS) return 2;
-            out = new Output(); OUTPUTS.put(receiver, out);
-        }
+        Output out=outputFor(receiver);
+        if (out==null) return 2;
         boolean ownerChanged = activeReceiver == null || activeReceiver.get() != receiver
                 || out.cluster == null || out.cluster.get() != cluster;
         if (ownerChanged) DanpungGuide.richClaim(cluster);
         DanpungGuide.rich(cluster, result.laneCount, 0, 0, -1);
         byte[] frame = DanpungLane.aaGate(cluster, result.frame());
-        if (frame == null) return 2;
-        try {
-            if (ownerChanged || out.sent == null || !same(out.sent, frame)) send(cluster, frame);
-        } catch (Exception failure) {
-            // aaGate updates metadata before the API call; do not leave a false
-            // newly-owned frame behind, or erase a frame this receiver never sent.
-            if (out.sent == null || DanpungLane.lanes(out.sent) == 0) {
-                DanpungGuide.richInvalidate(cluster);
-                DanpungGuide.sent(DanpungGuide.AA, cluster, 0);
-            }
-            throw failure;
-        }
-        out.sent = frame.clone(); out.cluster = new WeakReference<Object>(cluster);
+        if (deliverLane(receiver, out, cluster, frame, ownerChanged) <= 0) return 2;
+        out.cluster = new WeakReference<Object>(cluster);
         out.legacy = result; out.legacyAt = now; out.at = now;
         out.legacyEpoch = 0; out.legacyGeneration = 0;
-        out.rich = false; out.legacyOnly = true; out.holding = false;
+        out.advance(RAW_LANE);
         activeReceiver = new WeakReference<Object>(receiver);
         return 1;
     }
@@ -682,22 +685,22 @@ public final class DanpungNavBridge {
     /** Empty/invalid/expired standalone data can clear only this receiver's successfully sent strip. */
     private static int clearIndependentLegacy(Object receiver, Output out, boolean retire) throws Exception {
         if (retire) retireLegacy(receiver);
-        if (out == null || !out.legacyOnly) return 0;
+        if (out == null || !out.has(LEGACY_ONLY)) return 0;
         out.legacy = null;
         if (activeReceiver == null || activeReceiver.get() != receiver) {
-            out.legacyOnly = false;
+            out.advance(DROP_LANE);
             if (retire) DLanesBridge.sessionEnd();
             return 2;
         }
         if (DanpungGuide.clearSuperseded(DanpungGuide.AA)) {
-            out.legacyOnly = false; out.sent = null; activeReceiver = null;
+            out.advance(DROP_LANE); out.sent = null; activeReceiver = null;
             retireLegacy(receiver);
             DLanesBridge.sessionEnd();
             return 2;
         }
         Object cluster = out.cluster == null ? null : out.cluster.get();
         if (cluster == null || out.sent == null || DanpungLane.lanes(out.sent) == 0) {
-            out.legacyOnly = false;
+            out.advance(DROP_LANE);
             if (retire) DLanesBridge.sessionEnd();
             return 0;
         }
@@ -707,11 +710,11 @@ public final class DanpungNavBridge {
             if (retire) DLanesBridge.sessionEnd();
             return 2;
         }
-        send(cluster, clear);
-        out.sent = clear.clone(); out.legacyOnly = false;
+        if (deliverLane(receiver, out, cluster, clear, true) != 1) return 2;
+        boolean forget=out.advance(DROP_LANE);
         if (retire) {
             activeReceiver = null;
-            if (!out.mainOwned && !out.mainBlocked && !out.pendingMain && !out.semanticSlot) OUTPUTS.remove(receiver);
+            if(forget)OUTPUTS.remove(receiver);
             DLanesBridge.sessionEnd();
         }
         return 1;
@@ -720,175 +723,139 @@ public final class DanpungNavBridge {
     private static void traceLegacy(Object receiver, DanpungLegacyLanes.Result r, boolean selected, int output) {
         try {
             if (!DanpungLog.metrics()) return;
-            DanpungLane.metric("aa", "navlegacy v=2 seq=" + diagnosticSequence(DanpungNav.diagnostics(receiver))
-                    + " status=" + r.status + " reason=" + r.reason + " lanes=" + r.laneCount
-                    + " dirs=" + r.directionCount + " preferred=" + r.preferredLanes
-                    + " recommended=" + r.recommendedDirections + " ambiguous=" + r.ambiguousLanes
-                    + " selected=" + (selected ? 1 : 0) + " output=" + output);
+            metric(105, diagnosticSequence(DanpungNav.diagnostics(receiver)), r.status, r.reason,
+                    r.laneCount, r.directionCount, r.preferredLanes, r.recommendedDirections,
+                    r.ambiguousLanes, selected ? 1 : 0, output);
         } catch (Throwable ignored) { }
     }
 
     /** Numeric/enum/count grammar only: no packet, instruction, address, road, CRC or content hash. */
-    private static StringBuilder diagnosticLine(DanpungNav.Diagnostics d, DanpungNav.Snapshot snapshot,
-                                                int frame, int gate, int output) {
-        StringBuilder b = new StringBuilder(320).append("navdiag v=1 seq=");
-        b.append(diagnosticSequence(d));
-        b.append(" kind=").append(d == null ? 0 : d.kind);
-        b.append(" bytes=").append(d == null ? 0 : d.length);
-        b.append(" scan=").append(d == null ? DanpungNav.DIAG_UNAVAILABLE : d.scanStatus);
-        b.append(" parse=").append(d == null ? 0 : d.parseStatus);
-        b.append(" level=").append(d == null ? -1 : d.failureLevel);
-        b.append(" fields=").append(d == null ? 0 : d.wireFields);
-        b.append(" steps=").append(d == null ? 0 : d.stepFields);
-        b.append(" lanes=");
-        if (d == null || d.stepCount == 0) b.append('-');
-        else for (int i = 0; i < d.stepCount; i++) {
-            if (i != 0) b.append(',');
-            b.append(d.laneFields(i));
-        }
-        b.append(" dirs=").append(d == null ? 0 : d.directions);
-        b.append(" shapes=").append(d == null ? 0 : d.shapes);
-        b.append(" recfields=").append(d == null ? 0 : d.recommendations);
-        b.append(" unknown=").append(d == null ? 0 : d.unknownFields);
-        b.append(" overflow=").append(d != null && d.unknownOverflow ? 1 : 0);
-        int tagCapped = 0;
-        if (d != null) for (int i = 0; i < d.tagCount; i++) {
-            if (d.tagNumber(i) > 65535) tagCapped = 1;
-        }
-        // Larger unknown field IDs share an explicit sentinel; no long digit strings in logs.
-        b.append(" tagcap=").append(tagCapped);
-        b.append(" tags=");
-        if (d == null || d.tagCount == 0) b.append('-');
-        else for (int i = 0; i < d.tagCount; i++) {
-            if (i != 0) b.append(',');
-            b.append(d.tagLevel(i)).append('.').append(Math.min(d.tagNumber(i), 65536)).append('.')
-                    .append(d.tagWire(i)).append('.').append(d.tagRepeats(i));
-        }
-        b.append(" psteps=").append(snapshot == null ? 0 : snapshot.steps.size());
-        b.append(" planes=");
-        int parsedDirections = 0, parsedRecommendations = 0;
-        if (snapshot == null || snapshot.steps.isEmpty()) b.append('-');
-        else for (int i = 0; i < snapshot.steps.size(); i++) {
-            if (i != 0) b.append(',');
-            DanpungNav.Step step = snapshot.steps.get(i);
-            b.append(step.lanes.size());
-            parsedDirections += step.directions;
-            parsedRecommendations += step.marked + step.unsupported;
-        }
-        b.append(" pdirs=").append(parsedDirections).append(" prec=").append(parsedRecommendations);
-        b.append(" selected=").append(snapshot == null ? -1 : snapshot.laneIndex());
-        b.append(" frame=").append(frame).append(" gate=").append(gate).append(" output=").append(output);
-        return b;
-    }
+    private static int diagnosticSequence(DanpungNav.Diagnostics d) { return d == null ? 0 : d.ticket; }
 
-    private static long diagnosticSequence(DanpungNav.Diagnostics d) {
-        return d == null || d.sequence <= 0 ? 0 : (d.sequence - 1) % 99999999L + 1;
-    }
-
-    static byte[] frame(DanpungNav.Step step) {
-        if (step.reason != 0) return null;
-        return step.lanes.isEmpty() ? DanpungLane.clearFrame(null)
-                : DLanesBridge.aaFrame(step.rows(), step.type(), true, true);
-    }
-
-    private static StringBuilder laneLine(DanpungNav.Diagnostics d, DanpungNav.Snapshot snapshot) {
-        int index = snapshot == null ? -1 : snapshot.laneIndex();
-        if (index < 0) return null;
-        DanpungNav.Step step = snapshot.steps.get(index);
-        return new StringBuilder(110).append("navlane v=1 seq=").append(diagnosticSequence(d))
-                .append(" step=").append(index).append(" lanes=").append(step.lanes.size())
-                .append(" dirs=").append(step.directions).append(" unrep=").append(step.reason)
-                .append(" pshape=").append(step.shapes).append(" rec=").append(step.marked)
-                .append(" unkrec=").append(step.unsupported);
+    static byte[] frame(DanpungNav.Snapshot s,int i) {
+        if (s.reason(i) != 0) return null;
+        return s.laneCount(i) == 0 ? DanpungLane.clearFrame(null)
+                : s.laneFrame(i);
     }
 
     static boolean same(byte[] a, byte[] b) {
-        if (a == null || b == null || a.length != b.length) return false;
-        for (int i = 0; i < a.length; i++) if (a[i] != b[i]) return false;
-        return true;
+        return a != null && java.util.Arrays.equals(a, b);
     }
 
-    static void send(Object cluster, byte[] frame) throws Exception {
+    // Called under DanpungLane.class. Never publish an unsent or stale
+    // frame, including a duplicate that only refreshed the phone metadata.
+    private static int deliverLane(Object receiver, Output out, Object cluster, byte[] frame, boolean changed)
+            throws Exception {
+        int plan = observe(10, frame == null ? 0 : 1, changed ? 1 : 0,
+                out != null && same(out.sent, frame) ? 1 : 0, DanpungGuide.AA.shown() ? 1 : 0,
+                DanpungLane.lanes(frame) == 0 ? 0 : 1);
+        if (plan != 1) return plan;
+        long peer = DanpungGuide.peerTime(DanpungGuide.AA);
+        byte[] receipt = writing = frame.clone();
+        writer = receiver;
         try {
-            Method method = cluster.getClass().getMethod("updateLaneInfo", byte[].class);
-            method.invoke(cluster, new Object[] {frame});
+            DanpungStandard.writeList(cluster,frame,false);
+            int current = observe(11, writing == receipt ? 1 : 0,
+                    out == null || OUTPUTS.get(receiver) == out ? 1 : 0,
+                    cluster(receiver) == cluster ? 1 : 0,
+                    DanpungGuide.peerTime(DanpungGuide.AA) == peer ? 1 : 0);
+            if (current != 1 || writing != receipt) return -1;
+            if (out != null) out.sent = receipt;
+            DanpungLane.delivered(DanpungGuide.AA,cluster,receipt);
+            return writing == receipt ? 1 : -1;
         } catch (Exception failed) {
+            if (writing != receipt) return -1;
             DanpungResend.forget(DanpungGuide.AA);
             throw failed;
+        } finally {
+            if (writing == receipt) cancelWrite(receiver);
+        }
+    }
+
+    /** A Binder call can synchronously start another route on the same Java receiver. */
+    private static final class Retirement {
+        final Object receiver;
+        final Output output;
+        final int revision, phase;
+
+        Retirement(Object target) { this(target, 3); }
+        Retirement(Object target, int order) {
+            phase = order;
+            receiver = target;
+            output = OUTPUTS.get(target);
+            revision = output == null ? 0 : output.revision();
+        }
+
+        boolean current() {
+            Output live = OUTPUTS.get(receiver);
+            return (live == null || live == output) && (output == null || output.sameRevision(revision));
         }
     }
 
     static void invalidate(Object receiver) {
+        invalidate(new Retirement(receiver), false);
+    }
+
+    private static boolean invalidate(Retirement job, boolean stop) {
+        Object receiver = job.receiver;
+        Output output = job.output;
+        if (OUTPUTS.get(receiver) != output || !job.current()) return false;
+        int plan = output == null ? 0 : decide(207, output.state, 0, CLEANUP | (stop ? 256 : 0));
+        if (plan < 0) return false;
+        cancelWrite(receiver);
         if (TUNNEL.matches(receiver)) TUNNEL.cancel();
-        Output output = OUTPUTS.get(receiver);
-        if (output != null && output.legacyOnly) {
+        if ((plan & 1) != 0) {
             try { clearIndependentLegacy(receiver, output, true); }
-            catch (Throwable ignored) { /* retain its actual output for a later bounded cleanup retry */ }
+            catch (Throwable ignored) { /* retain the actual output for cleanup retry */ }
+            if (!job.current()) return false;
         }
         if (output != null) output.route.reset();
-        boolean wasRich = output != null && output.rich, held = output != null && output.holding;
-        if (held) { output.holding = false; DanpungGuide.AA.richHeld = false; }
-        if (wasRich) retireLegacy(receiver);
-        if (output != null && (output.semanticSlot || output.mainBlocked || held)) blockMain(receiver, output);
-        // A main that stays up needs its owner here, or nothing could end it.
-        if (output == null || (!output.mainBlocked && !output.legacyOnly && !output.mainOwned)) OUTPUTS.remove(receiver);
-        if (output != null) {
-            output.rich = false;
-            output.legacy = null;
-            output.pendingMain = false;
-            output.semanticReady = false; output.semanticSlot = false;
-            output.awaitAt = 0L;
+        if ((plan & 2) != 0) { output.advance(RELEASE); DanpungGuide.holdAa(false); }
+        if ((plan & 4) != 0) retireLegacy(receiver);
+        if ((plan & 8) != 0) {
+            blockMain(receiver, output);
+            if (!job.current()) return false;
         }
+        if (output == null || output.advance(INVALID)) OUTPUTS.remove(receiver);
+        if (output != null) output.legacy = null;
         DanpungNav.end(receiver);
-        if (output != null && output.legacyOnly) return;
-        if (activeReceiver == null || activeReceiver.get() != receiver) return;
+        if (output != null && output.has(LEGACY_ONLY)) return true;
+        if (activeReceiver == null || activeReceiver.get() != receiver) return true;
         activeReceiver = null;
         DanpungLaneEstimate.withdraw();
         DanpungTurn.richEnd();
-        if (output == null || !wasRich) return;
+        if ((plan & 4) == 0) return true;
         Object cluster = output.cluster == null ? null : output.cluster.get();
         try {
-            if (DanpungGuide.phoneSuperseded(DanpungGuide.AA)) return;
+            if (DanpungGuide.phoneSuperseded(DanpungGuide.AA)) return true;
             DanpungGuide.richInvalidate(cluster);
-            // Only clear a strip actually owned by this phone process.
-            if (DanpungGuide.AA.shown && cluster != null) {
+            if (!job.current() || activeReceiver != null) return false;
+            if (DanpungGuide.AA.shown() && cluster != null) {
                 byte[] clear = DanpungLane.aaGate(cluster, DanpungLane.clearFrame(null));
-                if (clear != null) send(cluster, clear);
+                if (clear != null) deliverLane(receiver, null, cluster, clear, true);
             }
         } catch (Throwable ignored) { }
+        return job.current() && activeReceiver == null;
     }
 
     /** Called only after DanpungTurn accepted a semantic callback for the OEM main slot. */
     static void turnPassed(Object receiver, int side, int event) {
         synchronized (DanpungLane.class) {
             if (event >= 0x20) return;
-            Output output = OUTPUTS.get(receiver);
-            if (output == null) {
-                if (OUTPUTS.size() >= DanpungNav.MAX_RECEIVERS) return;
-                output = new Output(); OUTPUTS.put(receiver, output);
-            }
+            Output output=outputFor(receiver);
+            if (output==null) return;
             if (!semanticScope(receiver, DanpungGuide.now())) {
                 output.route.reset();
-                output.passed = false;
-                output.mainBlocked = false; output.pendingMain = false;
-                output.semanticSlot = false;
-                output.awaitAt = 0L; 
+                output.advance(RAW_TURN);
                 return;
             }
             DanpungNav.Snapshot snapshot = DanpungNav.snapshot(receiver, DanpungGuide.now());
             if (!hasCurrentMain(snapshot)) return;
-            if (!nativeMatches(snapshot.steps.get(0).type(), event, side)) return;
-            output.passed = false;
-            output.mainBlocked = false; output.pendingMain = false;
-            output.semanticReady = true; output.semanticSlot = true;
+            if (!nativeMatches(snapshot.type(0), event, side)) return;
+            output.update(TURN,0,DanpungGuide.now());
             output.event = event; output.side = side;
             output.epoch = snapshot.routeEpoch; output.stepGeneration = snapshot.stepGeneration;
             
-            // The first turn of a wait sets the bound; a repeated turn inside it never extends it.
-            // An expired wait (no distance, or a failed one) is re-armed by the next turn (C3 review).
-            long now = DanpungGuide.now();
-            long at = output.awaitAt;
-            if (decide(AWAIT, NO_DATA, now, at) != 1) output.awaitAt = Math.max(1L, now);
         }
     }
 
@@ -898,7 +865,7 @@ public final class DanpungNavBridge {
             if (event >= 0x20 || !semanticScope(receiver, now)) return 0;
             DanpungNav.Snapshot snapshot = DanpungNav.snapshot(receiver, now);
             if (!hasCurrentMain(snapshot)) return 0;
-            int type = snapshot.steps.get(0).type();
+            int type = snapshot.type(0);
             return nativeMatches(type, event, side) ? type : 0;
         }
     }
@@ -913,15 +880,15 @@ public final class DanpungNavBridge {
     public static int nextIcon(Object receiver, int fallback) {
         synchronized (DanpungLane.class) {
             Output out = OUTPUTS.get(receiver);
-            if (out == null || !out.semanticSlot || !out.semanticReady || out.mainBlocked
-                    || out.route.blocksDrawing(DanpungGuide.now()) || !mayKeep(receiver, out)) return fallback;
-            DanpungNav.Snapshot s = out.route.drawing(receiver, DanpungGuide.now());
-            if (!hasCurrentMain(s) || s.routeEpoch != out.epoch || s.stepGeneration != out.stepGeneration)
-                return fallback;
-            if (s.steps.size() < 2) return 0;
-            int next = s.steps.get(1).type();
-            int icon = decide(NEXT, new int[]{next, DanpungRoutePolicy.current().alternateFork ? 1 : 0}, 0, 0);
-            return icon > 0 ? icon : fallback;
+            if (out==null) return fallback;
+            long now=DanpungGuide.now();
+            DanpungNav.Snapshot s=out.route.drawing(receiver,now);
+            int current=s==null || s.stepCount == 0 ? -1 : s.type(0);
+            int next=s==null || s.stepCount<2 ? -1 : s.type(1);
+            int icon=decide(NEXT,new int[]{facts(out,s),current,next,
+                    DanpungRoutePolicy.current().alternateFork?1:0,out.route.blocksDrawing(now)?1:0,
+                    mayKeep(receiver,out)?1:0},0,0);
+            return icon>=0?icon:fallback;
         }
     }
 
@@ -938,7 +905,7 @@ public final class DanpungNavBridge {
 
     /** Pass facts to libDAA in one integer. All direction and angle selection stays native. */
     public static int circleInput(Object receiver, int icon) {
-        if (!(icon >= 0x60 && icon <= 0x6a || icon >= 0xc0 && icon <= 0xca)) return 0;
+        if (decide(CIRCLE_ICON,NO_DATA,0,icon)!=1) return 0;
         int facts = Region.AU ? 4 : 0;
         try {
             String setting = android.os.SystemProperties.get("persist.danpung.aa.circle", "auto");
@@ -948,11 +915,10 @@ public final class DanpungNavBridge {
                 Output out = OUTPUTS.get(receiver);
                 if (out == null || activeReceiver == null || activeReceiver.get() != receiver) return facts;
                 DanpungNav.Snapshot s = DanpungNav.snapshot(receiver, DanpungGuide.now());
-                if (s == null || s.steps.isEmpty()) return facts;
-                DanpungNav.Maneuver turn = s.steps.get(0).maneuver;
-                if (turn == null) return facts;
-                int mode = decide(CIRCLE, new int[]{facts, turn.type, out.event, out.side,
-                        turn.hasAngle ? turn.angle : -1, facts(out, s)}, 0, 0);
+                if (s == null || s.stepCount == 0) return facts;
+                if (s.detail(0,1) == 0) return facts;
+                int mode = decide(CIRCLE, new int[]{facts, s.type(0), out.event, out.side,
+                        s.detail(0,4), facts(out, s)}, 0, 0);
                 if (mode >= 0) facts = mode;
             }
         } catch (Throwable unavailable) { }
@@ -974,8 +940,7 @@ public final class DanpungNavBridge {
      * owns the main slot when a later fork is the primary, and an empty/UNKNOWN step 0 owns none.
      */
     static boolean hasCurrentMain(DanpungNav.Snapshot snapshot) {
-        return snapshot != null && snapshot.fresh && !snapshot.steps.isEmpty()
-                && hasNativeMain(snapshot.steps.get(0).type());
+        return snapshot != null && snapshot.nativeMain;
     }
 
     /** A validated current callback takes precedence over the historical A/B continuity estimator. */
@@ -984,18 +949,23 @@ public final class DanpungNavBridge {
             long now = DanpungGuide.now();
             if (!semanticScope(receiver, now)) return false;
             DanpungNav.Snapshot snapshot = DanpungNav.snapshot(receiver, now);
-            return hasCurrentMain(snapshot) && nativeMatches(snapshot.steps.get(0).type(), event, side);
+            return hasCurrentMain(snapshot) && nativeMatches(snapshot.type(0), event, side);
         }
+    }
+
+    private static int distanceReceipt(Output out, DanpungNav.Snapshot s, int emitted) {
+        if (out == null) return 0;
+        int result = decide(DISTANCE, new int[] {facts(out, s),
+                s == null || s.stepCount == 0 ? 0 : s.type(0), s == null ? -1 : s.currentDistance,
+                emitted}, 0, 0);
+        return result < 0 ? 0 : result;
     }
 
     static boolean currentDistance(Object receiver) {
         synchronized (DanpungLane.class) {
             long now = DanpungGuide.now();
-            Output out = OUTPUTS.get(receiver);
-            DanpungNav.Snapshot snapshot = DanpungNav.snapshot(receiver, now);
-            return semanticScope(receiver, now) && hasCurrentMain(snapshot) && out != null
-                    && out.semanticReady && out.semanticSlot && out.epoch == snapshot.routeEpoch
-                    && out.stepGeneration == snapshot.stepGeneration;
+            return semanticScope(receiver, now) &&
+                    (distanceReceipt(OUTPUTS.get(receiver), DanpungNav.snapshot(receiver, now), -1) & 8) != 0;
         }
     }
 
@@ -1004,13 +974,12 @@ public final class DanpungNavBridge {
         synchronized (DanpungLane.class) {
             DanpungTurn.emittedMeters = meters;
             Output out = OUTPUTS.get(receiver);
-            if (out != null && out.semanticReady && out.semanticSlot) {
-                out.awaitAt = 0L;
-                DanpungNav.Snapshot s = DanpungNav.snapshot(receiver, DanpungGuide.now());
-                if (hasCurrentMain(s) && s.currentDistance == meters) {
-                    out.passed = false;
-                    out.route.ready(s, out.firstMainPending && s.routeEpoch == out.epoch && s.stepGeneration == out.stepGeneration);
-                }
+            if (out == null) return;
+            DanpungNav.Snapshot s = DanpungNav.snapshot(receiver, DanpungGuide.now());
+            int plan = distanceReceipt(out, s, meters);
+            out.update(METERS,plan,0);
+            if ((plan & 2) != 0) {
+                out.route.receipt(s.positionAt, (plan & 4) != 0 ? s : null);
             }
         }
     }
@@ -1035,11 +1004,10 @@ public final class DanpungNavBridge {
             if (output == null) return false;
             DanpungAaRoute route = output.route;
             DanpungNav.Snapshot step = route.confirmed;
-            if (step == null || step.position == null || step.position.destinationEstimates.isEmpty()) return false;
-            DanpungNav.Distance total = step.position.destinationEstimates.get(0).distance;
-            int[] data = {event, meters, step.steps.size(), step.destinations.size(), step.position.destinationEstimates.size(),
-                    total != null && total.hasRawMeters ? total.meters : -1, DanpungStandard.speedNow(now),
-                    route.policy.gap, route.policy == DanpungRoutePolicy.current() ? 1 : 0, route.pending() ? 1 : 0, route.whole ? 1 : 0};
+            if (step == null || step.estimateCount()<=0) return false;
+            int[] data = {event, meters, step.stepCount, step.destinationCount, step.estimateCount(),
+                    step.rawTotal(), DanpungStandard.speedNow(now),
+                    route.policy.gap, route.policy == DanpungRoutePolicy.current() ? 1 : 0, route.pending() ? 1 : 0, route.whole() ? 1 : 0};
             return decide(APPROACH, data, now, 0) == 1;
         }
 
@@ -1051,28 +1019,27 @@ public final class DanpungNavBridge {
                         output.route.policy.gapSeconds * 1000);
                 // Keep sampling motion while only a state is pending. A real
                 // cancellation (gear, stale sample, speed or time) still wins.
-                return target >= 0 && output.route.pending() && !output.route.whole ? -1 : target;
+                return observe(9,target,output.route.pending()?1:0,output.route.whole()?1:0);
             } catch (LinkageError unavailable) { return -2; }
         }
 
         boolean owns(Object receiver, Object service) throws Exception {
-            return output != null && output == OUTPUTS.get(receiver) && output.semanticSlot
-                    && output.semanticReady && !output.mainBlocked && output.mainOwned
-                    && output.epoch == epoch && output.stepGeneration == generation
-                    && activeMainReceiver != null && activeMainReceiver.get() == receiver
-                    && output.event == event && output.side == side && !DanpungTurn.broken
-                    && !DanpungArrival.ending(receiver) && cluster(receiver) == service
-                    && DanpungMainOwner.ownsActive(1) && !DanpungGuide.clearSuperseded(DanpungGuide.AA);
+            if(output==null || output!=OUTPUTS.get(receiver))return false;
+            return observe(7,output.state[0],output.epoch==epoch?1:0,output.stepGeneration==generation?1:0,
+                    activeMainReceiver!=null&&activeMainReceiver.get()==receiver?1:0,
+                    output.event==event?1:0,output.side==side?1:0,DanpungTurn.broken?1:0,
+                    DanpungArrival.ending(receiver)?1:0,cluster(receiver)==service?1:0,
+                    DanpungMainOwner.ownsActive(1)?1:0,DanpungGuide.clearSuperseded(DanpungGuide.AA)?1:0)==1;
         }
 
         int open(Object receiver, int icon, float degrees, int unit, int code) throws Exception {
             long now = DanpungGuide.now();
             Output out = OUTPUTS.get(receiver);
             DanpungNav.Snapshot s = out == null ? null : out.route.drawing(receiver, now);
-            if (out == null || s == null || s.steps.isEmpty()) { cancel(); return -1; }
+            if (out == null || s == null || s.stepCount == 0) { cancel(); return -1; }
             int flags = facts(out, s) | (s.positionFresh ? 128 : 0) | (out.route.readyAt == s.positionAt ? 256 : 0)
-                    | (s.position != null && s.position.distance != null && s.position.distance.hasRawMeters ? 512 : 0);
-            int[] data = {flags, icon, unit, s.steps.get(0).type(), out.event, out.side,
+                    | (s.measured() ? 512 : 0);
+            int[] data = {flags, icon, unit, s.type(0), out.event, out.side,
                     s.currentDistance, DanpungTurn.emittedMeters, DanpungTurn.emittedEvent, DanpungTurn.emittedSide};
             if (decide(OPEN, data, now, 0) != 1) { cancel(); return -1; }
             boolean same = output == out && epoch == out.epoch && generation == out.stepGeneration
@@ -1089,9 +1056,9 @@ public final class DanpungNavBridge {
         void received(Object receiver, Output out, long now) {
             try {
                 DanpungNav.Snapshot s = out.route.confirmed;
-                if (out != output || !out.semanticSlot || !hasCurrentMain(s)
-                        || epoch != s.routeEpoch || generation != s.stepGeneration
-                        || out.route.readyAt != s.positionAt || s.currentDistance != DanpungTurn.emittedMeters) {
+                if(out!=output||s==null||observe(8,out.state[0],hasCurrentMain(s)?1:0,
+                        epoch==s.routeEpoch?1:0,generation==s.stepGeneration?1:0,
+                        out.route.readyAt==s.positionAt?1:0,s.currentDistance==DanpungTurn.emittedMeters?1:0)!=1){
                     cancel();
                     return;
                 }
@@ -1110,25 +1077,24 @@ public final class DanpungNavBridge {
         @Override long[] phone(Object receiver, long now) {
             DanpungNav.Snapshot s = DanpungNav.snapshot(receiver, now);
             // Not currentDistance: that is -1 once the phone has been silent for 15 s.
-            return s == null || s.position == null || s.position.distance == null ? super.phone(receiver, now)
-                    : new long[]{s.position.distance.meters, s.positionAt};
+            return s == null || !s.hasDistance() ? super.phone(receiver, now)
+                    : new long[]{s.positionMeters(), s.positionAt};
         }
 
         void passage(Object receiver, Object service, int[] done) throws Exception {
             // Do not destroy the parser: an accurate POSITION for this same
             // STATE may still arrive inside the normal AA freshness window.
+            byte[] frame = DLanesCodec.arrivalFrame(0);
             if (!owns(receiver, service)) return;
             clearedEpoch = epoch;
             clearedStep = generation;
             blanked = true;
             back = 0;
             DanpungResend.blank(DanpungGuide.AA);
-            done[0] = DanpungResend.arrivalList(service, 0) ? 1 : -1;
+            done[0] = DanpungApproach.writeArrivalList(service,frame) ? 1 : -1;
             if (!owns(receiver, service)) return;
-            Class<?> n = Integer.TYPE;
             try {
-                service.getClass().getMethod("updateTBTSubInfo2C", n, n, n, n, n, n, n, n, n)
-                        .invoke(service, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+                DanpungStandard.hudRange(service, 0, 0, 0);
                 done[1] = 1;
             } catch (Throwable unavailable) { done[1] = -1; }
             if (!owns(receiver, service)) return;
@@ -1137,7 +1103,7 @@ public final class DanpungNavBridge {
             // receiver until another accepted turn or distance reaches GPM.
             Output cleared = output;
             done[2] = clearMain(receiver, cleared);
-            if (done[2] == 1) cleared.passed = true;
+            if(done[2]==1)cleared.advance(PASS);
         }
 
         /**
@@ -1155,17 +1121,15 @@ public final class DanpungNavBridge {
          */
         void listAgain(Object receiver) {
             Output out = OUTPUTS.get(receiver);
-            if (out == null || !out.semanticReady
-                    || !blanked && (DanpungGuide.AA.live != 1 || DanpungResend.hasList())) return;
+            if (out==null || !out.has(READY)) return;
             try {
-                long now = DanpungGuide.now();
-                DanpungNav.Snapshot s = out.route.drawing(receiver, now);
-                if (s != null && out.epoch == clearedEpoch && out.stepGeneration == clearedStep
-                        && s.currentDistance >= 0
-                        && s.currentDistance * 3600L < DanpungStandard.speedNow(now) * 3000L) {
-                    if (back == 0) back = now;
-                    if (now - back < 3000L) return;
-                }
+                long now=DanpungGuide.now();
+                DanpungNav.Snapshot s=out.route.drawing(receiver,now);
+                int action=decide(RESTORE_LIST,new int[]{blanked?1:0,DanpungGuide.AA.live(),
+                        DanpungResend.hasList()?1:0,out.epoch==clearedEpoch && out.stepGeneration==clearedStep?1:0,
+                        s==null?-1:s.currentDistance,DanpungStandard.speedNow(now)},now,back);
+                if (action==2) back=now;
+                if (action!=1) return;
                 blanked = false;
                 Field sent = receiver.getClass().getDeclaredField("mHudType");
                 sent.setAccessible(true);
@@ -1231,22 +1195,17 @@ public final class DanpungNavBridge {
             if (DanpungArrival.ending(receiver)) return false;
             Output out = OUTPUTS.get(receiver);
             // A blocked main still goes on to its clear below.
-            if ((out == null || !out.mainBlocked) && !mayDraw(receiver)) return false;
+            if ((out == null || !out.has(BLOCKED)) && !mayDraw(receiver)) return false;
             if (out == null) return true;
-            if (out.mainBlocked && out.route.pending() && !out.route.delivering) return false;
-            DanpungTurn.arrivalOnEnd = out.semanticSlot && out.event == 19
-                    && DanpungArrival.enabled();
+            if (out.has(BLOCKED) && out.route.pending() && !out.route.delivering()) return false;
+            DanpungTurn.arrivalOnEnd = out.has(SLOT) && out.event == 19
+                    && DanpungMainOwner.explicitArrival();
             if (DanpungTurn.arrivalOnEnd) DanpungStandard.holdSpeed(DanpungGuide.now());
-            if (!out.mainBlocked) {
-                if (out.awaitAt == 0L) return true;
-                long now = DanpungGuide.now();
-                if (decide(AWAIT, NO_DATA, now, out.awaitAt) == 1) {
-                    
-                    traceMain(receiver, DanpungNav.snapshot(receiver, now), out.event, out.side, 12, now);
-                    return false;
-                }
-                out.awaitAt = 0L; 
-                return true;
+            if (!out.has(BLOCKED)) {
+                long now=DanpungGuide.now();
+                if(!out.update(WAIT,0,now))return true;
+                traceMain(receiver,DanpungNav.snapshot(receiver,now),out.event,out.side,12,now);
+                return false;
             }
             clearMain(receiver, out);
             traceMain(receiver, DanpungNav.snapshot(receiver, DanpungGuide.now()), -1, 0, 7, DanpungGuide.now());
@@ -1275,19 +1234,14 @@ public final class DanpungNavBridge {
     public static void mainSent(Object receiver) {
         synchronized (DanpungLane.class) {
             if (replaced(receiver)) return;
-            Output out = OUTPUTS.get(receiver);
-            if (out == null) {
-                if (OUTPUTS.size() >= DanpungNav.MAX_RECEIVERS) return;
-                out = new Output(); OUTPUTS.put(receiver, out);
-            }
-            if (out.mainBlocked) return;
-            out.firstMainPending = false;
-            out.mainOwned = true;
+            Output out=outputFor(receiver);
+            if (out==null) return;
+            if(!out.advance(SENT))return;
             activeMainReceiver = new WeakReference<Object>(receiver);
             DanpungMainOwner.sent(1);
             rival = "";
             long now = DanpungGuide.now();
-            if (out.semanticSlot) {
+            if (out.has(SLOT)) {
                 out.route.sent(DanpungNav.snapshot(receiver, now), now);
                 out.route.publishLane(out.event, out.side, now);
             } else DanpungLaneEstimate.withdraw();
@@ -1297,10 +1251,17 @@ public final class DanpungNavBridge {
     }
 
     private static void blockMain(Object receiver, Output out) {
-        out.mainBlocked = true;
-        out.semanticReady = false; out.semanticSlot = false;
-        out.awaitAt = 0L;
+        out.advance(BLOCK);
         clearMain(receiver, out);
+    }
+
+    private static boolean clearLease(Object receiver,Output out,String stamp) {
+        int effect=observe(5,OUTPUTS.get(receiver)==out?1:0,
+                activeMainReceiver!=null&&activeMainReceiver.get()==receiver?1:0,
+                stamp==DanpungMainOwner.aaWrite()?1:0,DanpungMainOwner.canClear(1)?1:0,
+                DanpungGuide.clearSuperseded(DanpungGuide.AA)?1:0);
+        if(effect==2)out.advance(CLEAR);
+        return effect==1;
     }
 
     /**
@@ -1309,28 +1270,26 @@ public final class DanpungNavBridge {
      */
     private static int clearMain(Object receiver, Output out) {
         if (TUNNEL.matches(receiver)) TUNNEL.cancel();
-        if (!out.mainOwned || activeMainReceiver == null || activeMainReceiver.get() != receiver) return 0;
-        if (!DanpungMainOwner.canClear(1) || DanpungGuide.clearSuperseded(DanpungGuide.AA)) {
-            out.mainOwned = false; return 0;
-        }
+        if(!out.has(OWNED))return 0;
+        String stamp=DanpungMainOwner.aaWrite();
         try {
-            Object cluster = cluster(receiver);
-            if (cluster == null) return 0;
-            int status = DAaBridge.clearTbt(cluster);
-            if (status < 0) {
-                // Retire this receipt without claiming success or submitting the same blank twice.
-                out.mainOwned = false;
+            Object cluster=cluster(receiver);
+            if(cluster==null||!clearLease(receiver,out,stamp))return 0;
+            int status=DAaBridge.clearTbt(cluster);
+            if(status<0){
+                // An uncertain write is never replayed.
+                if(clearLease(receiver,out,stamp))out.advance(CLEAR);
                 return -1;
             }
-            Method local = status > 0 ? DanpungStandard.localClearTarget(cluster) : null;
-            if (!DanpungMainOwner.canClear(1) || DanpungGuide.clearSuperseded(DanpungGuide.AA)) {
-                out.mainOwned = false;
-                return status == 0 ? 1 : 0;
+            if(status>0){
+                Method local=DanpungStandard.localClearTarget(cluster);
+                if(!clearLease(receiver,out,stamp)||cluster(receiver)!=cluster)return 0;
+                DanpungStandard.clearLocally(local,cluster);
             }
-            if (local != null) DanpungStandard.clearLocally(local, cluster);
+            if(!clearLease(receiver,out,stamp))return 0;
             DanpungStandard.tbtAa(0, 0, 0f, 0f, -1, 0, 0, 0, -1);
             DanpungStandard.releaseHold(); 
-            out.mainOwned = false;
+            out.advance(CLEAR);
             DanpungMainOwner.cleared(1);
             traceMain(receiver, DanpungNav.snapshot(receiver, DanpungGuide.now()), -1, 0, 3, DanpungGuide.now());
             return 1;
@@ -1345,13 +1304,10 @@ public final class DanpungNavBridge {
         try {
             if (!DanpungLog.metrics()) return;
             DanpungNav.Diagnostics d = DanpungNav.diagnostics(receiver);
-            int type = snapshot == null || snapshot.steps.isEmpty() ? 0 : snapshot.steps.get(0).type();
-            logMetric(new StringBuilder(128).append("navmain v=1 seq=").append(diagnosticSequence(d))
-                    .append(" kind=").append(d == null ? 0 : d.kind).append(" type=").append(Math.max(0, Math.min(65536, type)))
-                    .append(" primary=").append(snapshot == null ? -1 : snapshot.primaryIndex())
-                    .append(" event=").append(Math.max(-1, Math.min(255, event))).append(" side=").append(Math.max(0, Math.min(255, side)))
-                    .append(" scope=").append(DanpungNav.suppressLegacy(receiver, now) ? 1 : 0).append(" decision=").append(decision)
-                    .append(" meters=").append(snapshot == null ? -1 : Math.min(10000000, snapshot.currentDistance)));
+            int type = snapshot == null || snapshot.stepCount == 0 ? 0 : snapshot.type(0);
+            metric(104, diagnosticSequence(d), d == null ? 0 : d.kind, type, snapshot == null ? -1 : snapshot.primaryIndex(),
+                    event, side, DanpungNav.suppressLegacy(receiver, now) ? 1 : 0, decision,
+                    snapshot == null ? -1 : snapshot.currentDistance);
         } catch (Throwable ignored) { }
     }
 
@@ -1364,17 +1320,22 @@ public final class DanpungNavBridge {
         if (activeMainReceiver != null && activeMainReceiver.get() == receiver) activeMainReceiver = null;
     }
 
-    static boolean retired(Object receiver) { return RETIRED_LEGACY.containsKey(receiver); }
+    static boolean retired(Object receiver) {
+        return RETIRED_LEGACY.containsKey(receiver)||CLOSED.containsKey(receiver);
+    }
 
     public static void destroying(Object receiver) {
         synchronized (DanpungLane.class) {
-            if (DanpungArrival.retaining(receiver)) DanpungArrival.cancel();
-            // A CP takeover can deny the preceding stock clear. A closed
-            // manager must never retire its successor on an early stop().
-            // Drop only this instance, without ending the shared session.
-            if (activeReceiver != null && activeReceiver.get() == receiver) activeReceiver = null;
-            if (activeMainReceiver != null && activeMainReceiver.get() == receiver) activeMainReceiver = null;
-            if (lastReceiver != null && lastReceiver.get() == receiver) lastReceiver = null;
+            if(receiver==null||CLOSED.containsKey(receiver))return;
+            cancelWrite(receiver);
+            if(DanpungArrival.retaining(receiver))DanpungArrival.cancel();
+            if(TUNNEL.matches(receiver))TUNNEL.cancel();
+            if(speaker!=null&&speaker.get()==receiver)discard();
+            retireReceiver(receiver);
+            RETIRED_LEGACY.remove(receiver);
+            CLOSED.put(receiver,Boolean.TRUE);
+            if(activeReceiver!=null&&activeReceiver.get()==receiver)activeReceiver=null;
+            if(lastReceiver!=null&&lastReceiver.get()==receiver)lastReceiver=null;
         }
     }
 
@@ -1385,15 +1346,15 @@ public final class DanpungNavBridge {
     }
 
     /** A new manager may take over. A retired one cannot take the current manager's place. */
-    private static boolean replaced(Object receiver) {
-        return retired(receiver) && anotherReceiver(receiver);
+    private static boolean stale(Object receiver,boolean release) {
+        int plan=observe(1,CLOSED.containsKey(receiver)?1:0,RETIRED_LEGACY.containsKey(receiver)?1:0,
+                anotherReceiver(receiver)?1:0,release?1:0);
+        if(plan==2)retireReceiver(receiver);
+        return plan>0;
     }
 
-    private static boolean staleReceiver(Object receiver) {
-        if (!anotherReceiver(receiver)) return false;
-        retireReceiver(receiver);
-        return true;
-    }
+    private static boolean replaced(Object receiver) { return stale(receiver,false); }
+    private static boolean staleReceiver(Object receiver) { return stale(receiver,true); }
 
     public static boolean canClear(Object receiver) {
         synchronized (DanpungLane.class) {
@@ -1416,7 +1377,7 @@ public final class DanpungNavBridge {
                 DanpungLane.aaClear(cluster(receiver), DanpungLane.clearFrame(null));
             } catch (Throwable ignored) {
                 endAll();
-                DanpungGuide.end(DanpungGuide.AA, null);
+                DanpungGuide.endPhoneOutput(DanpungGuide.AA, null);
             }
             return true;
         }
@@ -1448,6 +1409,7 @@ public final class DanpungNavBridge {
         boolean release = false;
         synchronized (DanpungLane.class) {
             if (staleReceiver(receiver)) return false;
+            cancelWrite(receiver);
             if (navLive == 0 && DanpungArrival.retaining(receiver)) return false;
             if (TUNNEL.matches(receiver)) TUNNEL.cancel();
             if (speaker == null || speaker.get() == receiver) discard();
@@ -1457,37 +1419,35 @@ public final class DanpungNavBridge {
             catch (Throwable ignored) { }
             try {
                 Output out = OUTPUTS.get(receiver);
-                boolean shown = out != null && (out.mainOwned || out.rich || out.legacyOnly || out.sent != null);
-                release = navLive != 0 && (shown || DanpungGuide.AA.live == 1);
-                if (out != null && (out.mainOwned || out.rich)) {
+                int plan = decide(STOP, new int[] {navLive, DanpungGuide.AA.live(),
+                        out != null && out.has(OWNED) ? 1 : 0, out != null && out.has(RICH) ? 1 : 0,
+                        out != null && out.has(LEGACY_ONLY) ? 1 : 0, out != null && out.sent != null ? 1 : 0}, 0, 0);
+                release = plan > 0 && (plan & 1) != 0;
+                if (plan > 0 && (plan & 2) != 0) {
                     long now = DanpungGuide.now();
                     traceMain(receiver, DanpungNav.snapshot(receiver, now), -1, 0, 10, now);
-                    if (!out.mainBlocked) blockMain(receiver, out);
-                    invalidate(receiver);
+                    if (!invalidate(new Retirement(receiver), true)) return false;
                 }
-                if (release) endGuidance();
+                if (release) endGuidance("navstop");
             } catch (Throwable ignored) { /* stock stop goes on */ }
         }
-        if (release && DanpungLog.metrics()) DanpungLane.metric("aa", "navstop v=1 live=" + (navLive != 0 ? 1 : 0) + " release=1");
+        if (release && DanpungLog.metrics()) metric(108, navLive);
         return release;
     }
 
     /** Caller holds the DanpungLane monitor: the same remembered-state reset as NAVIGATION_STATUS_INACTIVE. */
-    private static void endGuidance() {
+    private static void endGuidance(String reason) {
+        cancelWrite(null);
         DanpungLaneEstimate.withdraw();
-        DanpungTurn.reset("navstop");
+        DanpungTurn.reset(reason);
         try { DanpungResend.session(DanpungGuide.AA); } catch (Throwable ignored) { }
         DanpungNav.endAll();
         for (Output out : OUTPUTS.values()) {
             if (out == null) continue;
             out.route.reset();
-            out.pendingMain = false;
-            out.semanticReady = false;
-            out.semanticSlot = false;
-            out.awaitAt = 0L;
-            out.holding = false;
+            out.advance(RESET);
         }
-        DanpungGuide.AA.richHeld = false;
+        DanpungGuide.holdAa(false);
     }
 
     /**
@@ -1521,7 +1481,7 @@ public final class DanpungNavBridge {
                 service.getClass().getMethod("setGpmNaviStatus", Integer.TYPE).invoke(service, Integer.valueOf(status));
             }
         } catch (Throwable ignored) { status = -1; }
-        if (DanpungLog.metrics()) DanpungLane.metric("aa", "oemsound v=1 stop=" + stopped + " status=" + status);
+        if (DanpungLog.metrics()) metric(107, stopped, status);
     }
 
     /**
@@ -1530,9 +1490,9 @@ public final class DanpungNavBridge {
      * before that, and the check here stays for a session that went without stop().
      */
     private static boolean mayKeep(Object receiver, Output out) {
-        if (out == null || !out.mainOwned || out.mainBlocked) return false;
-        if (activeMainReceiver == null || activeMainReceiver.get() != receiver) return false;
-        if (!DanpungMainOwner.canClear(1) || DanpungGuide.clearSuperseded(DanpungGuide.AA)) return false;
+        if (out==null || activeMainReceiver==null || activeMainReceiver.get()!=receiver) return false;
+        if (decide(RETAIN, out.state, DanpungMainOwner.canClear(1)?1:0,
+                DanpungGuide.clearSuperseded(DanpungGuide.AA)?1:0)!=1) return false;
         try { return cluster(receiver) != null; }
         catch (Throwable ignored) { return false; }
     }
@@ -1554,19 +1514,21 @@ public final class DanpungNavBridge {
         }
     }
 
-    private static boolean recent(long now, long at) {
-        return decide(RECENT, NO_DATA, now, at) == 1;
-    }
-
-    private static int ageWindow(long now, long at) {
-        long stopped = DanpungStandard.stood;
-        return decide(HELD, new int[] {(int) stopped, (int) (stopped >>> 32)}, now, at);
-    }
-
-    private static boolean canHold(Object receiver, Output out, long now) {
-        int age = ageWindow(now, out.at);
-        return (age == 1 || age == 2 && out == TUNNEL.output && TUNNEL.matches(receiver) && TUNNEL.holding(now))
-                && mayKeep(receiver, out);
+    // The phone can deliver a valid position before the next 5 s heartbeat.
+    // Preserve an open assembly. accept() still checks the clock, length and CRC.
+    private static boolean beforeCommit(Object receiver, long now) {
+        boolean tunnel=TUNNEL.matches(receiver) && TUNNEL.holding(now);
+        Output out=OUTPUTS.get(receiver);
+        if (out==null) return tunnel;
+        DanpungNav.Snapshot last=out.route.confirmed;
+        out.clock(7,last==null?out.at:last.positionAt);
+        out.clock(9,DanpungStandard.stood);
+        out.state[11]=tunnel && out==TUNNEL.output ? 1:0;
+        int action=decide(QUIET_COMMIT,out.state,now,out.at);
+        if (action<=0 || !mayKeep(receiver,out)) return tunnel;
+        if ((action&2)!=0 && !shouldRetire(out,now) && DanpungNav.assembling(receiver,now))
+            DanpungNav.hold(receiver,now);
+        return tunnel || (action&1)!=0;
     }
 
     static void expire(long now) {
@@ -1579,113 +1541,105 @@ public final class DanpungNavBridge {
 
     private static void expire(long now, boolean beat) {
         synchronized (DanpungLane.class) {
-            List<Object> expired = new ArrayList<Object>();
-            List<Object> legacyExpired = new ArrayList<Object>();
-            List<Object> moved = new ArrayList<Object>();
             boolean held = false, main = false;
-            for (Object receiver : OUTPUTS.keySet()) {
+            // Keep the snapshot local. GPM can synchronously enter another beat
+            // or replace this receiver on a Binder callback. A completed slot
+            // holds only an outstanding cleanup with its original revision.
+            Object[] slots = OUTPUTS.keySet().toArray();
+            for (int i=0; i<slots.length; ++i) {
+                Object receiver = slots[i];
+                slots[i]=null;
                 Output out = OUTPUTS.get(receiver);
-                if (DanpungArrival.retaining(receiver)) continue;
-                if (beat && out != null && out.rich) {
+                if (out==null || DanpungArrival.retaining(receiver)) continue;
+                int kmh = Integer.MIN_VALUE;
+                if (beat && out.has(RICH)) {
                     if (out.route.pending()) resume(receiver, out.route, now);
                     else if (out.route.change() && mayKeep(receiver, out))
                         out.route.publishLane(out.event, out.side, now);
-                    moving(out, now);
-                    // Only for the step the phone still has: not after a reroute or an end, nor while the display
-                    // still shows the step before.
-                    if (mayKeep(receiver, out) && out.semanticReady && !out.firstMainPending) {
-                        DanpungStandard.stand(guidanceAt(out), now);
-                        main = true;
-                    }
+                    if (OUTPUTS.get(receiver)!=out) continue;
+                    kmh = DanpungStandard.holdSpeed(now);
+                    out.route.filter.passed(now, kmh);
                 }
-                long basis = out != null ? guidanceAt(out) : 0L;
-                if (out != null && out.rich && !recent(now, basis)) {
-                    // Never dismantle the phone transaction from a nested lane
-                    // callback or a heartbeat. END or SCOPE_MS bounds this guard.
-                    if (DanpungNav.suppressLegacy(receiver, now)) {
-                        held |= out.holding;
-                        continue;
-                    }
-                    int age = ageWindow(now, basis);
-                    if ((age == 1 || age == 2 && out == TUNNEL.output && TUNNEL.holding(now)) && canHold(receiver, out, now)) {
-                        // Never truncate the 15 s AA window: the next valid
-                        // packet can contain only a distance for this step.
-                        if (beat && !DanpungNav.assembling(receiver, now) && shouldRetire(out, now, basis)) {
-                            moved.add(receiver);
-                            continue;
-                        }
-                        held = true;
-                        if (out.holding) continue;
-                        out.holding = true;
-                        DanpungNav.hold(receiver, now);
-                        traceMain(receiver, DanpungNav.snapshot(receiver, now), -1, 0, 8, now);
-                        traceHold(out, 1, now);
-                    } else expired.add(receiver);
-                } else if (out != null && out.legacyOnly
-                        && !recent(now, out.legacyAt)) legacyExpired.add(receiver);
+                int revision=out.revision();
+                int inspect=out.pulse(now, kmh);
+                if (inspect<=0) continue;
+                long basis=(out.state[7]&0xffffffffL) | ((long)out.state[8]<<32);
+                if ((inspect&4)!=0 && mayKeep(receiver,out)) {
+                    DanpungStandard.stand(basis,now);
+                    main=true;
+                }
+                if ((inspect&2)!=0) {
+                    slots[i]=new Retirement(receiver,5);
+                    continue;
+                }
+                if ((inspect&1)==0) continue;
+                boolean guarded=DanpungNav.suppressLegacy(receiver, now);
+                int speed=DanpungStandard.speedNow(now);
+                int tunnel=guarded?0:tunnelState(out,now,speed);
+                boolean keep=!guarded && mayKeep(receiver,out);
+                boolean tick=beat && !guarded && !DanpungNav.assembling(receiver,now);
+                if (OUTPUTS.get(receiver)!=out || out.revision()!=revision) continue;
+                out.clock(7,basis);
+                out.clock(9,DanpungStandard.stood);
+                out.state[11]=guarded?1:0;
+                out.state[12]=keep?1:0;
+                out.state[13]=TUNNEL.matches(receiver)?1:0;
+                out.state[14]=tunnel;
+                out.state[15]=tick?1:0;
+                int plan=decide(IDLE,out.state,now,out.at);
+                if (plan==5) plan=out.route.filter.mayBridge(out.route.policy,now,speed)?2:4;
+                if (plan==3 || plan==4) slots[i]=new Retirement(receiver,plan);
+                else if (plan==1 || plan==2) {
+                    held=true;
+                    if (!out.advance(HOLD)) continue;
+                    DanpungNav.hold(receiver,now);
+                    traceMain(receiver, DanpungNav.snapshot(receiver, now), -1, 0, 8, now);
+                    traceHold(out,1,now);
+                }
             }
-            if (beat && !main) DanpungStandard.stood = 0;
-            DanpungGuide.AA.richHeld = held;
-            for (Object receiver : expired) invalidate(receiver);
-            for (Object receiver : moved) takeDown(receiver, now);
-            for (Object receiver : legacyExpired) {
-                try { clearIndependentLegacy(receiver, OUTPUTS.get(receiver), true); }
-                catch (Throwable ignored) { /* retain only the failed actual output receipt for cleanup retry */ }
+            if (beat && !main) DanpungStandard.stood=0;
+            DanpungGuide.holdAa(held);
+            // Expiry precedes motion, then independent legacy cleanup.
+            for (int phase=3; phase<=5; phase++) for (Object slot : slots) {
+                Retirement job=(Retirement)slot;
+                if (job==null || job.phase!=phase) continue;
+                if (phase==3) invalidate(job,false);
+                else if (phase==4) takeDown(job,now);
+                else if (job.current() && OUTPUTS.get(job.receiver)==job.output) {
+                    try { clearIndependentLegacy(job.receiver,job.output,true); }
+                    catch (Throwable ignored) { /* retain only failed output for retry */ }
+                }
             }
         }
     }
 
-    private static boolean shouldRetire(Output out, long now, long basis) {
-        int speed = DanpungStandard.speedNow(now);
-        int tunnel = out != TUNNEL.output ? 0 : TUNNEL.holding(now) ? 1 : TUNNEL.overdue(now, speed) ? 2 : 0;
-        int plan = decide(RETIRE, new int[]{out.moving, tunnel}, now, basis);
-        return plan == 1 || plan == 2 && !out.route.filter.mayBridge(out.route.policy, now, speed);
+    private static int tunnelState(Output out, long now, int speed) {
+        return out!=TUNNEL.output?0:TUNNEL.holding(now)?1:TUNNEL.overdue(now,speed)?2:0;
     }
 
-    /** When the message on screen came. The filter can draw it 12 s later, but the phone was silent since then. */
-    private static long heardAt(Output out) {
-        DanpungNav.Snapshot last = out.route.confirmed;
-        return last == null ? out.at : Math.min(out.at, last.positionAt);
+    private static boolean shouldRetire(Output out, long now) {
+        int speed=DanpungStandard.speedNow(now);
+        int plan=decide(RETIRE,out.state,now,tunnelState(out,now,speed));
+        return plan==1 || plan==2 && !out.route.filter.mayBridge(out.route.policy,now,speed);
     }
 
-    private static long guidanceAt(Output out) {
-        DanpungRouteFilter f = out.route.filter;
-        DanpungNav.Snapshot last = out.route.confirmed;
-        long distanceAt = f.distanceAt();
-        int[] clocks = {out.route.policy.gap, last != null && last.routeEpoch == out.epoch
-                && last.stepGeneration == out.stepGeneration ? 1 : 0, f.distance(), DanpungTurn.emittedMeters,
-                (int)distanceAt, (int)(distanceAt >> 32)};
-        if (decide(BASIS, clocks, out.at, out.route.readyAt) != 1) return out.at;
-        return (clocks[0] & 0xffffffffL) | ((long)clocks[1] << 32);
-    }
-
-    private static void moving(Output out, long now) {
-        int kmh = DanpungStandard.holdSpeed(now);
-        out.route.filter.passed(now, kmh);
-        long basis = guidanceAt(out);
-        int[] motion = {out.moving, out.kmh, kmh};
-        if (decide(MOVE, motion, now, basis) == 1) { out.moving = motion[0]; out.kmh = motion[1]; }
-    }
-
-    private static void takeDown(Object receiver, long now) {
-        Output out = OUTPUTS.get(receiver);
-        if (out == null) return;
+    private static void takeDown(Retirement job, long now) {
+        Object receiver = job.receiver;
+        Output out = job.output;
+        if (out == null || !job.current()) return;
         traceMain(receiver, DanpungNav.snapshot(receiver, now), -1, 0, 11, now);
         traceHold(out, 2, now);
-        if (!out.mainBlocked) blockMain(receiver, out);
-        invalidate(receiver);
+        if (!invalidate(job, true)) return;
         // A take-down is a display decision, not a session end: LOST_MS counts afresh from here, so a hold
         // of 60 s or more (a long red light) does not also end the AA role in this same heartbeat.
-        if (DanpungGuide.AA.live == 1 && now >= DanpungGuide.AA.lastTbt) DanpungGuide.AA.lastTbt = now;
+        DanpungGuide.renewAa(now);
     }
 
     /** navhold v=1 act=<1 hold begins|2 moving take-down> kmh=<last reading, -1 none> quiet=<s since guidance>. */
     private static void traceHold(Output out, int act, long now) {
         try {
             if (!DanpungLog.metrics()) return;
-            long quiet = now < out.at ? 0L : (now - out.at) / 1000L;
-            DanpungLane.metric("aa", "navhold v=1 act=" + act + " kmh=" + Math.max(-1, Math.min(510, out.kmh))
-                    + " quiet=" + Math.min(600L, quiet));
+            metric(106, act, out.state[4], (int)now, (int)(now >>> 32), (int)out.at, (int)(out.at >>> 32));
         } catch (Throwable ignored) { }
     }
 
@@ -1693,6 +1647,7 @@ public final class DanpungNavBridge {
     static void endAll() {
         DLanesBridge.sessionEnd();
         synchronized (DanpungLane.class) {
+            cancelWrite(null);
             try { DanpungResend.session(DanpungGuide.AA); } catch (Throwable ignored) { } 
             for (Object receiver : OUTPUTS.keySet()) {
                 OUTPUTS.get(receiver).route.reset();
@@ -1705,52 +1660,20 @@ public final class DanpungNavBridge {
         }
     }
 
-    static Object liveMainCluster() {
-        synchronized (DanpungLane.class) {
-            try {
-                Object receiver = activeMainReceiver == null ? null : activeMainReceiver.get();
-                Output out = receiver == null ? null : OUTPUTS.get(receiver);
-                if (out == null || !out.mainOwned || out.mainBlocked) return null;
-                return cluster(receiver);
-            } catch (Throwable ignored) { return null; }
+    private static Object activeCluster(int event) {
+        synchronized(DanpungLane.class){
+            try{
+                WeakReference<Object> ref=event==0?activeReceiver:activeMainReceiver;
+                Object receiver=ref==null?null:ref.get();
+                Output out=receiver==null?null:OUTPUTS.get(receiver);
+                return out!=null&&(event==0||out.advance(event))?cluster(receiver):null;
+            }catch(Throwable ignored){return null;}
         }
     }
 
-    /**
-     * The cluster of a displayed main whose own step is being repeated right now: between a STATE and its turn
-     * callback, before END. Null for a new step, a blocked main and a finished state.
-     */
-    static Object pendingMainCluster() {
-        synchronized (DanpungLane.class) {
-            try {
-                Object receiver = activeMainReceiver == null ? null : activeMainReceiver.get();
-                Output out = receiver == null ? null : OUTPUTS.get(receiver);
-                if (out == null || !out.mainOwned || !out.pendingMain || out.firstMainPending) return null;
-                return cluster(receiver);
-            } catch (Throwable ignored) { return null; }
-        }
-    }
-
-    static Object liveLaneCluster() {
-        synchronized (DanpungLane.class) {
-            try {
-                Object receiver = activeReceiver == null ? null : activeReceiver.get();
-                if (receiver == null || OUTPUTS.get(receiver) == null) return null;
-                return cluster(receiver);
-            } catch (Throwable ignored) { return null; }
-        }
-    }
-
-    /** Host reset only. A real guidance end deliberately retains weak legacy tombstones. */
-    static void resetLegacyForTest() {
-        synchronized (DanpungLane.class) {
-            RETIRED_LEGACY.clear();
-            for (Output out : OUTPUTS.values()) if (out != null) out.legacyRetired = false;
-            speaker = null;
-            over = states = false;
-            rival = "";
-        }
-    }
+    static Object liveMainCluster(){return activeCluster(LIVE);}
+    static Object pendingMainCluster(){return activeCluster(REPEATING);}
+    static Object liveLaneCluster(){return activeCluster(0);}
 
     /** DanpungAaLink resolves this by name, so the shared lane classes carry no static edge to this parser. */
     static DanpungAaLink.Port link() {

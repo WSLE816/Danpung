@@ -326,9 +326,53 @@ pub(crate) fn junction(args: &[i32], set: Option<&[i32]>) -> Option<[i32; 10]> {
     Some(picture.plan(right, 4, 0, if quiet { 0 } else { picture.why }))
 }
 
+// A preview (op 0) retains the original ten-word ABI. A live decision
+// also carries the next latch, and the two values allowed in diagnostics.
+// Latch bytes come from the exact same sample used to select the picture.
+pub(crate) fn receipt(
+    args: &[i32],
+    set: Option<&[i32]>,
+    [a, b, side, mode, exits, why, right, action, clear, log]: [i32; 10],
+) -> Option<[i32; REQUEST]> {
+    let &[1, kind, angle, _, _, _, key, direction, junction, link, ..] = args else {
+        return None;
+    };
+    let rows = set.unwrap_or_default();
+    let (lanes, index) = if log == W_DISTANCE {
+        (0, -1)
+    } else {
+        (
+            rows.first().copied().unwrap_or(0).clamp(0, MAX_LANES as i32),
+            rows.get(1).copied().unwrap_or(-1),
+        )
+    };
+    Some([
+        a, b, side, mode, exits, why, right, action, clear, log, lanes, index, 0,
+        a, b, key, kind, angle, direction, junction, link, right, 0,
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_receipt_binds_the_same_turn_and_suppresses_unseen_lanes() {
+        let lanes = [2, 5, CP_INFO, 1, 0, 0, CP_INFO | 0x300, 0x103, 0, 0];
+        let mut request = [1, 23, 1, 8, 1, 1, 779, 1, 0, 5, 31, 300, 1,
+            10016, 10018, 667, 22, -1, 1, 0, 2, 0, 0];
+        let frame = |input: &[i32]| {
+            let plan = junction(input, Some(&lanes)).unwrap();
+            receipt(input, Some(&lanes), plan).unwrap()
+        };
+        let sent = frame(&request);
+        assert_eq!(&sent[7..12], &[1, 6, 0, 2, 5]);
+        assert_eq!(&sent[13..22], &[10046, 10047, 779, 23, 1, 1, 0, 5, 1]);
+        request[12] = 0;
+        request[10] = 29;
+        assert_eq!(&frame(&request)[7..12], &[4, 0, W_DISTANCE, 0, -1]);
+        assert!(receipt(&[], None, [0; 10]).is_none());
+    }
 
     fn inspect(words: &[i32]) -> [i8; 4] {
         scores(words).to_le_bytes().map(|v| v as i8)

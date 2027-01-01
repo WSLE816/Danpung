@@ -5,7 +5,6 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 
-import java.lang.reflect.Method;
 import kr.danpung.dnative.DLanesBridge;
 
 public final class DanpungGuide {
@@ -14,98 +13,65 @@ public final class DanpungGuide {
     static final String KEY_CP = "sys.danpung.cp";
     static final long STALE_MS = 15000L;
     static final long HEART_MS = 5000L;
-    static final long LOST_MS = 60000L;
-    static final long THROTTLE_MS = 250L;
-    static final long READ_CACHE_MS = 200L;
-    static final long LABEL_MIN_MS = 250L;
-    static final long REMAIN_RETRY_MS = 60000L;
-    /** A denied sys.danpung.* write is tried again after this long (slow init, transient refusal). */
-    static final long DENIED_RETRY_MS = 60000L;
-    /** RemainDis off form sent by stock navigation at start-up. */
     static final int[] OFF = {0xFFFF, 15, 15, 0};
 
     /** Label owner state of one process role. */
     static final class Label {
-        boolean on;
-        int[] last;
+        final int[] state=new int[16];
+        boolean on, pendingClear, pendingSet;
+        int[] last, writing;
         long at;
-        boolean pendingClear;
-        boolean pendingSet;
-        int[] desired;
-        int desiredMeters = -1;
-        Object cluster;
-        Object lastCluster;
-        String role;
+        Object cluster, lastCluster;
+
+        int step(int event) {
+            int result=DLanesBridge.guidance(202,state,now(),event);
+            on=(state[0]&1)!=0;
+            pendingClear=(state[0]&2)!=0;
+            pendingSet=(state[0]&4)!=0;
+            at=time(state,3);
+            return result;
+        }
     }
 
     /** Writer state of one phone role (aa = GPM, cp = DiPO). */
+    // Exposed values are the receipt read by the other OEM callbacks. The
+    // record and the cluster identity are protected by DanpungLane.class.
     static final class Pub {
-        final String role;
-        final String key;
-        int live;
-        int n;
-        long lt;
-        int bt = -1;
-        int bd = -1;
-        int ls = -1;
-        int lc = -1;
-        int ld = -1;
-        int seq;
-        boolean shown;
-        String last;
-        long lastWrite;
-        long lastTbt;
-        boolean checked;
-        boolean denied;
-        long deniedAt;
-        boolean pending;
-        Object cluster;
+        final String role, key;
         final Label label = new Label();
-         
-        boolean rich;
-        boolean richBlocked;
-        /** The bridge is holding through phone silence: rich age says nothing until the phone resumes. */
-        boolean richHeld;
-        int richLaneCount;
-        long richAt;
-        /** A later actual lane writer displaced this process; heartbeat never reclaims it. */
-        boolean superseded;
-        long peerLtAtClaim = -1;
-        /** Keep the ownership receipt after end() resets the exported lt to zero. */
-        long ownedLt;
-        /** Real guidance-start claim; repeated TBT updates and heartbeats never advance it. */
-        long claimAt;
-        boolean ended;
-         
-        int laneFam;
-         
-        int knownBt = -1;
-        int knownBd = -1;
-         
-        int staleBd = -1;
-         
-        String cpLabelLast;
+        final int[] wire = new int[37], writes = new int[128];
+        Object cluster;
+        boolean pending;
+
+        // Read the Rust receipt directly. No mirrored state to replay over a
+        // newer callback. Only the Android Auto hold bit is supplied by GPM.
+        int live() { return wire[0]; }
+        int lanes() { return wire[1]; }
+        boolean shown() { return wire[2]!=0; }
+        boolean ended() { return wire[5]!=0; }
+        boolean superseded() { return wire[6]!=0; }
+        long claimAt() { return time(wire,10); }
 
         Pub(String role, String key) {
             this.role = role;
             this.key = key;
+            reset();
+        }
+
+        void reset() {
+            java.util.Arrays.fill(wire, 0);
+            java.util.Arrays.fill(writes, 0);
+            wire[3] = wire[4] = wire[14] = wire[15] = wire[16] = wire[22] = wire[23] = wire[35] = -1;
+            cluster = null;
+            pending = false;
+            releaseLabel(label);
         }
     }
 
-    /** Parsed phone hint as navi reads it. */
-    static final class Hint {
-        String role;
-        String raw;
-        int live;
-        long up;
-        int n;
-        long lt;
-        int bt;
-        int bd;
-        int ls;
-        int lc;
-        int ld;
-        int sp;
+    static void holdAa(boolean hold) { AA.wire[7]=hold?1:0; }
+
+    static long time(int[] w, int i) {
+        return ((long)w[i + 1] << 32) | (w[i] & 0xffffffffL);
     }
 
     static final Pub AA = new Pub("aa", KEY_AA);
@@ -118,11 +84,6 @@ public final class DanpungGuide {
     static Handler handler;
     static boolean noHandler;
     private static boolean heartOn;
-    private static Hint cache;
-    private static long cacheAt;
-    private static boolean cacheValid;
-    private static Method remain;
-    private static Class<?> remainClass;
     private static long remainBroken;
     private static Object remainBrokenCluster;
 
@@ -140,11 +101,6 @@ public final class DanpungGuide {
         tbt(AA, cluster, type, dist, unit);
     }
 
-    /** DiPO e/u TBT call, right before the OEM call. */
-    public static void cpTbt(Object cluster, int type, float dist, int unit) {
-        tbt(CP, cluster, type, dist, unit);
-    }
-
     /** Production CP tap shares the active maneuver distance with the main arrow. */
     public static void cpTbtRaw(Object cluster, int type, Object route) {
         CpDistance source = cpDistance;
@@ -157,149 +113,108 @@ public final class DanpungGuide {
         }
     }
 
+    private static final int PREFLIGHT=512, TBT=94, CLAIM=95, DETAILED=96, INVALID=97, DISTANCE_OFF=98,
+            SENT=99, SKIP=100, END=101, CHECK=102, CLEAR=103, TICK=104;
+    private static final int PUBLISH=8, FORCE=16, HEART=32, LOST=64, RETIRED=128, CLEAR_PREVIOUS=256, RESET=512, EXPIRE_RICH=1024;
+
+    private static int step(Pub p, int event, Object cluster, long aux, int extra,
+                            int a, int b, int c, int d) {
+        int[] w = p.wire;
+        int flags = extra | (p == CP ? 1 : 0)
+                | (cluster != null && p.cluster != null && cluster != p.cluster ? 2 : 0)
+                | (p.label.on ? 4 : 0) | (p.label.pendingClear ? 8 : 0) | (p.label.pendingSet ? 16 : 0);
+        if (p == AA && w[17] == 0 && (event == TBT && w[18] == 0 || event == SENT && a > 0 && w[18] != 0)
+                && DanpungTurn.copyOwner(w,32)) flags |= 64;
+        w[27] = flags; w[28] = a; w[29] = b; w[30] = c; w[31] = d;
+        return DLanesBridge.guidance(event, w, now(), aux);
+    }
+
+    static void renewAa(long now) { DLanesBridge.guidance(109,AA.wire,now,0); }
+
+    private static boolean output(Pub p, Object cluster, int plan) {
+        if (plan <= 0) return plan==0;
+        int ticket=p.wire[36];
+        Label box = p.label;
+        boolean before = box.on;
+        int meters = p.wire[35];
+        if ((plan & CLEAR_PREVIOUS) != 0) labelOff(box, cluster, p.role, true);
+        if (ticket!=p.wire[36]) return false;
+        if ((plan & EXPIRE_RICH) != 0) {
+            labelOff(box, cluster, p.role);
+            if (ticket!=p.wire[36]) return false;
+            publish(p, true);
+        }
+        switch (plan & 7) {
+            case 1: label(box, cluster, meters, p.role); break;
+            case 2: labelOff(box, cluster, p.role); break;
+            case 3: labelOff(box, cluster, p.role, true); break;
+            case 4: flushLabel(box, cluster, p.role); break;
+            case 5: releaseLabel(box); break;
+        }
+        if (ticket!=p.wire[36]) return false;
+        if ((plan & (PUBLISH | FORCE)) != 0) publish(p, (plan & FORCE) != 0 || box.on != before);
+        if ((plan & HEART) != 0) heart();
+        return ticket==p.wire[36];
+    }
+
+    static long peerTime(Pub p) {
+        try {
+            String raw = SystemProperties.get(p == AA ? KEY_CP : KEY_AA, "");
+            // Place the one sampled peer in the first slot for the checked claim clock.
+            int[] h = DanpungMainOwner.pair(218, raw, null, now());
+            return h == null || (h[8] & 2) == 0 ? -1 : time(h,4);
+        } catch (Throwable ignored) { return -1; }
+    }
+
+    // The first genuine turn after the peer has ended can start a new
+    // session. A property heartbeat alone cannot reclaim a lane strip.
+    private static void update(Pub p, Object cluster, int kind, int a, int b, int c, int d) {
+        long peer = peerTime(p);
+        int action = step(p, kind, cluster, peer, PREFLIGHT, a, b, c, d);
+        if (action < 0) return;
+        if ((action & RESET) != 0) releaseLabel(p.label);
+        if ((action & RETIRED) != 0) {
+            // Retiring the old strip can publish a property before this event.
+            // Never finish an interrupted write over a reentrant replacement.
+            int ticket = p.wire[36];
+            try { output(p, null, action); } catch (Throwable ignored) { }
+            if (ticket != p.wire[36]) return;
+            action = step(p, kind, cluster, peer, 0, a, b, c, d);
+            if (action < 0) return;
+        }
+        p.cluster = cluster;
+        output(p, cluster, action);
+    }
+
     static void tbt0(Pub p, Object cluster, int type, float dist, int unit) {
         try {
-            if (p.ended || (p.superseded && peer(p) == null)) {
-                // A real TBT after an explicit end or expired peer lanes begins a new session, including TBT-only routes.
-                Hint previousPeer = peer(p);
-                p.ended = false; p.superseded = false; p.ownedLt = 0;
-                p.claimAt = now(); p.peerLtAtClaim = previousPeer == null ? -1 : previousPeer.lt;
-                releaseLabel(p.label);
-            }
-            boolean displaced = phoneSuperseded(p);
-            boolean wasLive = p.live == 1, labelWasOn = p.label.on;
-            p.bt = type;
-            p.bd = meters(dist, unit);
-            if (p == CP) staleGuard(p);
-            if (!displaced) claim(p, cluster);
-            p.cluster = cluster;
-            p.live = displaced ? 0 : 1;
-            p.lastTbt = now();
-            if (p == AA && p.rich && !richFresh(p)) richInvalidate0(cluster);
-            if (p != AA || (!p.rich && !p.richBlocked)) legacyOwner(p);
-            if (p.shown) {
-                label(p.label, cluster, laneMeters(p), p.role);
-            } else {
-                flushLabel(p.label, cluster, p.role);
-            }
-            publish(p, !wasLive || labelWasOn != p.label.on);
-            heart();
-            try { DanpungResend.poke(); } catch (Throwable ignored) { } 
-        } catch (Throwable t) {
-            
-        }
+            update(p, cluster, TBT, type, meters(dist, unit), 0, 0);
+            DanpungResend.poke();
+        } catch (Throwable ignored) { }
     }
 
-    /** Claim the shared distance display once when guidance starts, even if we never set a label. */
-    static void claim(Pub p, Object cluster) {
-        if (phoneSuperseded(p)) return;
-        if (p.live != 1 || (cluster != null && p.cluster != null && cluster != p.cluster)) {
-            Hint peer = peer(p);
-            p.peerLtAtClaim = peer == null ? -1 : peer.lt;
-            p.claimAt = now();
-            labelOff(p.label, cluster, p.role, true);
-        }
-    }
-
-    static void legacyOwner(Pub p) {
-        int[] owner = p == AA ? DanpungTurn.owner() : null;
-        if (owner != null) {
-            p.ls = owner[0]; p.lc = owner[1]; p.ld = owner[2];
-        } else {
-            int hint = Math.max(0, DLanesBridge.guidance(57, EMPTY, 0, p.bt));
-            p.ls = hint & 255; p.lc = hint >>> 8; p.ld = p.bd;
-        }
-    }
-
-    static boolean richFresh(Pub p) {
-        long t = now();
-        return p.rich && (p.richHeld || (t >= p.richAt && t - p.richAt <= STALE_MS));
-    }
-
-    /**
-     * Distance label meters for active phone detailed lanes, or -1 (label OFF).
-     * CarPlay iAP2 provides no per-lane distance, so CP always returns -1: activating CP
-     * lanes only clears any leftover stock/AA RemainDis label and never shows or resends one.
-     */
-    static int laneMeters(Pub p) {
-        if (p == CP) return -1;
-        if (p == AA && (p.richBlocked || (p.rich && (!richFresh(p) || p.richLaneCount == 0)))) return -1;
-        return p.ld;
-    }
-
-    /**
-     * Invalidate cached CP turn/lane distances (CP.bd / CP.ld) when a turn is rejected,
-     * cleared, expired, or the route index advances/restarts so stale initial meters never linger.
-     */
     static void cpDistanceInvalidate(Object cluster) {
         synchronized (DanpungLane.class) {
             try {
-                Pub p = CP;
-                boolean changed = p.bd != -1 || p.ld != -1 || p.knownBd != -1 || p.staleBd != -1;
-                p.bd = -1;
-                p.ld = -1;
-                p.knownBt = -1;
-                p.knownBd = -1;
-                p.staleBd = -1;
-                p.cpLabelLast = null;
-                boolean hadLabel = p.label.on || p.label.pendingSet || p.label.pendingClear;
-                Object target = cluster != null ? cluster : p.cluster;
-                if (hadLabel && !phoneSuperseded(p) && target != null) {
-                    labelOff(p.label, target, p.role);
-                }
-                if (changed && p.live == 1 && !p.ended && !p.superseded) {
-                    publish(p, true);
-                }
+                Object target = cluster == null ? CP.cluster : cluster;
+                int plan = step(CP, DISTANCE_OFF, target, 0, 0, 0, 0, 0, 0);
+                if (plan < 0 || (plan & 7) != 0 && phoneSuperseded(CP)) return;
+                output(CP, target, target == null ? plan & ~7 : plan);
             } catch (Throwable ignored) { }
         }
     }
 
-    static void staleGuard(Pub p) {
-        int bd = p.bd;
-        if (bd < 0) return;
-        if (p.staleBd >= 0 && bd != p.staleBd) p.staleBd = -1;
-        if (p.knownBt >= 0 && p.bt != p.knownBt && bd == p.knownBd) p.staleBd = bd;
-        p.knownBt = p.bt;
-        p.knownBd = bd;
-    }
-
-    /**
-     * A different rich receiver or cluster takes ownership of the shared label. The bridge calls
-     * this once for that transition, before rich(). Keep the actual main-turn slot and raw decoder
-     * state, but resolve an OFF through the normal retry machinery before the new lane label.
-     */
     public static void richClaim(Object cluster) {
         synchronized (DanpungLane.class) {
-            try {
-                Pub p = AA;
-                if (p.ended || (p.superseded && peer(p) == null)) {
-                    Hint previousPeer = peer(p);
-                    p.ended = false; p.superseded = false; p.ownedLt = 0;
-                    p.claimAt = now(); p.peerLtAtClaim = previousPeer == null ? -1 : previousPeer.lt;
-                    releaseLabel(p.label);
-                }
-                boolean displaced = phoneSuperseded(p);
-                boolean needOff = !displaced && p.live == 1
-                        && (cluster == null || p.cluster == null || cluster == p.cluster);
-                if (!displaced) claim(p, cluster);
-                p.cluster = cluster;
-                p.live = displaced ? 0 : 1; p.lastTbt = now();
-                p.rich = false; p.richHeld = false; p.richBlocked = true; p.richLaneCount = 0; p.richAt = 0;
-                p.ls = 0; p.lc = 0; p.ld = -1;
-                if (needOff) labelOff(p.label, cluster, p.role, true);
-                publish(p, true);
-                heart();
-            } catch (Throwable ignored) {
-                richInvalidate0(cluster);
-            }
+            try { update(AA, cluster, CLAIM, 0, 0, 0, 0); }
+            catch (Throwable ignored) { richInvalidate0(cluster); }
         }
     }
 
-    /** Flush RemainDis OFF onto a reconnected cluster after a deferred ACT_END already ran end(CP, null), without ending a newer session. */
     static void cpDeferredLabelOff(Object cluster) {
         synchronized (DanpungLane.class) {
             try {
-                if (cluster == null || CP.shown || clearSuperseded(CP)) return;
+                if (cluster == null || CP.shown() || clearSuperseded(CP)) return;
                 labelOff(CP.label, cluster, CP.role, true);
             } catch (Throwable ignored) { }
         }
@@ -307,54 +222,25 @@ public final class DanpungGuide {
 
     /**
      * Exact rich lane-owner metadata. laneCount describes the candidate frame, while n/shown are
-     * changed only by sent() after the lane gate actually sends bytes. bt/bd remain the actual main
+     * changed only by recordLaneOutput() after the lane gate actually sends bytes. bt/bd remain the actual main
      * arrow's type/distance. A future lane step with no estimate must pass laneMeters=-1.
      */
     public static void rich(Object cluster, int laneCount, int side, int arrowClass, int laneMeters) {
         synchronized (DanpungLane.class) {
-            try {
-                if (laneCount < 0 || laneCount > 16 || side < -1 || side > 2
-                        || arrowClass < -1 || arrowClass > 8 || laneMeters < -1) {
-                    richInvalidate0(cluster);
-                    return;
-                }
-                Pub p = AA;
-                boolean displaced = phoneSuperseded(p);
-                boolean newOwner = p.live != 1 || !p.rich || p.richLaneCount != laneCount
-                        || p.ls != side || p.lc != arrowClass || (p.ld < 0) != (laneMeters < 0);
-                boolean labelWasOn = p.label.on;
-                claim(p, cluster);
-                p.cluster = cluster;
-                p.live = displaced ? 0 : 1;
-                p.lastTbt = now();
-                p.rich = true; p.richHeld = false; p.richBlocked = false; p.richAt = p.lastTbt; p.richLaneCount = laneCount;
-                p.ls = side; p.lc = arrowClass; p.ld = laneMeters;
-                if (p.shown) label(p.label, cluster, laneMeters(p), p.role);
-                else flushLabel(p.label, cluster, p.role);
-                publish(p, newOwner || labelWasOn != p.label.on);
-                heart();
-            } catch (Throwable ignored) {
-                richInvalidate0(cluster);
-            }
+            try { update(AA, cluster, DETAILED, laneCount, side, arrowClass, laneMeters); }
+            catch (Throwable ignored) { richInvalidate0(cluster); }
         }
     }
 
-    /** Bad/stale rich data relinquishes its label. A later big-arrow-only callback cannot relabel it. */
     public static void richInvalidate(Object cluster) {
         synchronized (DanpungLane.class) { richInvalidate0(cluster); }
     }
 
     static void richInvalidate0(Object cluster) {
         try {
-            Pub p = AA;
-            phoneSuperseded(p);
-            p.rich = false; p.richHeld = false; p.richBlocked = true; p.richLaneCount = 0; p.richAt = 0;
-            p.ls = 0; p.lc = 0; p.ld = -1;
-            labelOff(p.label, cluster == null ? p.cluster : cluster, p.role);
-            publish(p, true);
-        } catch (Throwable ignored) {
-            // The caller still falls back to the original path.
-        }
+            phoneSuperseded(AA);
+            output(AA, cluster == null ? AA.cluster : cluster, step(AA, INVALID, cluster, 0, 0, 0, 0, 0, 0));
+        } catch (Throwable ignored) { }
     }
 
     /** Meters from the cluster display distance: unit 0 m, 1 km; other units (miles, feet) unknown. */
@@ -362,118 +248,31 @@ public final class DanpungGuide {
         return DLanesBridge.guidance(59, EMPTY, Float.floatToRawIntBits(dist), unit);
     }
 
-    /** A phone lane frame was sent (n lanes; 0 = clear), with no highlight families (CP: label hidden). */
-    static void sent(Pub p, Object cluster, int n) {
-        sent(p, cluster, n, 0);
-    }
-
-    /**
-     * A phone lane frame was sent (n lanes; 0 = clear). fam = highlight families of the frame actually sent
-     * (DanpungLane.cpFam, CP only; AA ignores it).
-     */
-    static void sent(Pub p, Object cluster, int n, int fam) {
+    /** The receipt starts only after the OEM output call has completed. */
+    static void recordLaneOutput(Pub p, Object cluster, int n) {
         try {
-            boolean labelWasOn = p.label.on, wasShown = p.shown, wasSuperseded = p.superseded;
-            Object prevCluster = p.cluster;
-            long prevOwnedLt = p.ownedLt;
-            int wasN = p.n;
-            boolean reclaimedFromPeer = false;
+            int flags = p == AA && n > 0 && !p.shown() && DanpungStockLanes.enabled() ? 32 : 0;
+            int action = step(p, SENT, cluster, n > 0 ? peerTime(p) : -1, flags, n, 0, 0, 0);
+            if (action < 0) return;
             p.cluster = cluster;
-            p.n = n;
-            p.laneFam = n > 0 && p == CP ? fam & 30 : 0;
-            if (n <= 0) p.cpLabelLast = null;
-            if (n > 0) {
-                // A real new lane set is the only reclaim authority. A TBT or heartbeat is not.
-                Hint peer = peer(p);
-                reclaimedFromPeer = wasSuperseded || (peer != null && peer.lt >= prevOwnedLt && (prevOwnedLt > 0 || wasShown));
-                p.peerLtAtClaim = peer == null ? -1 : peer.lt;
-                p.superseded = false;
-                p.ended = false;
-                p.live = 1;
-                p.lastTbt = now();
-                if (p == AA && !p.rich && p.richBlocked) {
-                    // A fresh legacy lane frame may claim its own legacy owner again.
-                    p.richBlocked = false;
-                    legacyOwner(p);
-                }
-                p.lt = now();
-                p.ownedLt = p.lt;
-                p.shown = true;
-                if (p == CP) {
-                    boolean needClear = !wasShown || reclaimedFromPeer
-                            || (cluster != null && prevCluster != null && cluster != prevCluster);
-                    labelOff(p.label, cluster, p.role, needClear);
-                } else if (!wasShown && laneMeters(p) < 0 && DanpungStockLanes.enabled()) {
-                    // The previous label may belong to Navi, even with no local label state.
-                    labelOff(p.label, cluster, p.role, true);
-                } else {
-                    label(p.label, cluster, laneMeters(p), p.role);
-                }
-            } else {
-                p.shown = false;
-                labelOff(p.label, cluster, p.role);
-            }
-            // The navi process and peer projection must see a new phone owner/reclaim without throttling.
-            publish(p, reclaimedFromPeer || labelWasOn != p.label.on || wasShown != p.shown || wasN != p.n);
-        } catch (Throwable t) {
-            // diagnostics only
-        }
+            output(p, cluster, action);
+        } catch (Throwable ignored) { }
     }
 
-    /** A phone lane frame was skipped (stock lanes shown instead): the phone does not own the label. */
     static void skipped(Pub p, Object cluster) {
-        try {
-            boolean labelWasOn = p.label.on;
-            if (!p.shown) {
-                labelOff(p.label, cluster, p.role);
-            }
-            publish(p, labelWasOn != p.label.on);
-        } catch (Throwable t) {
-            // diagnostics only
-        }
+        try { output(p, cluster, step(p, SKIP, cluster, 0, 0, 0, 0, 0, 0)); }
+        catch (Throwable ignored) { }
     }
 
-    /** Guidance ended (clearHudExtras): label off, live=0 written once. */
-    static void end(Pub p, Object cluster) {
+    static void endPhoneOutput(Pub p, Object cluster) {
         synchronized (DanpungLane.class) {
-            end0(p, cluster);
+            try {
+                phoneSuperseded(p);
+                if (!output(p, cluster==null?p.cluster:cluster, step(p,END,cluster,0,0,0,0,0,0))) return;
+                DanpungStandard.releaseHold();
+                if (p == AA) DanpungTurn.reset("end");
+            } catch (Throwable ignored) { }
         }
-    }
-
-    static void end0(Pub p, Object cluster) {
-        try {
-            boolean displaced = phoneSuperseded(p);
-            boolean owned = p.live == 1 || p.label.on || p.label.pendingClear;
-            p.shown = false;
-            p.n = 0;
-            p.live = 0;
-            p.lt = 0; p.bt = -1; p.bd = -1; p.ls = -1; p.lc = -1; p.ld = -1;
-            p.rich = false; p.richHeld = false; p.richBlocked = false; p.richLaneCount = 0; p.richAt = 0;
-            p.laneFam = 0; p.knownBt = -1; p.knownBd = -1; p.staleBd = -1; p.cpLabelLast = null;
-            p.ended = true;
-            if (displaced) releaseLabel(p.label);
-            else labelOff(p.label, cluster == null ? p.cluster : cluster, p.role, owned);
-            publish(p, true);
-            DanpungStandard.releaseHold(); 
-            if (p == AA) {
-                DanpungTurn.reset("end");
-            }
-        } catch (Throwable t) {
-            // diagnostics only
-        }
-    }
-
-    static String body(Pub p) {
-        return p.live + ";" + p.n + ";" + p.lt + ";" + p.bt + ";" + p.bd + ";" + p.ls + ";" + p.lc + ";" + p.ld + ";"
-                + (p.label.on ? 1 : 0);
-    }
-
-    /** Fresh cross-process evidence of a nonempty lane frame; up is only a liveness clock. */
-    static Hint peer(Pub p) {
-        try {
-            Hint h = parse(SystemProperties.get(p == AA ? KEY_CP : KEY_AA, ""), now());
-            return h != null && h.n > 0 && h.n <= 16 && h.lt > 0 && h.lt <= h.up ? h : null;
-        } catch (Throwable ignored) { return null; }
     }
 
     /**
@@ -481,41 +280,24 @@ public final class DanpungGuide {
      * display. A heartbeat can make a hint fresh, but cannot advance its lane timestamp. Keep the
      * release latched when that hint later ages out, including failed-clear/set retries. An actual
      * nonempty lane send, or the first real TBT after an explicit end, can start a new claim. A peer
-     * timestamp already observed at our next explicit sent() cannot undo that reclaim. Repeated
+     * timestamp already observed at our next explicit recordLaneOutput() cannot undo that reclaim. Repeated
      * lane writes by both processes within the same clock millisecond cannot be totally ordered
      * by the existing property format; an unobserved equal timestamp conservatively wins cleanup.
      * Unknown/denied/malformed IPC retains the existing fail-open behaviour.
      */
-    static boolean phoneSuperseded(Pub p) {
-        synchronized (DanpungLane.class) {
-            if (p.superseded) { releaseLabel(p.label); return true; }
-            boolean hadState = p.live == 1 || p.n > 0 || p.shown || p.lt > 0 || p.rich
-                    || p.label.on || p.label.pendingClear || p.label.pendingSet;
-            if (!hadState) return false; // A never-owned TBT-only session must still start normally.
-            return clearSuperseded(p);
-        }
+    private static boolean retire(Pub p, int op, long peer) {
+        int action = step(p, op, null, peer, 0, 0, 0, 0, 0);
+        if (action < 0) return true;
+        try { output(p, null, action); } catch (Throwable ignored) { }
+        return (action & RETIRED) != 0;
     }
 
-    /**
-     * Destructive cleanup has no authority merely because local guidance has already ended.
-     * Keep the retained claim receipt when checking a late/duplicate clear against a newer
-     * verified peer lane writer. A TBT-only peer or heartbeat is not a lane ownership claim.
-     * This does not change the ordinary new-session/start rule in phoneSuperseded().
-     */
+    static boolean phoneSuperseded(Pub p) {
+        synchronized (DanpungLane.class) { return retire(p, CHECK, peerTime(p)); }
+    }
+
     static boolean clearSuperseded(Pub p) {
-        synchronized (DanpungLane.class) {
-            if (p.superseded) { releaseLabel(p.label); return true; }
-            Hint h = peer(p);
-            long ownAt = Math.max(p.ownedLt, p.claimAt);
-            if (h == null || h.lt < ownAt || (h.lt == ownAt && h.lt == p.peerLtAtClaim)) return false;
-            p.superseded = true;
-            p.live = 0; p.n = 0; p.shown = false; p.laneFam = 0; p.cpLabelLast = null;
-            p.rich = false; p.richHeld = false; p.richBlocked = true; p.richLaneCount = 0; p.richAt = 0;
-            p.ls = 0; p.lc = 0; p.ld = -1;
-            releaseLabel(p.label);
-            try { publish(p, true); } catch (Throwable ignored) { }
-            return true;
-        }
+        synchronized (DanpungLane.class) { return retire(p, CLEAR, peerTime(p)); }
     }
 
     static boolean labelSuperseded(Label l) {
@@ -524,45 +306,34 @@ public final class DanpungGuide {
 
     /** Writes the property when a field changed (at most every 250 ms) or when forced (heartbeat, end). */
     static void publish(final Pub p, boolean force) {
-        String b = body(p);
         long t = now();
-        if (p.denied) {
-            if (t >= p.deniedAt && t - p.deniedAt < DENIED_RETRY_MS) return;
-            p.denied = false;
-            p.checked = false;
-        }
-        if (!force && b.equals(p.last)) return;
-        if (!force && p.lastWrite != 0 && t - p.lastWrite < THROTTLE_MS && t >= p.lastWrite) {
-            if (!p.pending && post(new Runnable() {
+        int[] row = p.writes;
+        System.arraycopy(p.wire, 0, row, 5, 5);
+        System.arraycopy(p.wire, 12, row, 10, 5);
+        row[7] = p.label.on ? 1 : 0;
+        row[25] = 0;
+        String value = DLanesBridge.line(189, row, t, (force ? 1 : 0) | (p.pending ? 4 : 0));
+        int plan = row[25];
+        if (plan > 2) {
+            p.pending = post(new Runnable() {
                 public void run() {
                     synchronized (DanpungLane.class) {
                         p.pending = false;
-                        try {
-                            publish(p, false);
-                        } catch (Throwable e) {
-                            // diagnostics only
-                        }
+                        try { publish(p, false); } catch (Throwable ignored) { }
                     }
                 }
-            }, THROTTLE_MS)) {
-                p.pending = true;
-            }
+            }, plan);
             return;
         }
-        p.seq = (p.seq + 1) % 10000;
-        String value = "1;" + t + ";" + b + ";" + p.seq;
+        if (value == null) return;
+        // set() and readback can dispatch another guide on this monitor.
+        // Only the writer that owns the current row may acknowledge it.
+        int serial = row[0], ticket = p.wire[36];
         SystemProperties.set(p.key, value);
-        p.last = b;
-        p.lastWrite = t;
-        if (!p.checked) {
-            p.checked = true;
-            boolean ok = value.equals(SystemProperties.get(p.key, ""));
-            if (!ok) {
-                p.denied = true;
-                p.deniedAt = t;
-            }
-            DanpungLane.note(p.role, "ipc=" + (ok ? "ok" : "denied") + " key=" + p.key);
-        }
+        boolean ok = plan != 2 || value.equals(SystemProperties.get(p.key, ""));
+        if (ticket != p.wire[36] || serial != row[0]) return;
+        DLanesBridge.guidance(106, row, t, ok ? 1 : 0);
+        if (plan == 2) DanpungLane.note(p.role, "ipc=" + (ok ? "ok" : "denied") + " key=" + p.key);
         DanpungLane.note(p.role, "pub=" + value);
     }
 
@@ -601,21 +372,21 @@ public final class DanpungGuide {
             for (int i = 0; i < all.length; i++) {
                 Pub p = all[i];
                 if (phoneSuperseded(p)) continue;
-                if (p == AA && p.rich && !richFresh(p)) richInvalidate0(p.cluster);
-                // The stock gate must not open under a main the AA role still answers for. A held rich
-                // main ends in beat() above; a main with no rich stream behind it is blanked here.
                 boolean main = p == AA && DanpungAaLink.mainKept();
                 boolean tunnel = (p == CP || main) && DanpungTunnel.tracking(p == CP ? 2 : 1, now());
-                if (p.live == 1 && !tunnel && (now() < p.lastTbt || now() - p.lastTbt > (main ? DanpungNav.HOLD_MS + DanpungStandard.stood : LOST_MS))) {
+                int plan = step(p, TICK, p.cluster, DanpungNav.HOLD_MS + DanpungStandard.stood,
+                        (main ? 128 : 0) | (tunnel ? 256 : 0), 0, 0, 0, 0);
+                if (!output(p, p.cluster, plan)) continue;
+                if ((plan & LOST) != 0) {
                     if (main) DanpungAaLink.dropMain();
                     DanpungLane.note(p.role, "guide lost: no TBT for 60 s");
-                    end(p, null);
+                    endPhoneOutput(p, null);
                 }
                 if (p.label.pendingClear || p.label.pendingSet) {
                     flushLabel(p.label, p.cluster, p.role);
                     if ((p.label.pendingClear || p.label.pendingSet) && p.label.cluster != null) any = true;
                 }
-                if (p.live != 1) continue;
+                if (p.live() != 1) continue;
                 publish(p, true);
                 any = true;
             }
@@ -627,148 +398,96 @@ public final class DanpungGuide {
 
     // ------------------------------------------------------------------ navi side
 
-    /** Newest live, fresh phone hint (aa or cp), or null. Cached 200 ms. */
-    static Hint phone() {
-        try {
-            long t = now();
-            if (cacheValid && t >= cacheAt && t - cacheAt < READ_CACHE_MS) return cache;
-            Hint a = parse(SystemProperties.get(KEY_AA, ""), t);
-            Hint c = parse(SystemProperties.get(KEY_CP, ""), t);
-            if (a != null) a.role = "aa";
-            if (c != null) c.role = "cp";
-            cache = a == null ? c : c == null ? a : a.up >= c.up ? a : c;
-            cacheAt = t;
-            cacheValid = true;
-            return cache;
-        } catch (Throwable e) {
-            return null;
-        }
+    // Keep each Android property read local to the callback. A newer
+    // heartbeat from one phone must not erase the other phone's strip.
+    // Reply [0..3] = CP and AA live, AA lane count, AA label.
+    // [4..8] = AA lane and update clocks, ordered/peer-valid flags.
+    // [9..10] = selected property (1 AA, 2 CP) and its lane count.
+    static int[] phones(String aa, String cp, long now) {
+        int[] h = DanpungMainOwner.pair(218, aa, cp, now);
+        return h == null ? null : java.util.Arrays.copyOf(h, 11);
     }
 
-    static void forget() {
-        cacheValid = false;
+    static void label(Label l,Object cluster,int meters,String role) {
+        updateLabel(l,cluster,role,1,meters);
     }
 
-    /** Parses one value; null for anything not format 1, not live or older than 15 s. */
-    static Hint parse(String s, long t) {
-        if (s == null || s.isEmpty()) return null;
-        int[] v = DLanesBridge.property(s, 12);
-        if (v == null || DLanesBridge.guidance(56, v, t, 0) != 1) return null;
-        Hint h = new Hint();
-        h.raw = s;
-        h.up = ((long)v[0] << 32) | (v[1] & 0xffffffffL);
-        h.live = v[2];
-        h.n = v[3];
-        h.lt = ((long)v[4] << 32) | (v[5] & 0xffffffffL);
-        h.bt = v[6]; h.bd = v[7]; h.ls = v[8]; h.lc = v[9]; h.ld = v[10]; h.sp = v[11];
-        return h;
+    static void labelOff(Label l,Object cluster,String role) {
+        labelOff(l,cluster,role,false);
     }
 
-    static int[] remain(int m) {
-        int[] out = new int[4];
-        return DLanesBridge.guidance(58, out, 0, m) == 1 ? out : null;
+    static void labelOff(Label l,Object cluster,String role,boolean force) {
+        updateLabel(l,cluster,role,force?3:2,0);
     }
 
-    static void label(Label l, Object cluster, int meters, String role) {
-        int[] want = remain(meters);
-        if (want == null) {
-            labelOff(l, cluster, role);
-            return;
-        }
-        l.desired = want; l.desiredMeters = meters; l.pendingSet = true;
-        flushLabel(l, cluster, role);
-    }
-
-    static void labelOff(Label l, Object cluster, String role) {
-        labelOff(l, cluster, role, false);
-    }
-
-    static void labelOff(Label l, Object cluster, String role, boolean force) {
-        if (labelSuperseded(l)) return;
-        l.desired = null; l.desiredMeters = -1; l.pendingSet = false;
-        if (!force && !l.on && !l.pendingClear) return;
-        l.pendingClear = true;
-        flushLabel(l, cluster, role);
-    }
-
-    /** Forget a previous writer after another writer has already claimed the physical display. */
     static void releaseLabel(Label l) {
-        l.on = false; l.last = null; l.at = 0; l.pendingClear = false; l.pendingSet = false;
-        l.desired = null; l.desiredMeters = -1; l.cluster = null; l.lastCluster = null; l.role = null;
+        java.util.Arrays.fill(l.state,0);
+        l.on=l.pendingClear=l.pendingSet=false;
+        l.writing=l.last=null;
+        l.cluster=l.lastCluster=null;
+        l.at=0;
     }
 
-    /** Pending clear is resolved before the same-value fast path or any replacement label. */
-    static void flushLabel(Label l, Object cluster, String role) {
-        if (labelSuperseded(l)) return;
-        if (cluster != null) l.cluster = cluster;
-        l.role = role;
-        if (l.pendingClear) {
-            if (!call(l.cluster, OFF, role)) { retryLabel(l); return; }
-            l.on = false; l.last = null; l.lastCluster = null; l.at = 0; l.pendingClear = false;
-            DanpungLane.note(role, "remain=off");
+    static void flushLabel(Label l,Object cluster,String role) {
+        updateLabel(l,cluster,role,4,0);
+    }
+
+    // The token is the exact array passed to Binder. A release during
+    // updateRemainDis invalidates the return, even for an identical value.
+    private static void updateLabel(Label l,Object cluster,String role,int event,int meters) {
+        if(labelSuperseded(l))return;
+        if(cluster!=null)l.cluster=cluster;
+        int[] state=l.state;
+        state[9]=meters;
+        for(int attempt=0;;attempt++) {
+            Object target=l.cluster;
+            state[10]=(target!=null?1:0)|(l.lastCluster==target?2:0);
+            state[11]=attempt;
+            int plan=l.step(event);
+            if(plan<0){releaseLabel(l);return;}
+            if(plan==0)return;
+            if(plan==3){if(target!=null)heart();return;}
+            int[] packet=l.writing=java.util.Arrays.copyOfRange(state,12,16);
+            boolean ok=call(target,packet,role);
+            if(l.writing!=packet)return;
+            if(labelSuperseded(l)){
+                if(l.writing==packet)releaseLabel(l);
+                return;
+            }
+            if(l.writing!=packet)return;
+            l.writing=null;
+            state[10]=l.cluster==target?4:0;
+            int next=l.step(ok?5:6);
+            if(next<0){releaseLabel(l);return;}
+            if(ok) {
+                l.last=plan==1?packet:null;
+                l.lastCluster=plan==1?target:null;
+                if(DanpungLog.on())
+                    DanpungLane.note(role,plan==2?"remain=off":"remain="+packet[0]+","+packet[1]+","+packet[2]+","+packet[3]+" m="+state[2]);
+            }
+            if(next!=4){if(next==3)heart();return;}
+            event=4;
         }
-        if (!l.pendingSet || l.desired == null) return;
-        if (l.on && l.lastCluster == l.cluster && same(l.last, l.desired)) { l.pendingSet = false; return; }
-        long t = now();
-        if (l.on && l.lastCluster == l.cluster && t >= l.at && t - l.at < LABEL_MIN_MS) { retryLabel(l); return; }
-        if (!call(l.cluster, l.desired, role)) { retryLabel(l); return; }
-        int[] want = l.desired;
-        l.on = true; l.last = want; l.lastCluster = l.cluster; l.at = t; l.pendingSet = false;
-        DanpungLane.note(role, "remain=" + want[0] + "," + want[1] + "," + want[2] + "," + want[3] + " m=" + l.desiredMeters);
-    }
-
-    static void retryLabel(Label l) {
-        if (l.cluster == null) return;
-        heart();
     }
 
     static boolean same(int[] a, int[] b) {
-        if (a == null || b == null || a.length != b.length) return false;
-        for (int i = 0; i < a.length; i++) {
-            if (a[i] != b[i]) return false;
-        }
-        return true;
+        return a != null && java.util.Arrays.equals(a, b);
     }
 
-    /** NavigationCluster.updateRemainDis(IIII) by cached reflection; disabled 60 s after a failure. */
     static boolean call(Object cluster, int[] v, String role) {
         if (cluster == null) return false;
         long t = now();
-        if (remainBroken != 0 && remainBrokenCluster == cluster && t >= remainBroken
-                && t - remainBroken < REMAIN_RETRY_MS) return false;
+        if (remainBrokenCluster == cluster && DLanesBridge.guidance(108, EMPTY, t, remainBroken) != 1) return false;
         try {
-            if (remain == null || remainClass != cluster.getClass()) {
-                remain = cluster.getClass().getMethod("updateRemainDis", int.class, int.class, int.class, int.class);
-                remainClass = cluster.getClass();
-            }
-            remain.invoke(cluster, Integer.valueOf(v[0]), Integer.valueOf(v[1]), Integer.valueOf(v[2]),
-                    Integer.valueOf(v[3]));
+            DanpungStandard.remain(cluster,v);
             remainBroken = 0;
             remainBrokenCluster = null;
             return true;
         } catch (Throwable e) {
             remainBroken = t == 0 ? 1 : t;
             remainBrokenCluster = cluster;
-            remain = null;
             DanpungLane.note(role, "remain disabled 60 s: " + e);
             return false;
         }
-    }
-
-    /** Host tests: back to the start state. */
-    static void resetForTest() {
-        Pub[] all = {AA, CP};
-        for (int i = 0; i < all.length; i++) {
-            Pub p = all[i];
-            p.live = 0; p.n = 0; p.lt = 0; p.bt = -1; p.bd = -1; p.ls = -1; p.lc = -1; p.ld = -1; p.seq = 0;
-            p.shown = false; p.last = null; p.lastWrite = 0; p.lastTbt = 0; p.checked = false; p.denied = false; p.deniedAt = 0;
-            p.pending = false; p.cluster = null; releaseLabel(p.label);
-            p.rich = false; p.richHeld = false; p.richBlocked = false; p.richLaneCount = 0; p.richAt = 0;
-            p.superseded = false; p.peerLtAtClaim = -1; p.ownedLt = 0; p.claimAt = 0; p.ended = false;
-            p.laneFam = 0; p.knownBt = -1; p.knownBd = -1; p.staleBd = -1; p.cpLabelLast = null;
-        }
-        heartOn = false;
-        DanpungResend.resetForTest();
-        cacheValid = false; remain = null; remainClass = null; remainBroken = 0; remainBrokenCluster = null;
     }
 }

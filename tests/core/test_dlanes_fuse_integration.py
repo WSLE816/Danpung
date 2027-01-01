@@ -22,7 +22,7 @@ class DLanesFuseIntegration(unittest.TestCase):
         subprocess.run(["javac", "-encoding", "UTF-8", "-d", compiled.name,
                         ROOT / "src/kr-lanes/NativeFiles.java",
                         ROOT / "src/kr-lanes/DLanesBridge.java", ROOT / "src/kr-lanes/DLanesCodec.java",
-                        ROOT / "tests/lanes/HostDLanesFuseTest.java"], check=True, timeout=45)
+                        ROOT / "tests/lanes/RuntimeFixture.java", ROOT / "tests/lanes/HostDLanesFuseTest.java"], check=True, timeout=45)
         cls.writer = ["java", "-cp", compiled.name, "kr.danpung.dnative.HostDLanesFuseTest", "records"]
 
     def prepare(self, f, pkg):

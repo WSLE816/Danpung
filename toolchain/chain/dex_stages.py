@@ -865,7 +865,7 @@ def run_owner(
         require(
             re.fullmatch(r"com/ev6/cpwl/DanpungProjectionOwner(?:\$[A-Za-z0-9_]+)?\.smali", rel) is not None
             or re.fullmatch(r"kr/danpung/cpc/[A-Za-z0-9_]+(?:\$[A-Za-z0-9_]+)*\.smali", rel) is not None
-            or DCARPLAY_HELPER.fullmatch(rel) is not None or rel == NATIVE_FILES,
+            or DCARPLAY_HELPER.fullmatch(rel) is not None or rel in NATIVE_FILE_HELPERS,
             f"owner: foreign helper class {rel}",
         )
         require(rel not in baseline, f"owner: helper collides with OEM class {rel}")
@@ -1031,6 +1031,7 @@ def run_java_lanes(tools: ToolEnv, out_dir: Path) -> dict:
     stub_names = [
         "android/os/SystemProperties",
         "kr/danpung/dnative/DCarPlayBridge",
+        "com/ev6/cpwl/DanpungProjectionOwner",
         "com/google/android/projection/protocol/GalReceiver",
         "com/google/android/projection/protocol/VendorExtensionBase",
     ]
@@ -1075,14 +1076,17 @@ def run_java_lanes(tools: ToolEnv, out_dir: Path) -> dict:
 
 
 # --------------------------------------------------------------------------- Stage 7: lanes
-NATIVE_FILES = "kr/danpung/dnative/NativeFiles.smali"
+NATIVE_FILE_HELPERS = ("kr/danpung/dnative/NativeFiles.smali",
+                       "kr/danpung/dnative/NativeFiles$Health.smali",
+                       "kr/danpung/dnative/NativeFiles$Store.smali")
 
 IAP2_HELPER_FILES = (
-    NATIVE_FILES,
+    *NATIVE_FILE_HELPERS,
     "kr/danpung/dnative/DIap2Bridge.smali",
     "kr/danpung/dnative/DLanesBridge.smali",
     "kr/danpung/dnative/DLanesCodec.smali",
     "kr/danpung/DanpungCpInput.smali",
+    "kr/danpung/DanpungIapMetric.smali",
     "kr/danpung/DanpungCpRoute.smali",
     "kr/danpung/DanpungLog.smali",
     # Required by the shared writer class. openWatcher still excludes iAP2.
@@ -1144,7 +1148,7 @@ COMPACT_GPM_ANCHORS: dict[str, dict[str, str]] = {
     },
 }
 # 0.9.7-r3: insert-only hooks for the stock-cluster restore (HKMC_Navi_ExSL) and the AA end order (HKMC_GPM).
-# SOUND_ON/SOUND_OFF are received by DanpungStockCluster's own receiver (DanpungTrapBar.attach), not by editing
+# SOUND_ON/SOUND_OFF are received by DanpungStockCluster's own receiver (DanpungTrapBar.attachNaviBar), not by editing
 # NaviETCReceiver.onReceive: that stock method carries a 0x7fffffff literal the engine=dex porter would treat as an
 # unmapped resource id on NEEV V040.
 # They stay outside managed-methods.json (its row count is a pinned contract) but are applied exactly like its
@@ -1157,6 +1161,9 @@ _NAVI_PARSER = ("com/mnsoft/navi/NativeCall.smali", "sendClusterParser([BI)V",
                 "f731c711186fed76f09fa51497d9f0cf9dbfa4ae66acf2e26d478ec58cc63276")
 _NAVI_WARN = ("com/mnsoft/navi/message/a.smali", "b(I[I[D[Ljava/lang/String;)V",
               "32cef2557cdddaac5f7a0ae445e3cfcce95f2ced6239d7cc444f11238c459ca6")
+_NAVI_LANE = "Lcom/hkmc/cluster/NavigationCluster;->updateLaneInfo([B)V\n"
+_NAVI_LANE_DATA = "    invoke-virtual {v1, v0}, " + _NAVI_LANE
+_NAVI_LANE_PARSER = "    invoke-virtual {v0, p0}, " + _NAVI_LANE
 _NAVI_WARN_CALL = ("    invoke-virtual/range {v0 .. v10}, Lcom/hkmc/cluster/NavigationCluster;"
                    "->updateNaviWarnDist2(IIIIIIIIII)V\n")
 _GPM_ROUTE = ("com/google/android/projection/service/GalReceiverService$8.smali",
@@ -1234,6 +1241,8 @@ STOCK_RESTORE_FRAGMENTS: dict[str, str] = {
         "    invoke-static {v1, v2, v3, v4}, Lkr/danpung/DanpungTurn;->hudIcon(IIII)I\n"
         "    move-result v1\n"
     ),
+    "navi-lane-data-return": "\n    invoke-static {v1, v0}, Lkr/danpung/DanpungLane;->naviDelivered(Ljava/lang/Object;[B)V\n",
+    "navi-lane-parser-return": "\n    invoke-static {v0, p0}, Lkr/danpung/DanpungLane;->naviDelivered(Ljava/lang/Object;[B)V\n",
     "navi-warning-return": (
         "\n    invoke-static {p0, p1}, Lkr/danpung/DanpungStandard;->hudMsgStock(I[I)V\n"
     ),
@@ -1332,6 +1341,11 @@ STOCK_RESTORE_HOOKS: dict[str, tuple[dict, ...]] = {
                     "    :sswitch_57\n    :try_start_57\n"
                     "    invoke-static {}, Lcom/mnsoft/navi/message/a;->al()Lcom/hkmc/cluster/NavigationCluster;\n",
                     "    :sswitch_57\n"),
+        # The registers still contain the receiver and F1 on normal return.
+        _stock_hook("lanes.navi-lane-data-return", _NAVI_DATA, "navi-lane-data-return",
+                    _NAVI_LANE_DATA, _NAVI_LANE_DATA),
+        _stock_hook("lanes.navi-lane-parser-return", _NAVI_PARSER, "navi-lane-parser-return",
+                    _NAVI_LANE_PARSER, _NAVI_LANE_PARSER),
         # Do not send, gate or synthesize warning distances in the entry hook.
         _stock_hook("lanes.navi-warning-return", _NAVI_WARN, "navi-warning-return",
                     _NAVI_WARN_CALL, _NAVI_WARN_CALL),
@@ -1431,16 +1445,18 @@ def _apply_iap2_clinit(old_dir: Path, new_dir: Path, edits: dict) -> None:
 
 
 GPM_ONLY_HELPER_FILES = (
+    "kr/danpung/DanpungPhoneKey.smali",
     "kr/danpung/DanpungAaAudio.smali",
     "kr/danpung/DanpungAaNight.smali",
     "kr/danpung/DanpungAaClimateClient.smali",
     "kr/danpung/DanpungCarControl.smali",
+    "kr/danpung/DanpungCarControl$CarIntent.smali",
+    "kr/danpung/DanpungCarControl$GalEvents.smali",
     "kr/danpung/DanpungCcGuard.smali",
     "kr/danpung/DanpungCcGuard$AtomicReplace.smali",
     "kr/danpung/DanpungCcProto.smali",
     "kr/danpung/DanpungAutoProjection.smali",
     "kr/danpung/DanpungAutoProjection$Runtime.smali",
-    "kr/danpung/DanpungAutoProjection$ReflectRuntime.smali",
     "kr/danpung/DanpungAutoProjection$Task.smali",
 )
 GPM_MAIN_WRAPPER = """.method private updateTBTInfo()V
@@ -1566,6 +1582,37 @@ def _apply_cp_junction_name(old_dir: Path, new_dir: Path, edits: dict) -> None:
                                         "after_sha256": sha256_bytes(after.encode())})
 
 
+def _cp_preview_icons(text: str, original: dict, rows: list) -> str:
+    # The two readers of the short 1..4 selector share one typed adapter.
+    # Pass the selected e/v, not the current (different) maneuver. With
+    # registers=18 (instance + two arguments) p0 is v15, still a 35c operand.
+    selector = "aheadIcon(IIII)I"
+    require(sha256_bytes(original[selector].encode()) ==
+            "0af6318bf5277336334263b991eda6a1d864dbe8a3f8fae74e6444fcee373700",
+            "DiPO: unexpected preview selector")
+    table = parse_methods(text)
+    for sig, pin, source, dest in (
+        ("sendAhead(Ljava/lang/Integer;Lcom/daudio/app/dipo/e/c;)V",
+         "34583a3d190bbc55f8c3053045daac512fd1a7c8b50c1b2c85a352c0abbae4da", "v7", "v10"),
+        ("sendHud(ILjava/lang/Integer;Lcom/daudio/app/dipo/e/c;)V",
+         "fc28de9fc075337649ccbebd3e8862040f08a3fae7dcf7ae0352829b69538f90", "v6", "v0"),
+    ):
+        require(sha256_bytes(original[sig].encode()) == pin, f"DiPO: changed preview reader {sig}")
+        before = table[sig]
+        results = [row for row in rows if row["method"] == sig]
+        require(len(results) <= 1, f"DiPO: ambiguous preview hook {sig}")
+        if not results:
+            results.append({"method": sig, "before_sha256": pin})
+            rows.extend(results)
+        anchor = f"->{selector}\n\n    move-result {dest}\n"
+        hook = (f"\n    invoke-static {{p0, {source}, {dest}}}, Lkr/danpung/DanpungCpTurn;"
+                f"->aheadIcon(Ljava/lang/Object;Ljava/lang/Object;I)I\n\n    move-result {dest}\n")
+        after = _replace_once(before, anchor, anchor + hook)
+        text = _replace_once(text, before, after)
+        results[0]["after_sha256"] = sha256_bytes(after.encode())
+    return text
+
+
 def _apply_cp_r1_supplement(old_dir: Path, new_dir: Path, edits: dict, spec: dict) -> None:
     path_rel = spec["class_path"]
     original = parse_methods((old_dir / path_rel).read_text(encoding="utf-8"))
@@ -1640,7 +1687,8 @@ def _apply_cp_r1_supplement(old_dir: Path, new_dir: Path, edits: dict, spec: dic
     table=parse_methods(text)
     for sig,call,record in (
         ("applyLanes(Ljava/lang/Object;)V", "invoke-virtual {v0, v2}, Lcom/hkmc/cluster/NavigationCluster;->updateLaneInfo([B)V",
-         "invoke-static {v0, v2}, Lkr/danpung/DanpungCpTurn;->extraSent(Ljava/lang/Object;[B)V"),
+         "invoke-static {v6, v10, v0, v2}, Lkr/danpung/DanpungCpLaneSet;"
+         "->finishApply(Ljava/lang/Object;[ILjava/lang/Object;[B)V"),
         ("sendHud(ILjava/lang/Integer;Lcom/daudio/app/dipo/e/c;)V",
          "invoke-virtual {v4, v7}, Lcom/hkmc/cluster/NavigationCluster;->updateTPTurnListNew([B)V",
          "invoke-static {v4, v7}, Lkr/danpung/DanpungCpTurn;->extraSent(Ljava/lang/Object;[B)V"),
@@ -1649,9 +1697,31 @@ def _apply_cp_r1_supplement(old_dir: Path, new_dir: Path, edits: dict, spec: dic
     ):
         existing=[r for r in rows if r["method"]==sig]
         require(len(existing)==1 and sig in table,f"CP HUD receipt owner mismatch: {sig}")
-        body=_replace_once(table[sig],call+"\n",call+"\n\n    "+record+"\n")
+        if sig.startswith("applyLanes("):
+            # The cluster call alone is in the protected region. On a
+            # thrown OEM call, release the pending array and rethrow it.
+            delivery = (
+                ":dp_lane_start\n    "+call+"\n    :dp_lane_end\n"
+                "    .catchall {:dp_lane_start .. :dp_lane_end} :dp_lane_failed\n\n"
+                "    "+record+"\n    goto :dp_lane_ok\n\n"
+                "    :dp_lane_failed\n    move-exception v3\n    const/4 v2, 0x0\n"
+                "    "+record+"\n    throw v3\n\n    :dp_lane_ok\n"
+            )
+            body=_replace_once(table[sig],call+"\n",delivery)
+        else:
+            body=_replace_once(table[sig],call+"\n",call+"\n\n    "+record+"\n")
+        if sig.startswith("sendHud("):
+            # Select the current HUD glyph before DiPO checks for a repeated
+            # list. The original and next turns in the main route are untouched.
+            registers = re.findall(r"(?m)^    \.(?:registers|locals) \d+$", body)
+            require(len(registers)==1, "CP HUD register declaration changed")
+            body = _replace_once(body, registers[0] + "\n", registers[0] + "\n\n"
+                    "    invoke-static/range {p0 .. p3}, Lkr/danpung/DanpungCpTurn;"
+                    "->hudCurrent(Ljava/lang/Object;ILjava/lang/Object;Ljava/lang/Object;)I\n"
+                    "    move-result p1\n")
         text=text.replace(table[sig],body,1)
         existing[0]["after_sha256"]=hashlib.sha256(body.encode()).hexdigest()
+    text = _cp_preview_icons(text, original, rows)
     target.write_text(text, encoding="utf-8", newline="\n")
 
 
@@ -1987,9 +2057,13 @@ def run_lanes(
         return [
             n for n in all_helper_files
             if n != "kr/danpung/DanpungThemeGate.smali" and not DIAP2_HELPER.fullmatch(n)
-            # The owner stage already supplied this exact class for DiPO.
-            and not (app == "HKMC_DiPO" and n == NATIVE_FILES)
-            and dex_closure.helper_process(_desc(n)) in (None, app)
+            # The owner stage already supplied these exact classes for DiPO.
+            and not (app == "HKMC_DiPO" and n in NATIVE_FILE_HELPERS)
+            # The unpruned CP readers also contain iAP2 callbacks. Keep their
+            # logger only for the intermediate donor DEX. The final DiPO
+            # closure rejects it as an iAP2-only type.
+            and (dex_closure.helper_process(_desc(n)) in (None, app)
+                 or (app == "HKMC_DiPO" and n == "kr/danpung/DanpungIapMetric.smali"))
             # iAP2 uses the explicit list above. Do not put these readers
             # in either AA or navigation, even in an intermediate DEX.
             and (app == "HKMC_DiPO" or not dex_closure.cp_message_helper(_desc(n)))
@@ -2108,11 +2182,11 @@ def run_lanes(
 
         baseline = smali_tree_hashes(old_dir)
         require(not any(n.startswith("kr/danpung/") and not n.startswith("kr/danpung/cpc/")
-                        and not (app == "HKMC_DiPO" and (DCARPLAY_HELPER.fullmatch(n) or n == NATIVE_FILES))
+                        and not (app == "HKMC_DiPO" and (DCARPLAY_HELPER.fullmatch(n) or n in NATIVE_FILE_HELPERS))
                         for n in baseline),
                 f"lanes: helper already present in {app}")
         if app == "HKMC_DiPO":
-            require(NATIVE_FILES in baseline, "lanes: missing owner file operations class")
+            require(all(n in baseline for n in NATIVE_FILE_HELPERS), "lanes: missing owner file helpers")
         added: dict[str, str] = {}
         for rel in select_helpers(app):
             src_f = helper_smali_dir / rel
@@ -2141,9 +2215,18 @@ def run_lanes(
                 ("HKMC_GPM", "kr/danpung/DanpungMediaPopup.smali"),
                 ("HKMC_DiPO", "kr/danpung/DanpungMediaPopup.smali"),
                 ("Iap2ServerApp", "kr/danpung/DanpungThemeGate.smali"),
+                ("Iap2ServerApp", "kr/danpung/DanpungIapMetric.smali"),
+                ("HKMC_DiPO", "kr/danpung/DanpungIapMetric.smali"),
                 ("HKMC_DiPO", "kr/danpung/DanpungCpStandard.smali"),
+                ("HKMC_DiPO", "kr/danpung/DanpungCpStandard$Progress.smali"),
                 ("HKMC_DiPO", "kr/danpung/DanpungCpRoute.smali"),
                 ("Iap2ServerApp", "kr/danpung/DanpungCpRoute.smali"),
+                ("Iap2ServerApp", "kr/danpung/DanpungCpInput.smali"),
+                ("HKMC_DiPO", "kr/danpung/DanpungCpInput.smali"),
+                ("HKMC_DiPO", "kr/danpung/DanpungCpTurn.smali"),
+                ("HKMC_DiPO", "kr/danpung/DanpungCpTurn$CpTunnel.smali"),
+                ("HKMC_DiPO", "kr/danpung/DanpungCpTurn$LaneHint.smali"),
+                ("HKMC_DiPO", "kr/danpung/DanpungCpTurn$State.smali"),
             })
         })
         require(not absent, "lanes: edited/added class references missing helper: " + "; ".join(absent))

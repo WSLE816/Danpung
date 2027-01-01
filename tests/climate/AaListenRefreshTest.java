@@ -58,6 +58,10 @@ public final class AaListenRefreshTest {
         return f;
     }
 
+    static long deadline(int[] row,int i) {
+        return (row[i]&0xffffffffL)|((long)row[i+1]<<32);
+    }
+
     static void invoke(DanpungCarControl c, String name, byte[] packet) throws Exception {
         Method m = packet == null ? CC.getDeclaredMethod(name) : CC.getDeclaredMethod(name, byte[].class);
         m.setAccessible(true);
@@ -72,19 +76,19 @@ public final class AaListenRefreshTest {
     }
 
     static DanpungCarControl session(int[] seed, String layout, Activity activity) throws Exception {
-        int[] spec = DanpungCcProto.parseLayout(layout);
-        int[] session = kr.danpung.dnative.DAaBridge.controlSession(spec, seed, 18);
+        int[] spec = AaCodecProbe.parseLayout(layout);
+        int[] session = AaCodecProbe.session(spec, seed, 18);
         check(((spec[DanpungCcProto.SPEC_FLAGS] & DanpungCcProto.FLAG_USE_MAX_AC) != 0)
                 == layout.contains("SMART_WHEEL"), "initial preference");
-        check(session != null && session.length == 4, "discovery session");
-        String name = DanpungCcProto.name(spec, session[DanpungCarControl.SESSION_VENT],
+        check(session != null && session.length == 17, "discovery session");
+        String name = AaCodecProbe.name(spec, session[DanpungCarControl.SESSION_VENT],
                 session[DanpungCarControl.SESSION_STEPS], session[DanpungCarControl.SESSION_ENABLED]);
         Constructor<?> make = CC.getDeclaredConstructors()[0];
         make.setAccessible(true);
         Constructor<GalReceiver> owner = GalReceiver.class.getDeclaredConstructor();
         owner.setAccessible(true);
-        DanpungCarControl c = (DanpungCarControl) make.newInstance(owner.newInstance(), name, spec,
-                kr.danpung.dnative.DAaBridge.controlInfo(spec), session, 18, seed, DanpungCcGuard.open(activity.getFilesDir()), activity);
+        DanpungCarControl c = (DanpungCarControl) make.newInstance(owner.newInstance(),
+                name.getBytes(java.nio.charset.StandardCharsets.US_ASCII), spec, session, seed, DanpungCcGuard.open(activity.getFilesDir()), activity);
         field("current").set(null, c);
         c.onChannelOpened();
         invoke(c, "car", null);
@@ -110,8 +114,8 @@ public final class AaListenRefreshTest {
         byte[] message = request(pairs);
         invoke(c, "message", message);
         int[] offsets = new int[pairs.length * 2];
-        check(DanpungCcProto.listeners(message, offsets, pairs.length) == pairs.length, "valid subscription");
-        byte[] expected = DanpungCcProto.listenersResponse(message, offsets, pairs.length, new int[pairs.length]);
+        check(AaCodecProbe.listeners(message, offsets, pairs.length) == pairs.length, "valid subscription");
+        byte[] expected = AaCodecProbe.listenersResponse(message, offsets, pairs.length, new int[pairs.length]);
         check(c.sent.size() > before && Arrays.equals(c.sent.get(before), expected), "one immediate ACK in request order");
     }
 
@@ -123,7 +127,7 @@ public final class AaListenRefreshTest {
 
     private static void tick(DanpungCarControl c, long elapsed) throws Exception {
         SystemClock.testElapsed = HOUR + elapsed;
-        if (field("carWake").getLong(c) <= SystemClock.testElapsed) invoke(c, "car", null);
+        if (deadline((int[])field("timing").get(c),0) <= SystemClock.testElapsed) invoke(c, "car", null);
     }
 
     private static void replay(Car car, Activity activity) throws Exception {
@@ -239,7 +243,7 @@ public final class AaListenRefreshTest {
         byte[] writeList = SmartSeatSessionTest.hex("8001" + choices + "12020801");
         int[] parsed = new int[DanpungCcProto.S_WORDS];
         invoke(c, "message", writeList);
-        check(car.writes == 0 && count(c, 2) == 1 && DanpungCcProto.setRequest(writeList, parsed)
+        check(car.writes == 0 && count(c, 2) == 1 && AaCodecProbe.setRequest(writeList, parsed)
                 && Arrays.equals(c.sent.get(0), DanpungCcProto.setResponse(writeList, parsed, -26)),
                 "cannot write to the direction list");
         c.sent.clear();
@@ -361,6 +365,240 @@ public final class AaListenRefreshTest {
         boolean camera, call;
         @Override public boolean cy() { return camera; }
         @Override public boolean isCalling() { return call; }
+    }
+
+    /** Simulate a pause delivered while GPM is answering the last camera query. */
+    public static final class PausingFocus extends SmartSeatSessionTest.Focus {
+        final Activity activity;
+        boolean transitioned;
+        PausingFocus(Activity activity) { this.activity = activity; }
+        @Override public boolean cy() {
+            transitioned = true;
+            DanpungCarControl.paused(activity);
+            return false;
+        }
+    }
+
+    private static void lostForeground(Activity activity) throws Exception {
+        PausingFocus focus = new PausingFocus(activity);
+        DanpungCarControl.resumed(activity, focus, new View());
+        boolean allowed = DanpungCarControl.labForeground();
+        check(focus.transitioned && !allowed, "pause during OEM getter must veto this dispatch");
+        DanpungCarControl.resumed(activity, new SmartSeatSessionTest.Focus(), new View());
+        check(DanpungCarControl.labForeground(), "active foreground can be acquired again");
+
+        Car car = new Car();
+        car.smart = true;
+        car.state[17] |= 1 << 14;
+        AaClimateBridgeFixture.daemon = car;
+        DanpungCarControl channel = session(car.state.clone(), "v2:compact:FAN_SPEED:AC", activity);
+        listen(channel, DanpungCcProto.PAIR_FAN);
+        invoke(channel, "message", fan(4));
+        PausingFocus last = new PausingFocus(activity);
+        DanpungCarControl.resumed(activity, last, new View());
+        invoke(channel, "car", null);
+        check(last.transitioned && car.writes == 0 && count(channel, 2) == 1,
+                "stale foreground cannot issue even the first DCore write");
+        field("current").set(null, null);
+        DanpungCarControl.resumed(activity, new SmartSeatSessionTest.Focus(), new View());
+    }
+
+    // The same Activity and VideoView can lose eligibility without an onPause.
+    public static final class SwitchingFocus extends SmartSeatSessionTest.Focus {
+        final int mode;
+        boolean changed;
+        SwitchingFocus(int mode) {this.mode=mode;}
+        @Override public boolean cy() {
+            changed=true;
+            if (mode==6) SystemProperties.set("sys.danpung.aaev","0");
+            if (mode==7) SystemProperties.set("sys.danpung.diag","0");
+            if (mode==8) SystemProperties.set("sys.danpung.dest","");
+            if (mode==9) SystemClock.testElapsed+=1201;
+            return false;
+        }
+        @Override public boolean isCalling() { return changed && mode==1; }
+    }
+    private static void destinationGate(Activity activity) throws Exception {
+        java.util.Map<String,String> restore=new java.util.HashMap<String,String>(SystemProperties.VALUES);
+        StringBuilder bad=new StringBuilder();
+        final String id="aa.0123456789abcdef";
+        Constructor<GalReceiver> make=GalReceiver.class.getDeclaredConstructor();
+        make.setAccessible(true);
+        GalReceiver receiver=make.newInstance();
+        try{
+            SystemProperties.set(DanpungCarControl.KEY,"0");
+            SystemProperties.set("sys.danpung.evm","1");
+            SystemProperties.set("sys.danpung.aaev","0");
+            SystemProperties.set("persist.danpung.aa.version","6.1");
+            for(int bits=0;bits<7;bits++){
+                SystemProperties.set("sys.danpung.evm",(bits&1)!=0?"1":"0");
+                SystemProperties.set("sys.danpung.diag",(bits&2)!=0?"1":"0");
+                SystemProperties.set("persist.danpung.aa.version",(bits&4)!=0?"6.1":"1.6");
+                VendorExtensionBase.registered=null;
+                DanpungCarControl.start(receiver,1L,activity);
+                check(VendorExtensionBase.registered==null,"no CarIntent on classic, non-EV or retail "+bits);
+                DanpungCarControl.stop(receiver);
+            }
+            SystemProperties.set("sys.danpung.evm","1");
+            SystemProperties.set("sys.danpung.diag","1");
+            VendorExtensionBase.registered=null;
+            DanpungCarControl.start(receiver,1L,activity);
+            VendorExtensionBase ext=VendorExtensionBase.registered;
+            check(ext!=null && ext.getClass().getSimpleName().equals("CarIntent"),"missing EV developer capability before enable");
+            check(ext.serviceId == 22, "CarIntent collided with AAC guidance: " + ext.serviceId);
+            check(DanpungCarControl.labDestination(receiver,0,null,null)==-3,"send is off by default");
+            SystemProperties.set("sys.danpung.aaev","1");
+            check(DanpungCarControl.labDestination(receiver,0,null,null)==0,"late enable needs no version renegotiation");
+            check(DanpungCarControl.labDestination(make.newInstance(),0,null,null)==-6,"different receiver");
+            SystemProperties.set("sys.danpung.aaev","0");
+            check(DanpungCarControl.labDestination(receiver,0,null,null)<0,"withdrawn service");
+            SystemProperties.set("sys.danpung.aaev","1");
+            Method opened=ext.getClass().getDeclaredMethod("onChannelOpened");
+            opened.setAccessible(true);
+            opened.invoke(ext);
+            for(int mode : new int[]{0,1,6,7,8,9}) {
+                SystemProperties.set("sys.danpung.aaev","1");
+                SystemProperties.set("sys.danpung.diag","1");
+                SystemProperties.set("sys.danpung.dest",id);
+                SwitchingFocus stock=new SwitchingFocus(mode);
+                DanpungCarControl.resumed(activity,stock,new View());
+                int token=DanpungCarControl.labDestination(receiver,0,null,null);
+                check(token>0,"open CarIntent");
+                int before=ext.sent.size();
+                final long queued=SystemClock.elapsedRealtime();
+                int status=DanpungCarControl.labDestination(receiver,token,new byte[]{(byte)128,1,8,1},()->{
+                    int flags=kr.danpung.usbexisting.WirelessPolicy.bits(true,"1".equals(SystemProperties.get("sys.danpung.diag")),
+                            id.equals(SystemProperties.get("sys.danpung.dest")),true);
+                    return kr.danpung.usbexisting.WirelessPolicy.decide(305,1,flags,0,0,SystemClock.elapsedRealtime(),queued)==1;
+                });
+                if(!stock.changed || (status==1)!=(mode==0)||ext.sent.size()!=before+(mode==0?1:0))
+                    bad.append(" EV").append(mode).append('=').append(status);
+            }
+        }finally{
+            DanpungCarControl.stop(receiver);
+            VendorExtensionBase.registered=null;
+            SystemProperties.VALUES.clear();
+            SystemProperties.VALUES.putAll(restore);
+            DanpungCarControl.resumed(activity,new SmartSeatSessionTest.Focus(),new View());
+        }
+        check(bad.length()==0,"invalidated destination leaked:"+bad);
+    }
+
+    private static void radioGate(Activity activity) throws Exception {
+        java.util.Map<String,String> restore=new java.util.HashMap<String,String>(SystemProperties.VALUES);
+        Constructor<GalReceiver> make=GalReceiver.class.getDeclaredConstructor();
+        make.setAccessible(true);
+        GalReceiver receiver=make.newInstance();
+        try {
+            SystemProperties.set(DanpungCarControl.KEY,"0");
+            SystemProperties.set("sys.danpung.evm","0");
+            for (int bits=0;bits<16;bits++) {
+                activity.radioPermission=(bits&1)!=0;
+                SystemProperties.set("sys.danpung.diag",(bits&2)!=0?"1":"0");
+                SystemProperties.set("sys.danpung.aaradio",(bits&4)!=0?"1":"0");
+                SystemProperties.set("persist.danpung.aa.version",(bits&8)!=0?"6.1":"1.6");
+                VendorExtensionBase.registered=null;
+                DanpungCarControl.start(receiver,1L,activity);
+                VendorExtensionBase endpoint=VendorExtensionBase.registered;
+                if (bits!=15) check(endpoint==null,"unqualified radio "+bits);
+                else {
+                    check(endpoint!=null && endpoint.serviceId==23, "radio 23, separate from 13, 20, 21 and 22");
+                    Method name=endpoint.getClass().getDeclaredMethod("getServiceName");
+                    Method open=endpoint.getClass().getDeclaredMethod("onChannelOpened");
+                    Method receive=endpoint.getClass().getDeclaredMethod("onMessage",byte[].class);
+                    Method close=endpoint.getClass().getDeclaredMethod("onChannelClosed");
+                    for (Method m : new Method[]{name,open,receive,close}) m.setAccessible(true);
+                    check("dpradio:".equals(name.invoke(endpoint)), "matching endpoint carrier");
+                    open.invoke(endpoint);
+                    receive.invoke(endpoint,(Object)new byte[]{(byte)128,34,8,1});
+                    close.invoke(endpoint);
+                    int count=endpoint.sent.size();
+                    receive.invoke(endpoint,(Object)new byte[]{(byte)128,34,8,1});
+                    check(count==endpoint.sent.size(), "a closed channel sends nothing");
+                }
+                DanpungCarControl.stop(receiver);
+            }
+        } finally {
+            DanpungCarControl.stop(receiver);
+            activity.radioPermission=false;
+            VendorExtensionBase.registered=null;
+            SystemProperties.VALUES.clear();
+            SystemProperties.VALUES.putAll(restore);
+        }
+    }
+
+    private static void lateGate(Activity main) throws Exception {
+        StringBuilder bad=new StringBuilder();
+        for (int mode=0;mode<=5;mode++) {
+            final SwitchingFocus focus=new SwitchingFocus(mode);
+            Activity screen=new Activity(){
+                @Override public boolean hasWindowFocus(){return !(focus.changed&&focus.mode==2);}
+                @Override public boolean isFinishing(){return focus.changed&&focus.mode==3;}
+            };
+            View view=new View(){
+                @Override public boolean isShown(){return !(focus.changed&&focus.mode==4);}
+                @Override public int getWindowVisibility(){return focus.changed&&focus.mode==5?8:VISIBLE;}
+            };
+            DanpungCarControl.resumed(main,new SmartSeatSessionTest.Focus(),new View());
+            Car car=new Car();
+            car.smart=true;
+            car.state[17]|=1<<14;
+            AaClimateBridgeFixture.daemon=car;
+            DanpungCarControl channel=session(car.state.clone(),"v2:compact:FAN_SPEED:AC",main);
+            listen(channel,DanpungCcProto.PAIR_FAN);
+            invoke(channel,"message",fan(4));
+            DanpungCarControl.resumed(screen,focus,view);
+            invoke(channel,"car",null);
+            pump(channel,4);
+            if (!focus.changed || car.writes!=(mode==0?1:0) || count(channel,2)!=1)
+                bad.append(" set").append(mode).append('=').append(car.writes);
+            focus.changed=false;
+            if (DanpungCarControl.labForeground()!=(mode==0))bad.append(" lab").append(mode);
+            focus.changed=false;
+            int[] scratch=new int[32];
+            java.util.Arrays.fill(scratch,95);
+            Method collect=CC.getDeclaredMethod("sampleWindow",int[].class,int.class);
+            collect.setAccessible(true);
+            collect.invoke(null,scratch,20);
+            check(scratch[19]==95 && scratch[20]==1 && focus.changed, "media sample offsets");
+            int result=kr.danpung.dnative.DAaBridge.projection(168,
+                    java.util.Arrays.copyOfRange(scratch,20,32),null,0,0);
+            if ((result==0)!=(mode==0))bad.append(" media").append(mode);
+            field("current").set(null,null);
+            DanpungCarControl.paused(screen);
+        }
+        DanpungCarControl.resumed(main,new SmartSeatSessionTest.Focus(),new View());
+        check(bad.length()==0,"state changed while querying camera:"+bad);
+    }
+
+    /** A valid foreground answer can still arrive too late for the requested write. */
+    public static final class SlowFocus extends SmartSeatSessionTest.Focus {
+        int delay;
+        @Override public boolean cy() {
+            SystemClock.testElapsed+=delay;
+            return false;
+        }
+    }
+
+    private static void slowCamera(Activity activity) throws Exception {
+        for (int delay:new int[]{1000,1001,2500,2501}) {
+            Car car=new Car();
+            car.smart=true;
+            car.state[17]|=1<<14;
+            AaClimateBridgeFixture.daemon=car;
+            DanpungCarControl channel=session(car.state.clone(),"v2:compact:FAN_SPEED:AC",activity);
+            listen(channel,DanpungCcProto.PAIR_FAN);
+            invoke(channel,"message",fan(4));
+            SlowFocus focus=new SlowFocus();
+            focus.delay=delay;
+            DanpungCarControl.resumed(activity,focus,new View());
+            invoke(channel,"car",null);
+            check(car.writes==(delay==1000?1:0) && car.state[2]==(delay==1000?4:3),
+                    "camera query "+delay+"ms, observed writes="+car.writes);
+            check((field("values").get(channel)!=null)==(delay<=2500),"display evidence after "+delay+"ms");
+            field("current").set(null,null);
+            DanpungCarControl.resumed(activity,new SmartSeatSessionTest.Focus(),new View());
+        }
     }
 
     private static byte[] fan(int level) {
@@ -530,11 +768,85 @@ public final class AaListenRefreshTest {
     private static void panel(int[] sample, int profile, int reason) {
         int[] levels = new int[DanpungCcProto.LISTENER_SLOTS + 5];
         int mode = sample == null ? 0 : sample[DanpungAaClimateClient.CAN_WRITE];
-        int mask = DAaBridge.controlSnapshot(mode, sample, 0, 0, -1, levels);
+        int mask = DAaBridge.nativeControlSnapshot(mode, sample, 0, 0, -1, levels);
         if (sample == null) check(mask == 0, "no controls authorized without a reading");
         check(mask >= 0 && levels[DanpungCcProto.LISTENER_SLOTS] == profile, "range tag");
         check(levels[DanpungCcProto.LISTENER_SLOTS + 1] == reason, "vent reason " + reason);
         check(((mask & (1 << DanpungCcProto.PAIR_DIRECTION)) != 0) == (reason == 0), "same enabled mask");
+    }
+
+    private static void guardPublication(Activity app) throws Exception {
+        String prop=DanpungCcGuard.PROP_GUARD;
+        String previous=SystemProperties.get(prop);
+        DanpungCcGuard.AtomicReplace move=DanpungCcGuard.hostReplace;
+        try {
+            DanpungCcGuard.open(app.getFilesDir()).clear();
+            SmartSeatSessionTest.installWindowsRename();
+            DanpungCcGuard.AtomicReplace ok=DanpungCcGuard.hostReplace;
+            SystemProperties.set(prop,"0");
+            DanpungCcGuard g=DanpungCcGuard.open(app.getFilesDir());
+            DanpungCcGuard.hostReplace=(from,to)->false;
+            check(g.begin()==DanpungCcGuard.UNWRITABLE && g.count()==0,"failed first receipt");
+            DanpungCcGuard.hostReplace=ok;
+            check(g.begin()==DanpungCcGuard.GO && g.error(100,100),"first failure");
+            g.release();
+            g=DanpungCcGuard.open(app.getFilesDir());
+            check(g.count()==1 && g.begin()==DanpungCcGuard.GO,"saved first failure");
+            DanpungCcGuard.hostReplace=(from,to)->false;
+            check(g.error(101,100) && g.blocked(),"second failure");
+            check("1".equals(SystemProperties.get(prop)) && DanpungCcGuard.open(app.getFilesDir()).blocked(),
+                    "preserve trip on failed second receipt");
+            DanpungCcGuard.hostReplace=ok;
+            check(g.clear(),"explicit guard reset");
+        } finally {
+            DanpungCcGuard.hostReplace=move;
+            DanpungCcGuard.open(app.getFilesDir()).clear();
+            SystemProperties.set(prop,previous);
+        }
+    }
+
+    private static void replacedDuringStop(final Activity app)throws Exception {
+        Constructor<GalReceiver> make=GalReceiver.class.getDeclaredConstructor();
+        make.setAccessible(true);
+        StringBuilder bad=new StringBuilder();
+        final String active=SystemProperties.get("sys.danpung.evm");
+        final String channel=SystemProperties.get("sys.danpung.aaev");
+        for (int n=0;n<4;n++) {
+            final GalReceiver a=make.newInstance(),b=(n&1)==0?a:make.newInstance();
+            final boolean withDestination=n>=2;
+            SystemProperties.set("sys.danpung.evm",withDestination?"1":"0");
+            SystemProperties.set("sys.danpung.aaev",withDestination?"1":"0");
+            DanpungCcGuard.open(app.getFilesDir()).clear();
+            SystemClock.testElapsed+=20000;
+            DanpungAaSide.begin();
+            try {
+                DanpungCarControl.start(a,41L,app);
+                final Object before=field("current").get(null);
+                check(before!=null,"initial receiver "+n);
+                VendorExtensionBase.destroying=()->{
+                    DanpungAaSide.begin();
+                    DanpungCarControl.start(b,42L,app);
+                };
+                DanpungCarControl.stop(a);
+                Object after=field("current").get(null);
+                DanpungCcGuard guard=DanpungCcGuard.open(app.getFilesDir());
+                String marker=new String(java.nio.file.Files.readAllBytes(
+                        new java.io.File(app.getFilesDir(),DanpungCcGuard.FILE).toPath()),"US-ASCII");
+                if(VendorExtensionBase.destroying!=null||before==after||after==null
+                        ||!DAaBridge.controlsReady(b)||guard.count()!=0||!marker.contains("m=1"))
+                    bad.append(" case").append(n).append(" live=").append(after!=null)
+                        .append(" bound=").append(DAaBridge.controlsReady(b)).append(" marker=").append(marker.trim());
+            }finally{
+                VendorExtensionBase.destroying=null;
+                DanpungCarControl.stop(a);
+                if(a!=b)DanpungCarControl.stop(b);
+                SystemProperties.set("sys.danpung.evm",active);
+                SystemProperties.set("sys.danpung.aaev",channel);
+                VendorExtensionBase.registered=null;
+                DanpungCcGuard.open(app.getFilesDir()).clear();
+            }
+        }
+        check(bad.length()==0,"shutdown touched replacement:"+bad);
     }
 
     public static void main(String[] args) throws Exception {
@@ -578,11 +890,26 @@ public final class AaListenRefreshTest {
         try {
             SystemProperties.set(DanpungCarControl.KEY, "1");
             DanpungCarControl.resumed(activity, new SmartSeatSessionTest.Focus(), new View());
+            guardPublication(activity);
+            replacedDuringStop(activity);
             replay(car, activity);
             safety(car, activity);
             negotiation(car, activity);
             directions(car, activity);
             smart(car, activity);
+            lostForeground(activity);
+            lateGate(activity);
+            DanpungAaSide.begin();
+            Object a = DanpungCarControl.labWindow();
+            DanpungAaSide.onCompactVideoConfig(1920,720,0,0,true);
+            Object b = DanpungCarControl.labWindow();
+            DanpungAaSide.onCompactVideoConfig(1280,720,0,0,true);
+            Object next = DanpungCarControl.labWindow();
+            check(a!=null && b!=null && next!=null && b!=next && next==DanpungCarControl.labWindow(),
+                    "viewport invalidates the old gesture precisely once");
+            destinationGate(activity);
+            radioGate(activity);
+            slowCamera(activity);
             retryGate(activity, true);
             retryGate(activity, false);
             for (int mode = 0; mode <= 4; mode++) interruptMax(activity, mode);

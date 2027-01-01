@@ -31,17 +31,22 @@ impl<T: Record + Copy + Default, const N: usize> Record for [T; N] {
         Some(())
     }
 }
+// Expose the pair of word accesses and checked bit conversion to the
+// enclosing record. LLVM can then combine adjacent bounds checks on ARMv7.
 impl Record for i64 {
+    #[inline(always)]
     fn get(src: &mut Iter<i32>) -> Option<Self> {
         let lo = i32::get(src)? as u32;
         Some(i64::from(lo) | (i64::from(i32::get(src)?) << 32))
     }
+    #[inline(always)]
     fn put(&self, dst: &mut IterMut<i32>) -> Option<()> {
         (*self as i32).put(dst)?;
         ((*self >> 32) as i32).put(dst)
     }
 }
 impl Record for bool {
+    #[inline(always)]
     fn get(src: &mut Iter<i32>) -> Option<Self> {
         match i32::get(src)? {
             0 => Some(false),
@@ -49,6 +54,7 @@ impl Record for bool {
             _ => None,
         }
     }
+    #[inline(always)]
     fn put(&self, dst: &mut IterMut<i32>) -> Option<()> {
         i32::from(*self).put(dst)
     }

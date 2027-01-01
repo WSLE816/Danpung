@@ -94,6 +94,18 @@ public final class HostCpMusicPanelTest {
         request(0);
         stopped();
         check(writes == restored + 1 && music.hidden && mark.isEmpty());
+
+        // An OEM knob change between inspecting the stream and rechecking
+        // the legacy claim must survive clearing the old popup bit.
+        mark = "v1-14";
+        final int[] seen = {0};
+        onClaimRead = new Runnable(){public void run() {
+            if (++seen[0] == 2) { music.micomLevel=38; music.knob=true; }
+        }};
+        check(new Port().apply(false,null)==RESTORED);
+        onClaimRead=null;
+        if (music.micomLevel!=38 || !music.knob || music.hidden || !mark.isEmpty())
+            throw new AssertionError("restore overwrote OEM volume "+music.micomLevel);
     }
 
     public static void main(String[] args) throws Exception {
@@ -104,6 +116,10 @@ public final class HostCpMusicPanelTest {
         check(supported("NEEV.KOR.0000.V040.001.261103"));
         check(supported("CEEV.KOR.S5W_M.V039.001.260902"));
         check(!supported("") && !supported("NEEV.KOR.0000.V041.001.261103"));
+        check(!supported("NEEV.KOR.ABCD.V040.001.261103"));
+        check(!supported("NEEV.KOR.0000.USA.0000.V039.001.260902"));
+        check(!supported(".KOR.S5W_M.V039.001.260902"));
+        check(!supported("NEEV.KOR.0000.V040.001.261103\n"));
         Port port = new Port();
         CpMusicPanel yes = new CpMusicPanel() {
             public boolean current() { return true; }
@@ -134,7 +150,10 @@ public final class HostCpMusicPanelTest {
         check(port.apply(true, yes) == FAILED && !music.hidden);
         check(port.apply(false, null) == RESTORED && mark.isEmpty());
         reject = false;
-        check(port.apply(true, yes) == HIDDEN && music.hidden && music.micomLevel == 45);
+        onMark = new Runnable(){public void run() { music.micomLevel=43; }};
+        check(port.apply(true, yes) == HIDDEN && music.hidden);
+        onMark=null;
+        if (music.micomLevel!=43) throw new AssertionError("hide overwrote OEM volume "+music.micomLevel);
         music.micomLevel = 12;
         music.knob = true;
         failNextRead = true;

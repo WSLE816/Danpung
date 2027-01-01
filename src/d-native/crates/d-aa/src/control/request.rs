@@ -257,3 +257,48 @@ pub(super) fn read(
         _ => None,
     }
 }
+
+// The caller may supply a large dropped packet. Read at most the type
+// before queue admission and never use the navigation channel's tags.
+pub(crate) fn header(input: &d_kitkat_rt::jni::ByteArray<'_>) -> Option<i32> {
+    if input.length() < 2 {
+        return Some(0);
+    }
+    let mut header = [core::mem::MaybeUninit::uninit(); 2];
+    let data = input.read(0, &mut header).ok()?;
+    Some(i32::from(u16::from_be_bytes(data.try_into().ok()?)))
+}
+
+pub(crate) fn incoming(frame: &mut [i32], input: &d_kitkat_rt::jni::ByteArray<'_>) -> Option<i32> {
+    let kind = header(input)?;
+    let len = input.length();
+    let prefix = len >= 2;
+    let action = if prefix && kind == ACTION && len <= MAX_MESSAGE as i32 {
+        decode_action(input)
+    } else {
+        None
+    };
+    route(frame, len, kind, action)
+}
+
+#[inline(never)]
+fn decode_action(input: &d_kitkat_rt::jni::ByteArray<'_>) -> Option<i32> {
+    let mut scratch = [core::mem::MaybeUninit::uninit(); MAX_MESSAGE];
+    let payload = input.read_all(&mut scratch).ok()?;
+    read(ACTION, payload, 0, 0, &mut []).map(|v| v.0)
+}
+
+fn route(frame: &mut [i32], len: i32, kind: i32, action: Option<i32>) -> Option<i32> {
+    let line: &mut [i32; 4] = frame.try_into().ok()?;
+    let body = || [12, kind, len, 1];
+    *line = match (len, kind, action) {
+        (0..=1, ..) => body(),
+        (_, _, _) if len < 0 || len > MAX_MESSAGE as i32 => return None,
+        (_, LISTEN, _) => return Some(1),
+        (_, SET, _) => return Some(2),
+        (_, ACTION, Some(id)) if id >= 0 => [10, id, 0, 0],
+        (_, ACTION, _) => body(),
+        _ => [12, kind, len, 2],
+    };
+    Some(0)
+}

@@ -1119,7 +1119,7 @@ const NAME_T: [(u8, u8, S, S, S); 40] = [
 ];
 
 const DISP: [S; 4] = [b"cpuisync", b"aacompact", b"danpung-info-appear", b"danpung-appearance"];
-const NAVK: [S; 9] = [
+const NAVK: [S; 10] = [
     b"*CarPlayService:*onSession*",
     b"*CarPlayService:*onAudioStream*",
     b"*CarPlay_:*DIPOALT*",
@@ -1129,11 +1129,18 @@ const NAVK: [S; 9] = [
     b"*TccCarPlay:*danpung-nav-audio v=1 *",
     b"*TccCarPlay:*danpung-nav-audio v=2 *",
     b"*TccCarPlay:*danpung-nav-audio v=3 *",
+    b"*TccCarPlay:*danpung-nav-audio v=4 *",
 ];
 const RECK: [S; 5] = [b"DanpungPPOwner", b"DanpungMedia", b"BTCMService", b"CarPlay_:", b"MediaFocusControl"];
 const CLUK: [S; 4] = [b" ClusterService:", b" ClusterManager:", b" ClusterManager ", b" ClusterService "];
-const PRIV: [S; 11] = [
+const PRIV: [S; 27] = [
     b"title", b"artist", b"album", b"songinfo", b"mediainfo", b"metadata", b"musicinfo", b"splitscreenmusic", b"trackname", b"songname", b"musicname",
+    // OEM names and addresses, manager responses and destination queries.
+    // The same list drives capture and the USB exporter for older segments.
+    b"neargasstation", b"nearchargingstation", b"com.hkmc.telematics.gis.extra.",
+    b"lab_station=", b"ev_station_hex=", b"maps://?", b"maps:?", b"geo:0,0?",
+    b"maps.apple.com/", b"directions?destination=",
+    b"comgooglemaps:", b"nmap://", b"kakaomap:", b"search?query=", b"search?q=", b"?daddr=",
 ];
 const SESSK: [S; 5] = [b"CarPlayService", b"ByeBye", b"ping timed out", b"onDisconnected", b"setGpmStatus"];
 const SIGK: [S; 30] = [
@@ -1464,12 +1471,12 @@ impl DetailFilter {
             }
             let arr = || value.split(ifs).filter(|w| !w.is_empty()).map(|w| Some(Ctr::word(w))).collect();
             match key {
-                b"first_stamp" => self.first = value.to_vec(),
-                b"last_stamp" => self.last = value.to_vec(),
-                b"processed_stamp" => self.processed = value.to_vec(),
-                b"file_lines" => self.fl = arr(),
-                b"file_bytes" => self.fb = arr(),
-                b"pcm_counts_v1" if wc(value) == PCM_KEYS => {
+                part if part == b"first_stamp" => self.first = value.to_vec(),
+                part if part == b"last_stamp" => self.last = value.to_vec(),
+                part if part == b"processed_stamp" => self.processed = value.to_vec(),
+                part if part == b"file_lines" => self.fl = arr(),
+                part if part == b"file_bytes" => self.fb = arr(),
+                part if part == b"pcm_counts_v1" && wc(value) == PCM_KEYS => {
                     for (i, p) in self.pcm.iter_mut().enumerate() {
                         let n = wn(value, i);
                         if dig_le(n, 10) && !(n.len() > 1 && at(n, 0) == b'0') {
@@ -2046,8 +2053,8 @@ impl DetailFilter {
             }
             RV_SCREEN => {
                 v = match before(after(body, b"Screen: "), b" ") {
-                    b"ENABLE" => b"1",
-                    b"DISABLE" => b"0",
+                    part if part == b"ENABLE" => b"1",
+                    part if part == b"DISABLE" => b"0",
                     b"SAME" => b"2",
                     _ => return,
                 };
@@ -2546,7 +2553,7 @@ impl DetailFilter {
             }
             return None;
         }
-        let wireless = matches!(tag, b"hostapd" | b"wpa_supplicant");
+        let wireless = crate::is_one_of(tag, &[b"hostapd", b"wpa_supplicant"]);
         let wireless_key_event = wireless && (matches!(wn(head, 4), b"E" | b"F")
             || sh::cp_link_event(tag, msg).is_some() || has(msg, b"AP-ENABLED"));
         let iap2 = tag == b"iAP2";
@@ -2560,9 +2567,9 @@ impl DetailFilter {
         }
         let media_v2 = tag == b"DanpungMedia" && super::records::media_v2_bytes(msg);
         let diagnostic = if media_v2 {
-            Some(msg.to_vec())
+            msg.strip_prefix(b"media ").map(|fields| (b"media".as_slice(), fields))
         } else {
-            sh::numeric_diagnostic_any_tag(tag, msg)
+            sh::diagnostic_parts(tag, msg)
         };
         let typed = sh::mirrored_diagnostic(tag) || sh::mirrored_diagnostic(msg) || has(msg, b"danpung-cpc-admit ")
             || [b" src=aa ".as_slice(), b" src=cp ", b" src=stocknavi "]
@@ -2574,8 +2581,8 @@ impl DetailFilter {
         let valid_numeric = diagnostic.is_some();
         let mut display = false;
         let mut scrubbed_probe = false;
-        if let Some(row) = diagnostic {
-            if row.starts_with(b"aacompact v=1 ") && !legacy_compact_source(head) {
+        if let Some((name, fields)) = diagnostic {
+            if name == b"aacompact" && fields.starts_with(b"v=1 ") && !legacy_compact_source(head) {
                 self.c[SHAPE].inc();
                 return None;
             }
@@ -2588,8 +2595,8 @@ impl DetailFilter {
                 }
                 Cow::Owned(h)
             };
-            line = Cow::Owned(cat(&[&clean_head, b": ", &row]));
-            if super::records::lossless_probe_version(before(&row, b" ")).is_some() {
+            line = probe_line(raw, &clean_head, [name, b" ", fields]);
+            if super::records::lossless_probe_version(name).is_some() {
                 self.store_row(&line);
                 return None;
             }
@@ -2690,7 +2697,7 @@ impl DetailFilter {
             }
             if RECK_INDEX.occurs_in(head) && !is_media_v3 {
                 self.reconnect_note(tag, msg);
-                if matches!(tag, b"DanpungMedia" | b"MediaFocusControl") && !media_v2 {
+                if crate::is_one_of(tag, &[b"DanpungMedia", b"MediaFocusControl"]) && !media_v2 {
                     return None;
                 }
             }
@@ -2708,7 +2715,12 @@ impl DetailFilter {
         }
         let (header, msg) = header_body(&line);
         let tag = wn(header, 5);
-        if !display && matches!(tag,b"DanpungPPOwner"|b"DanpungCpLanes"|b"DanpungLane"|b"DanpungPPSwitch")
+        if !display && crate::is_one_of(tag, &[
+            b"DanpungPPOwner",
+            b"DanpungCpLanes",
+            b"DanpungLane",
+            b"DanpungPPSwitch",
+        ])
             && !sh::has_numeric_diagnostic(tag, msg) {
             let numeric=|word:&[u8]| -> bool { word.strip_prefix(b"status=").is_some_and(|v|dig_le(v,3)) };
             let safe = self.projection.projection_text(tag, msg).unwrap_or_else(|| {
@@ -2995,28 +3007,27 @@ pub(crate) fn high_signal(tag: &[u8], msg: &[u8]) -> bool {
     if tag == b"dalvikvm" {
         return dalvik_diagnostic(msg).is_some();
     }
-    matches!(
-        tag,
-        b"TccCarPlay"
-            | b"CarPlayService"
-            | b"DanpungClimate"
-            | b"DanpungCpLanes"
-            | b"DanpungPPOwner"
-            | b"DanpungLane"
-            | b"DanpungExistingAp"
-            | b"DanpungPPSwitch"
-            | b"aaside"
-            | b"aacompact"
-            | b"aatouch"
-            | b"aadisp"
-            | b"aavcfg"
-            | b"aactl"
-            | b"aasnap"
-            | b"ccbind"
-            | b"climprobe"
-            | b"cpdisp"
-            | b"stockrestore"
-    ) || (tag == b"DanpungTheme" && super::records::structured_tag_line(tag, msg).is_some())
+    crate::is_one_of(tag, &[
+        b"TccCarPlay",
+        b"CarPlayService",
+        b"DanpungClimate",
+        b"DanpungCpLanes",
+        b"DanpungPPOwner",
+        b"DanpungLane",
+        b"DanpungExistingAp",
+        b"DanpungPPSwitch",
+        b"aaside",
+        b"aacompact",
+        b"aatouch",
+        b"aadisp",
+        b"aavcfg",
+        b"aactl",
+        b"aasnap",
+        b"ccbind",
+        b"climprobe",
+        b"cpdisp",
+        b"stockrestore",
+    ]) || (tag == b"DanpungTheme" && super::records::structured_tag_line(tag, msg).is_some())
         || (tag == b"DanpungMedia" && sw(msg, b"media v=3 "))
         || tag.starts_with(b"danpung-")
         || super::route::embedded(tag, msg)
@@ -3123,6 +3134,18 @@ fn typed_probe_line(raw: &[u8]) -> bool {
     let header = before(raw, b": ");
     let body = after(raw, b": ");
     typed_probe_header_clean(header) && super::records::validated_diagnostic(wn(header, 5), body)
+}
+
+fn probe_line<'a>(raw: &'a [u8], header: &[u8], [a, b, c]: [&[u8]; 3]) -> Cow<'a, [u8]> {
+    // A sanitized prefix and a validated payload can only borrow the
+    // original if every byte matches, including separators and the end.
+    let parts = [header, b": ", a, b, c];
+    let tail = parts.iter().try_fold(raw, |rest, part| rest.strip_prefix(*part));
+    if matches!(tail, Some([])) {
+        Cow::Borrowed(raw)
+    } else {
+        Cow::Owned(cat(&parts))
+    }
 }
 
 /// Scrubs PII (phones -> `<PHONE>`, MACs -> `<MAC>`, VINs/UUIDs/secrets -> `<MASKED>`) from a logcat

@@ -1312,7 +1312,10 @@ def verify_dex(
 
 # 개별 검사에 JNI 산출물을 지정하지 않으면 빈 명세도 최종 DEX와 대조한다.
 REGISTER_NATIVES_BY_APP: dict[str, dict] = {}
+_BINDER_ROW = ("Lkr/danpung/dclimate/DClimateProtocol;", "nativeExchange", "(II[I[BJJ)J")
+_DELETE_ROW = ("Lcom/android/settings2/bluetooth/DanpungProjectionDelete;", "nativeDelete", "(IIIIIJJ)I")
 JNI_DSOS_BY_APP = {
+    "HKMC_BtSettings": ("libDWireless.so",),
     "PhoneProjection": ("libDWireless.so",),
     "HKMC_GPM": ("libDLanes.so", "libDAA.so", "libDWireless.so"),
     "HKMC_DiPO": ("libDLanes.so", "libDCarPlay.so", "libDWireless.so"),
@@ -1334,6 +1337,11 @@ def jni_specs_by_app(elfs: dict) -> dict[str, dict]:
              for app, names in JNI_DSOS_BY_APP.items()}
     if "libDWireless.so" not in elfs:
         del specs["PhoneProjection"]
+    # R1 and older packages use a generated mask without a BtSettings JNI
+    # declaration. Only a table with the exact new row can claim that app.
+    if ("libDWireless.so" not in elfs or _DELETE_ROW not in
+            _jni_table("libDWireless.so", elfs["libDWireless.so"]).rows):
+        del specs["HKMC_BtSettings"]
     # 같은 제품 버전의 이전 시험본도 실제 JNI 표를 기준으로 재검증한다.
     # W2는 DLanes만, W3는 DiPO 전용 CP 표, 이후 네이티브 TBT 전까지는 iAP2에도 DLanes가 있었다.
     cp = _jni_table("libDCarPlay.so", elfs["libDCarPlay.so"]) if "libDCarPlay.so" in elfs else None
@@ -1678,6 +1686,15 @@ def _verify_app_reports(dex_map, stock_dir, edited_methods_by_app, tables_by_app
                     raise RuntimeError(message)
                 jni["pass"] = False
                 jni["violations"].append(message)
+        wireless = tables_by_app.get(app, {}).get("libDWireless.so")
+        if wireless and _DELETE_ROW in wireless.rows:
+            owner = _DELETE_ROW[0] if app == "HKMC_BtSettings" else "Lkr/danpung/usbexisting/WirelessPolicy;"
+            if jni["matched_owners"].get("libDWireless.so") != [owner]:
+                message = f"{app}: wrong libDWireless.so process owner"
+                if fail_on_error:
+                    raise RuntimeError(message)
+                jni["pass"] = False
+                jni["violations"].append(message)
         rep["jni_bindings"] = jni
         rep["pass"] = rep["pass"] and jni["pass"]
         reports[app] = rep
@@ -1699,15 +1716,42 @@ def verify_app_subset(
     return _verify_app_reports(dex_map, stock_dir, edited_methods_by_app, tables, fail_on_error)
 
 
+def _verify_climate_binder(path: Path, table: _JniTable) -> dict:
+    """The standalone JAR, never an app, owns the DCB1 native method."""
+    if path is None or not path.is_file():
+        raise ValueError("missing DClimateBinder.jar")
+    with zipfile.ZipFile(path) as jar:
+        if jar.namelist() != ["classes.dex"]:
+            raise ValueError("unexpected DClimateBinder.jar members")
+        data = jar.read("classes.dex")
+    image = DexImage(data, source=path.name, verify_header=True)
+    if (_native_keys(image) != {_BINDER_ROW} or
+            any(not c.startswith("Lkr/danpung/dclimate/") for c in image.classes)):
+        raise ValueError("wrong DClimateBinder.jar process owner")
+    owner, name, sig = _BINDER_ROW
+    entry = image.classes[owner].methods[name, sig]
+    flags = ACC_NATIVE | ACC_PRIVATE | ACC_STATIC
+    if entry.access_flags & flags != flags:
+        raise ValueError("invalid DCB1 native method flags")
+    report = _verify_jni_tables(data, {"libDWireless.so": table}, stock_dex=None,
+                                app_image=image, fail_on_error=True)
+    if report["matched_registrations"]["libDWireless.so"] != [_BINDER_ROW]:
+        raise ValueError("wrong DCB1 registration")
+    report.update({"jar_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                   "dex_sha256": hashlib.sha256(data).hexdigest()})
+    return report
+
+
 def verify_all_apps(
     dex_map: dict[str, Path],
     stock_dir: Path,
     *,
     edited_methods_by_app: dict[str, dict[str, set[str]]] | None = None,
     jni_specs_by_app: dict[str, dict] | None = None,
+    climate_binder: Path | None = None,
     fail_on_error: bool = True,
 ) -> dict:
-    """Verify all 7 Danpung final DEXes against stock_dir/framework."""
+    """Verify all 7 final DEXes and the process-local Binder binding when present."""
     specs = REGISTER_NATIVES_BY_APP if jni_specs_by_app is None else jni_specs_by_app
     tables_by_app = {}
     expected, claimed = set(), set()
@@ -1727,6 +1771,17 @@ def verify_all_apps(
     for rep in report["apps"].values():
         for dso, rows in rep["jni_bindings"]["matched_registrations"].items():
             claimed.update((dso, *row) for row in rows)
+    binder = ("libDWireless.so", *_BINDER_ROW)
+    if binder in expected:
+        if binder in claimed:
+            shared_violations.append("DCB1 registration claimed by an app")
+        try:
+            table = next(t[binder[0]] for t in tables_by_app.values() if binder[0] in t)
+            report["climate_binder"] = _verify_climate_binder(climate_binder, table)
+        except (ValueError, OSError, RuntimeError, zipfile.BadZipFile) as exc:
+            shared_violations.append(f"DClimateBinder.jar: {exc}")
+        else:
+            claimed.add(binder)
     unclaimed = sorted(expected - claimed)
     if unclaimed:
         shared_violations.append(f"unclaimed JNI registrations: {unclaimed}")

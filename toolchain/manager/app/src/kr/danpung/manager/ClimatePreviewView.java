@@ -210,7 +210,7 @@ final class ClimatePreviewView extends View {
         canvas.drawLine(dockR, innerT, dockR, innerB, stroke);
         drawDockIcons(canvas, leftRailR, innerT, dockR, innerB);
 
-        // Right Passenger Rail (SIDE_PASSENGER = 1)
+        // Right Passenger Rail (SIDE_PASSENGER = 3)
         ClimateLayoutSpec.RailMetrics rightMetrics = spec.computeRail(false, dpi, p);
         drawRail(canvas, rightRailL, innerT, innerR, innerB, rightMetrics, false, p);
         stroke.setColor(0xff1e232b);

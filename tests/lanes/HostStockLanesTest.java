@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
+import kr.danpung.test.RuntimeFixture;
+
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -25,9 +27,16 @@ public final class HostStockLanesTest {
         int lanes, labels, mainWrites;
         byte[] frame;
         int[] distance;
-        public void updateLaneInfo(byte[] f) { lanes++; frame = f.clone(); }
+        Runnable duringLane, duringLabel;
+        public void updateLaneInfo(byte[] f) {
+            lanes++; frame = f.clone();
+            Runnable r = duringLane; duringLane = null;
+            if (r != null) r.run();
+        }
         public void updateRemainDis(int d, int u, int dec, int tg) {
             labels++; distance = new int[]{d, u, dec, tg};
+            Runnable r = duringLabel; duringLabel = null;
+            if (r != null) r.run();
         }
         public void updateTBTInfo(int a, int b, float c, float d, int e, int f, int g, int h, int i) {
             mainWrites++;
@@ -39,7 +48,7 @@ public final class HostStockLanesTest {
         checks++;
     }
     static byte[] lane(int n) {
-        byte[] f = DanpungLane.clearFrame(null);
+        byte[] f = kr.danpung.dnative.LaneReference.clearFrame(null);
         f[1] = (byte)n;
         for (int i = 0; i < n; i++) {
             f[3+i] = 1;
@@ -48,16 +57,15 @@ public final class HostStockLanesTest {
         return f;
     }
     static Cluster reset(boolean projection) {
-        DanpungLaneOffer.resetForTest();
+        RuntimeFixture.resetOffer();
         SystemProperties.S.clear(); SystemProperties.P.clear(); SystemProperties.DENY.clear();
         SystemProperties.THROW = false;
         SystemClock.T = 123456L;
-        DanpungStandard.resetSpeed();
-        DanpungGuide.resetForTest();
+        RuntimeFixture.resetSpeed();
+        RuntimeFixture.resetGuide();
         DanpungGuide.noHandler = true;
-        DanpungStockCluster.resetForTest();
-        DanpungStockCluster.noScheduleForTest = true;
-        DanpungLane.resetNaviForTest();
+        StockPlayback.reset();
+        RuntimeFixture.resetNavi();
         DanpungLane.projForTest = Boolean.valueOf(projection);
         return new Cluster();
     }
@@ -72,7 +80,18 @@ public final class HostStockLanesTest {
     static byte[] gate(Cluster c, byte[] frame, boolean parser) {
         byte[] out = parser ? DanpungLane.naviParserGate(c, frame, true)
                 : DanpungLane.naviDataGate(c, frame, true);
-        if (out != null) c.updateLaneInfo(out);
+        if (out != null) {
+            c.updateLaneInfo(out);
+            DanpungLane.naviDelivered(c, out);
+        }
+        return out;
+    }
+    static byte[] aaOutput(Cluster cluster, byte[] frame) {
+        byte[] out = DanpungLane.aaGate(cluster, frame);
+        if (out != null) {
+            cluster.updateLaneInfo(out);
+            DanpungLane.delivered(DanpungGuide.AA, cluster, out);
+        }
         return out;
     }
     static void tick(long delta) {
@@ -83,6 +102,93 @@ public final class HostStockLanesTest {
         DanpungStockCluster.data(HostStockLanesTest.class, false, 0,
                 new int[]{8,0,27,0,0,0,15,0}, null, null, null);
     }
+    // Each Binder callback is allowed to re-enter the Navi hooks. A late
+    // return never acknowledges or displays the next junction's pair.
+    static void returningStock() {
+        StringBuilder failure = new StringBuilder();
+        for (int test = 0; test < 10; test++) {
+            final Cluster old = reset(true);
+            final Cluster fresh = new Cluster();
+            final int which = test;
+            SystemProperties.set(AA, "1");
+            Runnable swap = new Runnable() {
+                public void run() {
+                    switch (which) {
+                        case 0: case 1: case 2:
+                            distance(fresh, 185, 0, 0, 0);
+                            gate(fresh, lane(5), false);
+                            break;
+                        case 3: SystemProperties.set(AA, "0"); break;
+                        case 4: SystemProperties.set("sys.danpung.accgen", "3"); break;
+                        case 5: DanpungLane.projForTest = Boolean.FALSE; break;
+                        case 6: phone(DanpungGuide.KEY_CP, 0, 0); break;
+                        case 7: phone(DanpungGuide.KEY_AA, 3, 1); break;
+                        case 8: DanpungStockLanes.reset(); break;
+                        case 9: SystemClock.T++; phone(DanpungGuide.KEY_AA, 0, 0); break;
+                    }
+                }
+            };
+            if (test == 1) {
+                phone(DanpungGuide.KEY_AA, 0, 0);
+                distance(old, 30, 0, 0, 0);
+                old.duringLabel = swap;
+                gate(old, lane(3), false);
+            } else {
+                gate(old, lane(3), true);
+                distance(old, 30, 0, 0, 0);
+                phone(DanpungGuide.KEY_AA, 0, 0);
+                if (test == 2) old.duringLabel = swap;
+                else old.duringLane = swap;
+                tick(350);
+            }
+            if (test <= 2) {
+                tick(500);
+                if (fresh.distance == null || fresh.distance[0] != 185 || fresh.labels != 1
+                        || fresh.lanes != 1 || fresh.frame[1] != 5 || old.lanes != 1)
+                    failure.append(" nested=").append(test).append(" writes=").append(fresh.lanes)
+                            .append("/").append(fresh.labels).append(Arrays.toString(fresh.distance));
+            } else if (old.lanes != 1 || old.labels != (test == 9 ? 1 : 0)) {
+                failure.append(" lease=").append(test).append(" lanes=").append(old.lanes).append(" labels=").append(old.labels);
+            }
+            checks++;
+        }
+        check(failure.length() == 0, "returning stock delivery" + failure);
+    }
+
+    static void requireOemReturn() {
+        for (int parser = 0; parser <= 1; parser++) {
+            Cluster c = reset(true);
+            SystemProperties.set(AA, "1");
+            phone(DanpungGuide.KEY_AA, 0, 0);
+            distance(c, 70, 0, 0, 0);
+            byte[] f = lane(3);
+            byte[] out = parser == 0 ? DanpungLane.naviDataGate(c, f, true)
+                    : DanpungLane.naviParserGate(c, f, true);
+            check(out == f, "offer is not the OEM return");
+            DanpungLane.naviDelivered(new Cluster(), out);
+            DanpungLane.naviDelivered(c, out.clone());
+            int early = c.labels;
+            tick(500); // original invocation threw, so no acknowledgement
+            check(early == 0 && c.lanes == 1 && c.labels == 1 && c.distance[0] == 70,
+                    "unreturned stock write " + parser + " early=" + early + " resend=" + c.lanes);
+            tick(500);
+            DanpungLane.naviDelivered(c, out);
+            check(c.lanes == 1 && c.labels == 1, "successful retry counted once");
+            c = reset(true);
+            SystemProperties.set(AA, "1");
+            phone(DanpungGuide.KEY_AA, 0, 0);
+            distance(c, 45, 0, 0, 0);
+            out = parser == 0 ? DanpungLane.naviDataGate(c, f, true)
+                    : DanpungLane.naviParserGate(c, f, true);
+            check(c.labels == 0, "defer distance until OEM returned");
+            c.updateLaneInfo(out);
+            DanpungLane.naviDelivered(c, out);
+            DanpungLane.naviDelivered(c, out);
+            tick(500);
+            check(c.lanes == 1 && c.labels == 1 && c.distance[0] == 45, "one delivered label");
+        }
+    }
+
     static void transitions() {
         Cluster c = reset(true);
         SystemProperties.set(AA, "1");
@@ -109,7 +215,7 @@ public final class HostStockLanesTest {
         byte[] preferred = lane(2);
         preferred[3] = 9;
         preferred[20] = 1;
-        check(DanpungLane.aaGate(c, preferred) == preferred, "AA secondary recommendation takes slot");
+        check(aaOutput(c, preferred) == preferred, "AA secondary recommendation takes slot");
         check(Arrays.equals(c.distance, DanpungGuide.OFF), "no stock distance on AA recommendation");
         labels = c.labels; writes = c.lanes;
         phone(DanpungGuide.KEY_CP, 0, 0);
@@ -215,7 +321,7 @@ public final class HostStockLanesTest {
         distance(c, 90, 0, 0, 0);
         gate(c, lane(5), false);
         beat(500, -1);
-        check(DanpungStandard.samplerRunning(), "speed sampler active even with fixed AR window");
+        check(RuntimeFixture.samplerRunning(), "speed sampler active even with fixed AR window");
         beat(500, 0);
         for (int i = 1; i < seconds; i++) beat(1000, 0);
         check(c.frame[1] == 5 && c.distance[0] == 90, "held pair");
@@ -644,7 +750,7 @@ public final class HostStockLanesTest {
         byte[] preferred = lane(2);
         preferred[3] = 9;
         preferred[20] = 1;
-        check(DanpungLane.aaGate(o.c, preferred) == preferred && Arrays.equals(o.c.distance, DanpungGuide.OFF),
+        check(aaOutput(o.c, preferred) == preferred && Arrays.equals(o.c.distance, DanpungGuide.OFF),
                 "a real secondary recommendation still takes priority");
 
         o = new Offer(true);
@@ -673,7 +779,9 @@ public final class HostStockLanesTest {
         check(!o.yields(), "delivery cannot extend the original offer lifetime");
         o = new Offer(true);
         o.deliver(0);
-        DanpungGuide.AA.claimAt = ++SystemClock.T;
+        long replacement=++SystemClock.T;
+        DanpungGuide.AA.wire[10]=(int)replacement;
+        DanpungGuide.AA.wire[11]=(int)(replacement>>>32);
         check(!o.yields(), "new AA owner rejects previous offer");
         o = new Offer(true);
         o.deliver(0);
@@ -895,6 +1003,29 @@ public final class HostStockLanesTest {
         }
     }
 
+    static void interveningRightBranch() {
+        // A remote instruction is not permission to take the earlier side road.
+        for (int[] row : new int[][]{{2,7,1,4,920,290}, {3,26,2,9,1000,270}, {3,26,2,9,840,110}}) {
+            int n = row[0], start = n - 2;
+            byte[] f = lane(n);
+            if (start != 0) {
+                f[3] = f[19] = 0;
+                f[71] = 1;
+            }
+            f[19 + 3*start] = 1;
+            f[4 + start] = 5;
+            f[22 + 3*start] = 16;
+            f[23 + 3*start] = 17;
+            byte[] wanted = f.clone();
+            wanted[4 + start] = 13;
+            for (String policy : new String[]{"", HostRouteFilterTest.P1, HostRouteFilterTest.P2}) {
+                byte[] out = estimated(f, row[1], row[2], row[3], row[4], row[5], 0, policy);
+                check(Arrays.equals(wanted, out) && DanpungLaneEstimate.selected(f, out) == 1,
+                        "preserve the special first row and dim only the side branch " + n);
+            }
+        }
+    }
+
     static void mixedJunctions() {
         // The first three approaches have distance/slot evidence only. Use
         // synthetic opaque markers, never assign an OEM code to a BUS sign.
@@ -1023,7 +1154,7 @@ public final class HostStockLanesTest {
     static int[] drive(String policy, byte[] strip, byte[] next, int[][] rows) {
         Cluster c = reset(true);
         HostRouteFilterTest.Manager m = HostRouteFilterTest.manager(policy);
-        DanpungStandard.resetSpeed();
+        RuntimeFixture.resetSpeed();
         SystemProperties.set(AA, "2");
         long start = SystemClock.T;
         int last = 0, metres = 0;
@@ -1047,7 +1178,7 @@ public final class HostStockLanesTest {
                 last = r[2];
                 m.pos(r[3]);
             }
-            if (r[1] >= 1000) DanpungStandard.resetSpeed();
+            if (r[1] >= 1000) RuntimeFixture.resetSpeed();
             int now = r.length > 5 ? r[5] : 0;
             if (now == 2) {
                 distance(c, 65535, 15, 15, 0);
@@ -1713,13 +1844,13 @@ public final class HostStockLanesTest {
             for (int metres = 120; metres >= 100; metres -= 10) {
                 SystemClock.T += 1000;
                 if (metres > 100 || way[0] >= 0) DanpungStandard.sample(metres > 100 ? 36 : way[0], SystemClock.T);
-                else DanpungStandard.resetSpeed();
+                else RuntimeFixture.resetSpeed();
                 m.pos(metres);
             }
             SystemClock.T += way[2];
             DanpungStandard.stood = way[3];
             if (way[1] >= 0) DanpungStandard.sample(way[1], SystemClock.T);
-            else DanpungStandard.resetSpeed();
+            else RuntimeFixture.resetSpeed();
             m.pos(way[4]);
             DanpungStandard.stood = 0;
             check(sample()[11].equals("" + (1 + 2 * way[5])), "way " + Arrays.toString(way) + Arrays.toString(sample()));
@@ -1846,7 +1977,7 @@ public final class HostStockLanesTest {
             }
         }
         // Each known compound with straight as its stem and a side branch.
-        for (int[] shape : new int[][]{{9,12,0,1},{9,13,0,1},{16,18,0,2},{16,19,0,2},
+        for (int[] shape : new int[][]{{9,12,0,1},{9,13,0,1},{16,17,0,2},{16,18,0,2},{16,19,0,2},
                 {42,44,45,2},{37,39,56,1},{47,49,53,1},{47,49,53,2}}) {
             byte[] raw = lane(2);
             raw[3] = (byte)(shape[2] == 0 ? 5 : 21);
@@ -1952,19 +2083,20 @@ public final class HostStockLanesTest {
             }
             SystemProperties.set(key, String.join(";", value));
             SystemClock.T += 250;
-            byte[] next = DanpungLaneEstimate.display(f, stock, stamp, SystemClock.T);
+            int[] receipt = new int[13];
+            byte[] next = DanpungLaneEstimate.matchStockLayout(f, stock, stamp, SystemClock.T, receipt);
             // More than 50 m apart straight on is the way, for the same instruction, a new one and after a new limit.
             // 4: the same distances, an unpaired receipt. 9: the strip ended 330 m before the turn.
             if (issue < 3 || issue >= 6 && issue <= 8) check(DanpungLaneEstimate.selected(f, next) == 1, "white " + issue);
             else check(Arrays.equals(next, issue == 4 || issue == 9 ? out : f), "handoff/measurement " + issue);
-            if (issue == 4) check(DanpungLaneEstimate.matchStage() == 8, "diagnostic");
+            if (issue == 4) check(receipt[8] == 8, "diagnostic");
         }
     }
 
     static int recommendation(byte[] strip, int meters, long at, int speed) {
         DanpungStandard.sample(speed, SystemClock.T);
         return DanpungLaneEstimate.selected(strip,
-                DanpungLaneEstimate.display(strip, meters, at, SystemClock.T));
+                DanpungLaneEstimate.matchStockLayout(strip, meters, at, SystemClock.T));
     }
 
     private static byte[] turnStrip() {
@@ -2016,7 +2148,7 @@ public final class HostStockLanesTest {
         for (int i = 0; i < 21; i++) {
             SystemClock.T += 2000;
             DanpungStandard.sample(0, SystemClock.T);
-            byte[] out = DanpungLaneEstimate.display(f, 30, stockAt, SystemClock.T);
+            byte[] out = DanpungLaneEstimate.matchStockLayout(f, 30, stockAt, SystemClock.T);
             check(out[3] == 15 && out[4] == 2 && out[22] == 3 && out[23] == 0
                     && Arrays.equals(original, f), "39/30 stopped " + i);
         }
@@ -2049,7 +2181,7 @@ public final class HostStockLanesTest {
                 case 14: measured = at - 1; break;
                 case 15: DanpungLaneEstimate.forgetMatch(); break;
                 case 16: SystemProperties.P.put("sys.danpung.accgen", 2); break;
-                case 17: DanpungStandard.resetSpeed(); speed = -1; break;
+                case 17: RuntimeFixture.resetSpeed(); speed = -1; break;
                 case 18: phone = 48; stock = 25; break; // incompatible countdowns
                 case 19:
                     SystemClock.T += 500;
@@ -2098,7 +2230,7 @@ public final class HostStockLanesTest {
                 for (int i = 1; travel <= (meters + 20) * 3600L; i++) {
                     SystemClock.T += 100;
                     int speed = speeds[Math.min(i / 5, speeds.length - 1)];
-                    if (speed < 0) DanpungStandard.resetSpeed();
+                    if (speed < 0) RuntimeFixture.resetSpeed();
                     int next = speed < 0 ? 144 : speed;
                     travel += 100L * Math.max(kmh, next);
                     kmh = next;
@@ -2459,7 +2591,7 @@ public final class HostStockLanesTest {
                                  int delay) {
         Cluster c = reset(true);
         HostRouteFilterTest.Manager m = HostRouteFilterTest.manager(policy);
-        DanpungStandard.resetSpeed();
+        RuntimeFixture.resetSpeed();
         SystemProperties.set(AA, "2");
         long start = SystemClock.T + 1500;
         double v = kmh, left = point + v / 2.4, corrected = 0;
@@ -2515,9 +2647,9 @@ public final class HostStockLanesTest {
             long at = SystemClock.T;
             publishTurn(8700, end[1] + end[0], 3, 12, at);
             check(recommendation(lane(3), 10, at, end[0]) == 3, "left turn");
-            DanpungStandard.resetSpeed();
+            RuntimeFixture.resetSpeed();
             SystemClock.T += end[1];
-            byte[] f = DanpungLaneEstimate.display(lane(3), 10, at, SystemClock.T);
+            byte[] f = DanpungLaneEstimate.matchStockLayout(lane(3), 10, at, SystemClock.T);
             check((DanpungLaneEstimate.selected(lane(3), f) == 3) == (end[1] == 500), "no reading " + end[1]);
             check(recommendation(lane(3), 10, at, 0) == end[2], "reading after a gap " + Arrays.toString(end));
         }
@@ -2670,6 +2802,7 @@ public final class HostStockLanesTest {
                                 "numeric stock row before highlighting " + row);
                     }
                     if (!row.contains(" stocklanes v=1 ")) continue;
+                    check(row.contains(" seq=") && row.contains(" raw=0 "), "frame receipt " + row);
                     check(row.endsWith(" pockets=17 match=" + (input[1] == 0 ? 6 : 0)
                             + " choices=7 estimate=" + input[1]), "stock diagnostic " + row);
                     if (row.contains(" action=pass ")) pass++;
@@ -2701,10 +2834,17 @@ public final class HostStockLanesTest {
 
     static void unavailableEstimator(HostLaneLibrary library) throws Exception {
         byte[] layout = firstLeft(97_500), saved = layout.clone();
+        // GPM's process and Navi's process can have different module states.
         library.enable(false);
         try {
             publishTurn(97_500, 3, 2, 121, SystemClock.T);
-            check(DanpungLaneEstimate.display(layout, 120, SystemClock.T, SystemClock.T) == layout
+            check(android.os.SystemProperties.get(DanpungLaneEstimate.KEY, "").isEmpty(),
+                    "a disabled writer cannot publish an unverified generation");
+        } finally { library.enable(true); }
+        publishTurn(97_500, 3, 2, 121, SystemClock.T);
+        library.enable(false);
+        try {
+            check(DanpungLaneEstimate.matchStockLayout(layout, 120, SystemClock.T, SystemClock.T) == layout
                     && Arrays.equals(layout, saved), "DLanes off preserves the original OEM frame");
         } finally {
             library.enable(true);
@@ -2713,9 +2853,27 @@ public final class HostStockLanesTest {
                 "re-enable starts with the current pair and no earlier direction");
     }
 
+    private static void sharedDistanceReceipts() {
+        Cluster c = reset(true);
+        DanpungGuide.rich(c, 1, 1, 2, 310);
+        int writes = c.labels;
+        SystemClock.T += 60001;
+        DanpungGuide.aaTbt(c, 70, 311, 0);
+        check(c.labels == writes && DanpungGuide.AA.wire[4] == -1, "stale rich turn did not clear an inactive label twice");
+        reset(true);
+        DanpungGuide.tbt(DanpungGuide.CP,null, 69, 50, 0);
+        check(DanpungGuide.CP.label.pendingClear, "awaiting cluster");
+        ++SystemClock.T;
+        phone(DanpungGuide.KEY_AA, 4, 1);
+        DanpungGuide.cpDistanceInvalidate(c);
+        check(DanpungGuide.CP.superseded() && SystemProperties.get(DanpungGuide.KEY_CP, "").endsWith(";2"),
+                "peer takes over during distance invalidation exactly once");
+    }
+
     public static void main(String[] args) throws Exception {
         HostLaneLibrary library = args.length == 0 ? HostNativeRunner.lanes() : new HostLaneLibrary(args[0]);
         library.enable(true);
+        sharedDistanceReceipts();
         Cluster c = reset(true);
         phone(DanpungGuide.KEY_AA, 0, 0);
         byte[] f = lane(3);
@@ -2725,6 +2883,8 @@ public final class HostStockLanesTest {
         SystemClock.T += 20;
         check(Arrays.equals(f, gate(c, f, false)), "AA missing lanes: preserve OEM frame");
         check(Arrays.equals(new int[]{280,0,0,0}, c.distance), "OEM 280 m, not AA 310 m");
+        requireOemReturn();
+        returningStock();
         transitions();
         bounds();
         compass();
@@ -2739,6 +2899,7 @@ public final class HostStockLanesTest {
         laneOfferRecovery();
         estimate();
         earlierJunctions();
+        interveningRightBranch();
         mixedJunctions();
         angularAndArrival();
         distanceOnly();

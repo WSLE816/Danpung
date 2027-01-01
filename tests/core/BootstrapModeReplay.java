@@ -36,5 +36,17 @@ public final class BootstrapModeReplay {
             pos += length;
         }
         if (mask != 0xfe) throw new AssertionError("S2 서명 마스크 " + mask);
+        File record = new File("identity-check").getCanonicalFile();
+        java.nio.file.Files.write(record.toPath(), ("deviceID=02:00:00:00:00:01\n"
+                + "pi=00000000-0000-4000-8000-000000000001\nsourceVersion=320.0\n").getBytes("US-ASCII"));
+        if (StartSession.identityMatch(reply, record, -1) != 1
+                || StartSession.identityMatch(reply,record,record.lastModified()) != -1)
+            throw new AssertionError("identity sample age or offset");
+        for (int pos=0; pos<10; pos++) {
+            byte[] bad = reply.clone();
+            bad[pos] ^= 1;
+            if (StartSession.identityMatch(bad,record,-1) != -1)
+                throw new AssertionError("accepted mismatched frame header at " + pos);
+        }
     }
 }

@@ -1288,7 +1288,9 @@ class DalvikVerifyChainOutputIntegrationTest(unittest.TestCase):
             for app, path in dex_map.items():
                 self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), want_sha[app], f"{firmware}/{app}")
             report = dv.verify_all_apps(dex_map, stock, edited_methods_by_app=edited,
+                                        climate_binder=chain / "components/dp-manager/DClimateBinder.jar",
                                         jni_specs_by_app=specs, fail_on_error=False)
+            self.assertTrue(report["pass"], report["jni_violations"])
             pool = dv.build_framework_pool(stock / "framework")
             for app, path in dex_map.items():
                 with self.subTest(firmware=firmware, app=app):
@@ -1324,6 +1326,18 @@ class DalvikVerifyChainOutputIntegrationTest(unittest.TestCase):
 
 
 class JniBindingTest(unittest.TestCase):
+    def test_aa_codec_probes_stay_out_of_vehicle_registry(self):
+        from d_native.elf import JNI_ROWS
+        probes = {"nativeReadControl", "nativeControlMatch", "nativeControlLevel",
+                  "nativeControlPlan", "nativeControlTarget", "nativeControlLimit",
+                  "nativeControlCatalog", "nativeControlRaw"}
+        vehicle = {name for _, name, _ in JNI_ROWS["libDAA.so"]}
+        self.assertFalse(probes & vehicle, probes & vehicle)
+        self.assertLessEqual({"nativeControlWork", "nativeControlListen", "nativeControlSet",
+                              "nativeControlDescription", "nativeProjection", "nativeRouteChunk"}, vehicle)
+        fixture = (ROOT / "tests/climate/AaCodecProbe.java").read_text("utf-8")
+        self.assertEqual(set(re.findall(r"\bnative \w+ (\w+)\(", fixture)), probes)
+
     bridge = "Lkr/danpung/dnative/Bridge;"
 
     def image(self, owner, methods):
@@ -1367,16 +1381,15 @@ class JniBindingTest(unittest.TestCase):
 
     def test_three_dsos_match_only_their_final_app_dexes_and_reject_implicit_export(self):
         owner = "Lkr/danpung/dnative/DLanesBridge;"
-        rows = [(owner, "nativeAbiVersion", "()I"), (owner, "nativeEncodeLane", "([BIIII)Z"),
-                (owner, "nativeRecolourFrame", "([BIIZ[B)I"), (owner, "nativeAaStepHint", "(III)I"),
-                (owner, "nativeEncodeAaFrame", "([BII[B)Z"), (owner, "nativeEncodeCpFrame", "([B[I[I[I[I)I"),
-                (owner, "nativeStockDirections", "([B)I"), (owner, "nativeRenderJunction", "([BI)Z"),
-                (owner, "nativeCompareJunction", "(IIIIIIII)I"), (owner, "nativeCpExits", "([I)I"),
-                (owner, "nativeCpLane", "([B[I)I"), (owner, "nativeStockState", "(I[BIJ)I"),
-                (owner, "nativeLaneEstimate", "(I[B[IJJ)I"), (owner, "nativeCpJunction", "([I[I)I"),
-                (owner, "nativeTunnelMotion", "([IIIJJ)I"), (owner, "nativeLaneInfo", "([B[B[I)I"),
-                (owner, "nativeLaneData", "(II[B[B)I"), (owner, "nativeCpAngles", "(II[I[I[I)Z"),
-                (owner, "nativeGuidance", "(I[IJJ)I")]
+        rows = [
+            (owner, "nativeAbiVersion", "()I"),
+            (owner, "nativeFrames", "(I[B[B[IIIII)I"),
+            (owner, "nativeTiming", "(II[B[IIJJ)I"),
+            (owner, "nativeEncodeCpFrame", "([B[I[I[I[I)I"),
+            (owner, "nativeCpJunction", "([I[I)I"),
+            (owner, "nativeCpAngles", "(II[I[I[I)Z"),
+            (owner, "nativeGuidance", "(I[IJJ)I"),
+        ]
         flags = dv.ACC_PRIVATE | dv.ACC_STATIC | dv.ACC_NATIVE
         carplay = "Lkr/danpung/dnative/DCarPlayBridge;"
         aa = "Lkr/danpung/dnative/DAaBridge;"
@@ -1428,10 +1441,62 @@ class JniBindingTest(unittest.TestCase):
                 dv.verify_jni_bindings(dex["HKMC_GPM"], specs["HKMC_DiPO"])
             with self.assertRaisesRegex(RuntimeError, "no matching JNI bridge owner in DEX for libDAA.so"):
                 dv.verify_jni_bindings(dex["HKMC_Navi_ExSL"], specs["HKMC_GPM"])
-            name = "Java_kr_danpung_dnative_DLanesBridge_nativeEncodeLane"
+            name = "Java_kr_danpung_dnative_DLanesBridge_nativeFrames"
             elfs["libDLanes.so"].write_bytes(_libd_elf(dv.build_dpjni_table(rows), symbols=((name, 1, 1),)))
             with self.assertRaisesRegex(RuntimeError, "implicit JNI export in libDLanes.so: " + name):
                 dv.verify_all_apps(dex, root, jni_specs_by_app=specs)
+
+    def test_wireless_delete_registration_is_local_to_bt_settings(self):
+        from d_native.elf import JNI_ROWS
+        dso = "libDWireless.so"
+        rows = JNI_ROWS[dso]
+        self.assertEqual(rows[-2:], [dv._DELETE_ROW, dv._BINDER_ROW])
+        assigned = dv.jni_specs_by_app({dso: _libd_elf(dv.build_dpjni_table(rows))})
+        flags = dv.ACC_PRIVATE | dv.ACC_STATIC | dv.ACC_NATIVE
+
+        def dex(local, suffix=""):
+            desc = local[0][0][:-1] + suffix + ";"
+            return _build_synthetic_dex([{"desc": desc, "flags": dv.ACC_PUBLIC,
+                    "direct_methods": [(name, sig, flags, None) for _, name, sig in local]}])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app").mkdir()
+            (root / "framework").mkdir()
+            base = _build_synthetic_dex([{"desc": "Ljava/lang/Object;", "super": None, "flags": dv.ACC_PUBLIC}])
+            for lib in dv._boot_odex_names():
+                (root / "framework" / lib).write_bytes(base)
+            files = {}
+            for app in ("PhoneProjection", "HKMC_BtSettings"):
+                (root / "app" / (app + ".odex")).write_bytes(base)
+                files[app] = root / (app + ".dex")
+            pp, bt = files.values()
+            pp.write_bytes(dex(rows[:-2]))
+            bt.write_bytes(dex([dv._DELETE_ROW], "$nms8"))
+            self.assertTrue(dv.verify_app_subset(files, root, jni_specs_by_app=assigned)["pass"])
+            import zipfile
+            binder = root / "DClimateBinder.jar"
+            def verify():
+                return dv.verify_all_apps(files,root,jni_specs_by_app=assigned,climate_binder=binder)
+            with self.assertRaisesRegex(RuntimeError, "missing DClimateBinder"):
+                verify()
+            for bad in ([dv._DELETE_ROW], [dv._BINDER_ROW, (dv._BINDER_ROW[0],"extra","()V")]):
+                with zipfile.ZipFile(binder,"w") as jar:
+                    jar.writestr("classes.dex",dex(bad))
+                with self.assertRaisesRegex(RuntimeError, "wrong DClimateBinder"):
+                    verify()
+            with zipfile.ZipFile(binder,"w") as jar:
+                jar.writestr("classes.dex",dex([dv._BINDER_ROW]))
+            report = verify()
+            self.assertTrue(report["pass"])
+            self.assertEqual(report["unclaimed_registrations"], [])
+            self.assertEqual(report["climate_binder"]["matched_registrations"][dso], [dv._BINDER_ROW])
+            for wrong, path in ((rows[:-2], bt), ([dv._DELETE_ROW], pp), ([dv._BINDER_ROW], pp)):
+                before = path.read_bytes()
+                path.write_bytes(dex(wrong))
+                with self.assertRaisesRegex(RuntimeError, "wrong libDWireless.so process owner"):
+                    dv.verify_app_subset(files, root, jni_specs_by_app=assigned)
+                path.write_bytes(before)
 
     def test_shared_carplay_elf_requires_local_owner_bijection_and_full_app_coverage(self):
         dso = "libDCarPlay.so"
@@ -1448,10 +1513,12 @@ class JniBindingTest(unittest.TestCase):
                          (carplay, "nativePanelEvent", "(II)I"),
                          (carplay, "nativeDemoArchive", "(I[B)I"),
                          (carplay, "nativeClimateLayout", "([BII)I"),
-                         (carplay, "nativeOpackDecode", "([B)[I"),
+                         (carplay, "nativeOpackDecode", "([B[I)[I"),
                          (carplay, "nativeOpackEncode", "([I[B)[B"),
                          (carplay, "nativeVehicle", "(IIII[IJJ)I"),
-                         (carplay, "nativeClimateFrame", "(I[I[BJ)I")])
+                         (carplay, "nativeClimateFrame", "(I[I[BJ)I"),
+                         (carplay, "nativeVehicleFrame", "(I[BII[IJ)I"),
+                         (carplay, "nativeOpackView", "(I[I[B)[B")])
         self.assertEqual([row[0] for row in rows], [carplay] * split_at + [iap2] * 3)
         typo = ("Lkr/danpung/dnative/DIap2Brigde;", "nativeStop", "()V")
         flags = dv.ACC_PRIVATE | dv.ACC_STATIC | dv.ACC_NATIVE
@@ -1605,7 +1672,11 @@ class JniBindingTest(unittest.TestCase):
         self.assertEqual(set(dv.jni_specs_by_app(before_wireless)["Iap2ServerApp"]), {cp})
         self.assertEqual(set(dv.jni_specs_by_app(current)["Iap2ServerApp"]), {cp, wireless})
         self.assertEqual({app for app, dsos in dv.jni_specs_by_app(current).items() if wireless in dsos},
-                         {"Iap2ServerApp", "PhoneProjection", "HKMC_GPM", "HKMC_DiPO"})
+                         {"Iap2ServerApp", "PhoneProjection", "HKMC_GPM", "HKMC_DiPO", "HKMC_BtSettings"})
+        before_delete = {**current, wireless: {"RegisterNatives": [
+            r for r in JNI_ROWS[wireless] if r != dv._DELETE_ROW]}}
+        self.assertNotIn("HKMC_BtSettings", dv.jni_specs_by_app(before_delete))
+        self.assertEqual(set(dv.jni_specs_by_app(current)["HKMC_BtSettings"]), {wireless})
         for app in ("HKMC_GPM", "HKMC_DiPO", "HKMC_Navi_ExSL"):
             self.assertIn(lanes, dv.jni_specs_by_app(previous)[app])
             self.assertIn(lanes, dv.jni_specs_by_app(current)[app])
@@ -1615,6 +1686,33 @@ class JniBindingTest(unittest.TestCase):
         # 구형 34개 도우미 회귀는 현행 포터 델타의 클래스 정리와 독립적으로 검사한다.
         path = ROOT / "tests/fixtures/iap2_v039_legacy_helpers.txt"
         return {Path(name) for name in path.read_text(encoding="utf-8").splitlines()}
+
+    REMOVED_AP_FD = {Path(f"kr/danpung/usbexisting/ExistingApClient${suffix}.smali")
+                     for suffix in ("CloseableSocket", "FdCloser", "2", "3")}
+
+    SHARED_BASE = Path("kr/danpung/dnative")
+    PER_APP_TASK = SHARED_BASE / "DIap2Bridge$1.smali"
+    SHARED_TASK = SHARED_BASE / "NativeFiles$Health.smali"
+    SHARED_STORE = SHARED_BASE / "NativeFiles$Store.smali"
+
+    def _bridge_layout(self, paths):
+        tasks = {p for p in paths if p.parent == self.SHARED_BASE}
+        core = {self.SHARED_BASE / (name+".smali") for name in
+                ("DIap2Bridge", "DIap2Bridge$Platform", "NativeFiles")}
+        self.assertTrue(core <= tasks)
+        different = tasks - core
+        self.assertIn(different, ({self.PER_APP_TASK}, {self.SHARED_TASK},
+                                   {self.SHARED_TASK, self.SHARED_STORE}))
+        return different
+
+    def test_iap2_worker_layout_rejects_mixed_and_partial_declarations(self):
+        core = {self.SHARED_BASE / (name+".smali") for name in
+                ("DIap2Bridge", "DIap2Bridge$Platform", "NativeFiles")}
+        for extras in (set(), {self.SHARED_STORE}, {self.SHARED_TASK, self.PER_APP_TASK},
+                       {self.PER_APP_TASK, self.SHARED_STORE},
+                       {self.SHARED_TASK, self.SHARED_BASE / "NativeFiles$Other.smali"}):
+            with self.assertRaises(AssertionError):
+                self._bridge_layout(core | extras)
 
     def _shipped_iap2_inventory(self, generation):
         import json
@@ -1637,7 +1735,13 @@ class JniBindingTest(unittest.TestCase):
                 self.assertEqual(descriptor, "L" + path[:-6] + ";")
                 added.append(Path(path))
         self.assertEqual(len(added), len(set(added)))
-        self.assertEqual(len(added), 29)
+        metric = Path("kr/danpung/DanpungIapMetric.smali") in added
+        omitted_fd = self.REMOVED_AP_FD.difference(added)
+        self.assertIn(omitted_fd, (set(), self.REMOVED_AP_FD))
+        workers = self._bridge_layout(added)
+        self.assertEqual(len(added), (28 if metric else 29) - len(omitted_fd) + len(workers))
+        for name in ("DanpungLog", "DanpungLog$FenceWatch"):
+            self.assertEqual(Path("kr/danpung/" + name + ".smali") in added, not metric)
         self.assertIn(Path("kr/danpung/dnative/NativeFiles.smali"), added)
         return set(added)
 
@@ -1648,11 +1752,22 @@ class JniBindingTest(unittest.TestCase):
             with self.subTest(generation=generation):
                 added = self._shipped_iap2_inventory(generation)
                 bridges = {Path("kr/danpung/dnative/DIap2Bridge" + suffix + ".smali")
-                           for suffix in ("", "$1", "$Platform")}
+                           for suffix in ("", "$Platform")}
+                bridges.update(self._bridge_layout(added))
                 bridges.update({Path("kr/danpung/usbexisting/WirelessPolicy.smali"),
                                 Path("kr/danpung/DanpungLog$FenceWatch.smali"),
                                 Path("kr/danpung/dnative/NativeFiles.smali")})
-                port.check_helpers(added, bridges, port.WAKE_OMITTED, 29)
+                if port.IAP_METRIC in added:
+                    bridges.remove(Path("kr/danpung/DanpungLog$FenceWatch.smali"))
+                    bridges.add(port.IAP_METRIC)
+                port.check_helpers(added, bridges, port.PENDING_WAKE_OMITTED, len(added))
+                with self.assertRaises(ValueError):
+                    port.check_helpers(added, bridges, port.WAKE_OMITTED, len(added))
+                callback = Path("kr/danpung/usbexisting/DanpungExistingAp$PendingWake$1.smali")
+                self.assertIn(callback, added)
+                for altered in (added - {callback}, (added - {callback}) | {callback.with_name("Other.smali")}):
+                    with self.assertRaises(ValueError):
+                        port.check_helpers(altered, bridges, port.PENDING_WAKE_OMITTED, len(altered))
 
     def test_iap2_v040_helper_inventory_preserves_exact_legacy_and_w2_classes(self):
         import json
@@ -1750,6 +1865,11 @@ class JniBindingTest(unittest.TestCase):
                     "usbwifi-existing": {"apps": {app: {**dex, "closure": closure}}}}}).encode())
                 return port.proven_omissions(path, dex["dex_sha256"])
 
+            current = ["L" + p.with_suffix("").as_posix() + ";" for p in sorted(port.PENDING_WAKE_OMITTED)]
+            self.assertEqual(proof(current, hooks), port.PENDING_WAKE_OMITTED)
+            for bad in (current[1:], current + ["L" + root + "$PendingWake$1;"]):
+                with self.assertRaises(ValueError):
+                    proof(bad, hooks)
             missing = proof(dropped, hooks)
             port.check_helpers(paths, set(), missing)
             for role in ("PendingWake", "IapWake", "ServiceBinding"):
@@ -1805,7 +1925,9 @@ class JniBindingTest(unittest.TestCase):
             # 현재 iAP2는 전용 브리지와 무선 정책을 모두 결속한 경우에만 추가 클래스를 받는다.
             wifi = Path(tmp) / "libDWireless.so"
             row = ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I")
-            rows = [row, ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeEvaluate", "(IIII[IJJ)J")]
+            rows = [row, ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeEvaluate", "(IIII[IJJ)J"),
+                         ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeFields", "(IIII[C)[B"),
+                         ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativePacket", "(IIII[B)[B")]
             wifi.write_bytes(_libd_elf(dv.build_dpjni_table(rows)))
             current = deepcopy(stages)
             proof = current["usbwifi-existing"]["apps"][app]["closure"]
@@ -1823,6 +1945,23 @@ class JniBindingTest(unittest.TestCase):
             bindings["matched_registrations"] = {wifi.name: rows}
             required = checked(current, wireless=wifi)
             self.assertEqual({p.stem for p in required}, kept | {"WirelessPolicy"})
+            five = Path(tmp) / "shared.so"
+            five.write_bytes(_libd_elf(dv.build_dpjni_table([*rows, dv._DELETE_ROW, dv._BINDER_ROW])))
+            linked = deepcopy(current)
+            verified = linked["dalvik-verify"]
+            verified["apps"][app]["jni_bindings"]["elf_sha256"][wifi.name] = port.sha(five)
+            with self.assertRaisesRegex(ValueError, "독립 DCB1"):
+                checked(linked, wireless=five)
+            linked["components"] = {"pass":True, "built_sha256":{"dp-manager/DClimateBinder.jar": "e"*64}}
+            verified["climate_binder"] = {"pass":True, "jar_sha256":"e"*64,
+                "elf_sha256":{wifi.name:port.sha(five)}, "matched_registrations":{wifi.name:[dv._BINDER_ROW]}}
+            self.assertEqual(checked(linked, wireless=five),required)
+            for key,value in (("jar_sha256","d"*64),("pass",False),("elf_sha256",{wifi.name:port.sha(wifi)}),
+                              ("matched_registrations",{wifi.name:[dv._DELETE_ROW]})):
+                invalid = deepcopy(linked)
+                invalid["dalvik-verify"]["climate_binder"][key] = value
+                with self.assertRaisesRegex(ValueError, "독립 DCB1"):
+                    checked(invalid, wireless=five)
             # The observer is required only when the matching compilation and
             # closure prove its presence. The old 24 paths remain unchanged.
             nested = Path("kr/danpung/DanpungLog$FenceWatch.smali")
@@ -1840,6 +1979,58 @@ class JniBindingTest(unittest.TestCase):
             expanded = Path(tmp) / "native-files.json"
             expanded.write_bytes(json.dumps({"smali_sha256": files_shared}).encode())
             self.assertEqual(checked(with_shared, compilation=expanded, wireless=wifi), bound | {common})
+            # One shared worker replaces both per-bridge anonymous tasks.
+            # Mixed inventories, forged digests and pruned workers must fail.
+            modern = deepcopy(with_shared)
+            health = common.with_name("NativeFiles$Health.smali")
+            per_app = [common.with_name(b+"$1.smali") for b in ("DLanesBridge","DIap2Bridge")]
+            receipt_file = Path(tmp) / "shared-worker.json"
+
+            def worker_test(case):
+                rows = case["java-lanes"]["smali_sha256"]
+                receipt_file.write_bytes(json.dumps({"smali_sha256": rows}).encode())
+                return checked(case, compilation=receipt_file, wireless=wifi)
+
+            files_modern = modern["java-lanes"]["smali_sha256"]
+            files_modern[health.as_posix()] = "e" * 64
+            for path in per_app:
+                with self.assertRaises(ValueError):
+                    worker_test(modern)
+                del files_modern[path.as_posix()]
+            evidence = modern["usbwifi-existing"]["apps"][app]["closure"]["pruned_classes"]
+            evidence.remove("Lkr/danpung/dnative/DLanesBridge$1;")
+            expected = (bound - set(per_app)) | {common,health}
+            self.assertEqual(worker_test(modern), expected)
+            for path in (common, health):
+                for invalid in (None, "bad"):
+                    corrupt = deepcopy(modern)
+                    damaged = corrupt["java-lanes"]["smali_sha256"]
+                    if invalid is None:
+                        del damaged[path.as_posix()]
+                    else:
+                        damaged[path.as_posix()] = invalid
+                    with self.assertRaises(ValueError):
+                        worker_test(corrupt)
+            store = common.with_name("NativeFiles$Store.smali")
+            modern_io = deepcopy(modern)
+            modern_io["java-lanes"]["smali_sha256"][store.as_posix()] = "a" * 64
+            self.assertEqual(worker_test(modern_io), expected | {store})
+            for key, value in ((health, None), (store, "bad"), (store.with_name("NativeFiles$Unknown.smali"), "e"*64)):
+                bad = deepcopy(modern_io)
+                files = bad["java-lanes"]["smali_sha256"]
+                if value is None:
+                    del files[key.as_posix()]
+                else:
+                    files[key.as_posix()] = value
+                with self.assertRaises(ValueError):
+                    worker_test(bad)
+            modern_io["usbwifi-existing"]["apps"][app]["closure"]["pruned_classes"].append(
+                "Lkr/danpung/dnative/NativeFiles$Store;")
+            with self.assertRaises(ValueError):
+                worker_test(modern_io)
+            evidence.append("Lkr/danpung/dnative/NativeFiles$Health;")
+            with self.assertRaises(ValueError):
+                worker_test(modern)
             rejected = deepcopy(with_shared)
             rejected["usbwifi-existing"]["apps"][app]["closure"]["pruned_classes"].append(
                 "Lkr/danpung/dnative/NativeFiles;")
@@ -1863,10 +2054,51 @@ class JniBindingTest(unittest.TestCase):
                 "Lkr/danpung/DanpungLog$FenceWatch;")
             with self.assertRaises(ValueError):
                 checked(removed_observer, compilation=full, wireless=wifi)
+            metric = deepcopy(with_shared)
+            table = metric["java-lanes"]["smali_sha256"]
+            table[port.IAP_METRIC.as_posix()] = "d" * 64
+            compiled = Path(tmp) / "metric.json"
+            compiled.write_bytes(json.dumps({"smali_sha256": table}).encode())
+            prune = metric["usbwifi-existing"]["apps"][app]["closure"]
+            omitted = ["L" + p.as_posix()[:-6] + ";" for p in port.PENDING_WAKE_OMITTED]
+            omitted += ["Lkr/danpung/dnative/" + name + ";" for name in lanes]
+            writer = Path("kr/danpung/DanpungLog.smali")
+            logs = ["Lkr/danpung/DanpungLog;", "Lkr/danpung/DanpungLog$FenceWatch;"]
+            for wrong in ([], logs[:1], logs[1:], logs + ["Lkr/danpung/DanpungIapMetric;"]):
+                prune["pruned_classes"] = omitted + wrong
+                with self.assertRaises(ValueError):
+                    checked(metric, compilation=compiled, wireless=wifi)
+            prune["pruned_classes"] = omitted + logs
+            isolated = checked(metric, compilation=compiled, wireless=wifi)
+            self.assertEqual(isolated, required | {common, port.IAP_METRIC})
             for generation in ("260902", "261103"):
                 shipped = self._shipped_iap2_inventory(generation)
+                # Validate the real worker layout above, then reconstruct the
+                # historical per-bridge worker for the 25/29/30 compatibility cases.
+                workers = self._bridge_layout(shipped)
+                selected = (isolated - {self.PER_APP_TASK}) | workers
+                if port.IAP_METRIC in shipped:
+                    port.check_helpers(shipped, selected, port.PENDING_WAKE_OMITTED, len(shipped))
+                shipped = (shipped - workers) | {self.PER_APP_TASK}
                 # Exercise both compile closures even when the checkout pins only one of them.
-                current_paths = shipped - {common}
+                lean = (shipped - {nested, writer}) | {port.IAP_METRIC} | self.REMOVED_AP_FD
+                shared_fd = lean - self.REMOVED_AP_FD
+                port.check_helpers(shared_fd, isolated, port.PENDING_WAKE_OMITTED, 25)
+                for retired in self.REMOVED_AP_FD:
+                    for wrong in (shared_fd | {retired}, (shared_fd - {port.IAP_METRIC}) | {retired},
+                                  (shared_fd - {port.PKG / "Ev6BtTrigger.smali"}) | {retired}):
+                        with self.assertRaises(ValueError):
+                            port.check_helpers(wrong, isolated, port.PENDING_WAKE_OMITTED, len(wrong))
+                port.check_helpers(lean, isolated, port.PENDING_WAKE_OMITTED, 29)
+                for bad in (lean | {nested}, lean | {writer}, lean - {port.IAP_METRIC}):
+                    with self.assertRaises(ValueError):
+                        port.check_helpers(bad, isolated, port.PENDING_WAKE_OMITTED, len(bad))
+                shipped = (lean - {port.IAP_METRIC}) | {nested, writer}
+                port.check_helpers(shipped, bound | {common}, port.PENDING_WAKE_OMITTED, 30)
+                # Rebuild the pre-1.0.5 closure explicitly. Do not mix the two 24-helper sets.
+                ap = "kr/danpung/usbexisting/DanpungExistingAp$"
+                current_paths = (shipped - {common, Path(ap + "2.smali"), Path(ap + "PendingWake$1.smali")}) | {
+                    Path(ap + "4.smali")}
                 self.assertEqual(len(current_paths), 28)
                 port.check_helpers(current_paths, bound, port.WAKE_OMITTED, 28)
                 port.check_helpers(current_paths | {common}, bound | {common}, port.WAKE_OMITTED, 29)

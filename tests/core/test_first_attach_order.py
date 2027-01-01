@@ -30,6 +30,7 @@ package kr.danpung.cpc;
 import android.content.Context;
 import android.os.Handler;
 import java.io.File;
+import kr.danpung.usbexisting.WirelessPolicy;
 public final class DanpungClimate {
     static final String READY = "danpung-cpc.ready";
     static final String FLAG = "/data/nemesis/danpung-control/cpclimate.on";
@@ -207,7 +208,6 @@ public final class AttachPeer {
         actions.bindState = DanpungProjectionOwner.BIND_NONE;
         actions.inFlightThread = null;
         actions.deathRecipient = null;
-        actions.attempted = actions.registered = false;
         FakeBinder binder = new FakeBinder();
         ServiceManager.setService("phoneprojection", binder);
         IPPManager.Stub.map.put(binder, manager(binder));
@@ -262,7 +262,7 @@ def stubs() -> dict[str, str]:
     patch(context, "        return null;\n", "        return \"wifi\".equals(name) ? wifiService : null;\n")
     patch(context, "return new File(System.getProperty(\"java.io.tmpdir\"));", "return filesDir;")
     patch("android/content/IntentFilter.java", "    public final String action;\n",
-          "    public String action;\n    public IntentFilter() { }\n    public void addAction(String action) { }\n")
+          "    public String action;\n    public IntentFilter() { }\n")
     patch("android/os/SystemClock.java", "    public static long T=123456L;\n",
           "    public static long T=123456L;\n    public static volatile long nowMs;\n")
     patch("android/os/SystemProperties.java", "    public static void reset()", """\
@@ -273,8 +273,8 @@ def stubs() -> dict[str, str]:
     public static void reset()""")
     patch("kr/danpung/cpc/CarPlayPolicy.java", "    public static int edges;\n",
           "    public static int edges;\n    static final int S0 = 0, S1 = 1, S2 = 2;\n    static void forget() { }\n")
-    patch("com/daudio/app/dipo/service/DipoService.java", "    public boolean jo;\n", """\
-    public boolean jo;
+    patch("com/daudio/app/dipo/service/DipoService.java", "public class DipoService {\n", """\
+public class DipoService {
     public boolean split, full = true;
     /** The user's profile is not loaded yet. */
     public static boolean broken;
@@ -321,7 +321,7 @@ class FirstAttachOrder(unittest.TestCase):
                    Path(__file__).with_name("FirstAttachOrder.java")]
         sources.extend(theme.CPTHEME_JAVA / name for name in ("StartSession.java", "DanpungTheme.java", "CpLayoutDiag.java"))
         sources.extend(ROOT / "src/kr-lanes" / name for name in
-                       ("NativeFiles.java", "DIap2Bridge.java", "DanpungThemeGate.java", "DanpungLog.java"))
+                       ("NativeFiles.java", "DIap2Bridge.java", "DanpungThemeGate.java", "DanpungIapMetric.java"))
         for name, text in stubs().items():
             path = work / "stubs" / name
             path.parent.mkdir(parents=True, exist_ok=True)

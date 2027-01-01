@@ -149,6 +149,76 @@ pub(super) fn listeners(words: &[i32]) -> Option<[i32; LISTENER_PLAN]> {
     Some(plan)
 }
 
+/// Process-local replay tail, never returned to the phone. Repeated properties
+/// replace their status; undecodable entries are still separate observations.
+pub(super) const HISTORY: usize = 3 + 4 * MAX_LISTENERS;
+
+fn status(mask: i32) -> i32 {
+    if mask == 0 { REFUSED } else { 0 }
+}
+
+// The worker asks for a trace alongside the echo plan. After the plan
+// and history have consumed the spans, pack the current rows in place
+// in that same four-word format. Keep order and duplicates for the ACK.
+pub(super) fn current_trace(data: &mut [i32; WORDS], bytes: usize) -> Option<usize> {
+    let n = usize::try_from(data[0]).ok()?;
+    if n > MAX_LISTENERS {
+        return None;
+    }
+    let mut next = 3;
+    for index in 0..n {
+        let start = HEADER.checked_add(index.checked_mul(ROW)?)?;
+        let &[id, area, bits, mask, ..] = data.get(start..)?.first_chunk::<ROW>()?;
+        *data.get_mut(next..)?.first_chunk_mut::<4>()? = [id, area, bits, status(mask)];
+        next = next.checked_add(4)?;
+    }
+    data[2] = i32::try_from(bytes.checked_sub(2)?).ok()?;
+    Some(next)
+}
+
+pub(super) fn remember(rows: &[i32], bytes: usize, history: &mut [i32]) -> Option<()> {
+    let ([used, accepted, total], entries) = history.split_first_chunk_mut::<3>()?;
+    let entries = entries.as_chunks_mut::<4>().0;
+    let mut n = usize::try_from(*used).ok()?;
+    if n > entries.len() || entries.len() != MAX_LISTENERS {
+        return None;
+    }
+    for &[id, area, bits, mask, _, _] in rows.get(HEADER..)?.as_chunks::<ROW>().0 {
+        let id = if id < 0 { -1 } else { id };
+        let bits = if bits < 0 { -1 } else { bits };
+        let item = [id, area, bits, status(mask)];
+        let at = entries.get(..n)?.iter().position(|&[p, a, b, _]| {
+            id >= 0 && (id, area, bits) == (p, a, b)
+        }).unwrap_or(n);
+        if let Some(cell) = entries.get_mut(at) {
+            *cell = item;
+            n = n.max(at.saturating_add(1));
+        }
+    }
+    *used = n as i32;
+    *accepted = entries.get(..n)?.iter().filter(|[_, _, _, status]| *status == 0).count() as i32;
+    *total = total.saturating_add(bytes.saturating_sub(2) as i32).min(99_999_999);
+    Some(())
+}
+
+#[cfg(test)]
+#[test]
+fn replay_replaces_status_and_keeps_unknowns() {
+    let mut history = [0; HISTORY];
+    let first = [2, 1, 100, 1, 2, 1, 4, 5, -1, -1, -1, 0, 6, 7];
+    assert_eq!(remember(&first, 12, &mut history), Some(()));
+    assert_eq!(history.first_chunk::<3>(), Some(&[2, 1, 10]));
+    let second = [2, 0, 100, 1, 2, 0, 0, 1, -1, -1, -1, 0, 2, 3];
+    assert_eq!(remember(&second, 20, &mut history), Some(()));
+    assert_eq!(history.first_chunk::<7>(), Some(&[3, 0, 28, 100, 1, 2, REFUSED]));
+    for _ in 0..MAX_LISTENERS {
+        assert_eq!(remember(&first, 12, &mut history), Some(()));
+    }
+    assert_eq!(history.first_chunk::<3>(), Some(&[64, 1, 668]));
+    assert_eq!(remember(&second, 20, &mut history), Some(()));
+    assert_eq!(history.first_chunk::<3>(), Some(&[64, 0, 686]));
+}
+
 /// Decode SET exactly once. The first six words stay compatible with the echo
 /// builder. An invalid property is still acknowledged as failed, but has no pair.
 pub(super) fn command(
@@ -223,4 +293,71 @@ pub(super) fn admit(command: [i32; 10], queue: [i32; 7]) -> Option<[i32; 4]> {
     } else {
         [value, 0, head.wrapping_add(count) & 3, 0]
     })
+}
+
+// The worker owns four SET packet references. Slots are committed only
+// after the foreground check and the displaced request acknowledgement.
+// This is the same row consumed by schedule::plan(88). A completion
+// must identify the current head, never just the original pair number.
+pub(crate) fn pending(words: &mut [i32], slot: i64, pair: i64) -> Option<i32> {
+    let ([head, count], slots) = words.split_first_chunk_mut::<2>()?;
+    let slots: &mut [i32; 4] = slots.try_into().ok()?;
+    if !(0..4).contains(head) || !(0..=4).contains(count) {
+        return None;
+    }
+    let at = i32::try_from(slot).ok()?;
+    let entry = slots.get_mut(usize::try_from(slot).ok()?)?;
+    if pair == -1 {
+        if at != *head || *count == 0 {
+            return None;
+        }
+        *head = head.wrapping_add(1) & 3;
+        *count = count.checked_sub(1)?;
+        *entry = 0;
+        return Some(0);
+    }
+    if !(0..22).contains(&pair) {
+        return None;
+    }
+    let position = at.wrapping_sub(*head) & 3;
+    if position < *count {
+        return (*entry == pair as i32).then_some(2);
+    }
+    if position != *count || *count >= 4 {
+        return None;
+    }
+    *entry = pair as i32;
+    *count = count.checked_add(1)?;
+    Some(i32::from(*count == 1))
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+    #[test]
+    fn set_replacement_does_not_extend_or_reorder_the_queue() {
+        for head in 0..4 {
+            let mut q = [head, 0, 0, 0, 0, 0];
+            for offset in 0..4 {
+                let at = i64::from((head + offset) & 3);
+                assert_eq!(
+                    pending(&mut q, at, i64::from(offset + 1)),
+                    Some(i32::from(offset == 0))
+                );
+                let before = q;
+                assert_eq!(pending(&mut q, at, i64::from(offset + 1)), Some(2));
+                assert_eq!(pending(&mut q, at, 21), None);
+                assert_eq!(pending(&mut q, (at + 2) & 3, 22), None);
+                assert_eq!(before, q);
+            }
+            for offset in 0..4 {
+                let at = i64::from((head + offset) & 3);
+                assert_eq!(pending(&mut q, (at + 1) & 3, -1), None);
+                assert_eq!(pending(&mut q, at, -1), Some(0));
+                assert_eq!(q[1], 3 - offset);
+            }
+            assert_eq!(pending(&mut q, i64::from(head), -1), None);
+            assert_eq!(q, [head, 0, 0, 0, 0, 0]);
+        }
+    }
 }

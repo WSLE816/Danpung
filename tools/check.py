@@ -42,7 +42,7 @@ def host_tests(temp):
     inputs.extend((tests / "wifi").glob("*.java"))
     stream_fixture = tests / "climate/CpStreamBridgeFixture.java"
     if stream_fixture.is_file():
-        inputs.append(stream_fixture)
+        inputs.extend([stream_fixture, tests / "climate/HostDCarPlayBridgeTest.java"])
     inputs.append(tests / "core/CoreFormatsTest.java")
     compile_java(inputs, classes)
     lanes = host_library("d-lanes", "DLanes")
@@ -57,14 +57,14 @@ def host_tests(temp):
     for name in ("NavigationMessageTest", "HostRouteFilterTest", "HostSameTurnTest", "HostDestinationHudTest",
                  "HostTunnelMotionTest", "HostTunnelDistanceTest", "HostStockLanesTest", "HostLegacyLanesTest"):
         run_test([classes], "kr.danpung." + name, directory=temp, lane_jni=True)
+    run_test([classes], "kr.danpung.HostRouteTicketTest", [], directory=temp, lane_jni=True, aa=False)
     run_test([classes], "kr.danpung.HostCpStandardTest", ["--cp-only"], directory=temp, lane_jni=True, aa=False)
     run_test([classes], "kr.danpung.HostCpStandardTest", ["--aa-side"], directory=temp, lane_jni=True)
-    for name in ("HostDLanesInvariantTest", "HostMainReceiptTest", "HostProjectionNightTest"):
+    for name in ("HostDLanesInvariantTest", "HostMainReceiptTest", "HostProjectionNightTest", "HostTunnelTest", "HostAutoProjectionTest"):
         run_test([classes], "kr.danpung." + name, directory=temp, lane_jni=True, aa=False)
-    for name in ("HostHudTest", "MediaPopupTest"):
+    for name in ("HostHudTest", "MediaPopupTest", "HostPhoneKeyTest"):
         run_test([classes], "kr.danpung." + name, directory=temp, lane_jni=True)
-    for name in ("HostAutoProjectionTest", "HostTunnelTest",
-                 "HostPhoneKeyTest", "HostCpLookupTest",
+    for name in ("HostCpLookupTest",
                  "dnative.HostDLanesFuseTest",
                  "dnative.HostNativeFilesTest"):
         run_test([classes], "kr.danpung." + name, directory=temp)
@@ -84,6 +84,7 @@ def climate_tests(temp, android_jar):
     classes = temp / "climate"
     src_inputs = list((SRC / "kr-cpclimate/java").rglob("*.java"))
     src_inputs.extend((SRC / "dp-climate-binder/kr").rglob("*.java"))
+    src_inputs.extend((SRC / "dp-ev-binder/kr").rglob("*.java"))
     src_inputs.extend(SRC / "kr-lanes" / (name + ".java") for name in
                       ("DanpungAaClimateClient", "DanpungCcProto", "DanpungCarControl"))
     src_inputs.append(SRC / "kr-lanes/stubs/com/google/android/projection/protocol/GalReceiver.java")
@@ -100,6 +101,13 @@ def climate_tests(temp, android_jar):
     test_inputs.append(ROOT / "tests/core/CarPlayViewportTest.java")
     compile_java(test_inputs, classes, [src_classes, *dependencies])
     test_cp = [classes, src_classes, *dependencies]
+    # A standalone EV process may dispatch but cannot receive the OEM reply.
+    ev = temp / "ev-receiver"
+    android = ROOT / "tests/lanes/stubs/android"
+    compile_java([*(ROOT / "tests/ev").rglob("*.java"),
+                  *(android / "content" / name for name in ("BroadcastReceiver.java", "Intent.java", "IntentFilter.java")),
+                  android / "os/Handler.java"], ev, [src_classes, android_jar])
+    run_test([ev, src_classes, android_jar], "android.app.ActivityManagerNative", directory=temp)
     carplay = host_library("d-carplay", "DCarPlay")
     power = temp / "cp-power"
     power.mkdir()
@@ -116,10 +124,13 @@ def climate_tests(temp, android_jar):
     metrics = temp / "incident-logcat"
     compile_java([ROOT / "tests/lanes/stubs/android/util/Log.java", ROOT / "tests/core/HostIncidentSignals.java"],
                  metrics, test_cp)
-    run_test([metrics, *test_cp], "kr.danpung.HostIncidentSignals", [control], directory=temp, check_jni=True)
-    for name in ("kr.danpung.dnative.HostDCarPlayBridgeTest", "kr.danpung.dnative.HostDIap2BridgeTest",
-                 "kr.danpung.cpc.CarPlayViewportTest"):
-        run_test(test_cp, name, directory=temp)
+    run_test([metrics, *test_cp], "kr.danpung.HostIncidentSignals", [control], directory=temp, lane_jni=True, aa=False)
+    # Test both the absent feature and the native stream contract in fresh VMs.
+    run_test(test_cp, "kr.danpung.dnative.HostDCarPlayBridgeTest", directory=temp)
+    run_test(test_cp, "kr.danpung.dnative.HostDCarPlayBridgeTest", ["--stream-jni", carplay],
+             directory=temp, check_jni=True)
+    run_test(test_cp, "kr.danpung.dnative.HostDIap2BridgeTest", directory=temp)
+    run_test(test_cp, "kr.danpung.cpc.CarPlayViewportTest", [carplay], directory=temp, lane_jni=True, aa=False)
     run_test(test_cp, "kr.danpung.cpc.DipoBinderPortTest", [carplay], directory=temp, check_jni=True)
     run_test(test_cp, "kr.danpung.cpc.BplistUiSyncTest", [carplay], directory=temp, check_jni=True)
     run_test(test_cp, "kr.danpung.cpc.VsChannelSecurityTest", [carplay], directory=temp, check_jni=True)
@@ -144,7 +155,8 @@ def wifi_android_tests(temp, android_jar):
     for name in ("kr.danpung.grt.SystemProbeExternalTest", "kr.danpung.grt.UsbProviderCompatibilityTest",
                  "kr.danpung.usbexisting.WirelessSwitchRegressionTest",
                  "kr.danpung.usbexisting.SwitchStateTest", "kr.danpung.usbexisting.IapNativeHealthTest",
-                 "kr.danpung.usbexisting.DiscoveryParityTest", "kr.danpung.usbexisting.ApDeadlineTest"):
+                 "kr.danpung.usbexisting.DiscoveryParityTest", "kr.danpung.usbexisting.ApDeadlineTest",
+                 "kr.danpung.usbexisting.NumericRecordTest"):
         run_test([classes, android_jar], name, directory=temp)
     power = temp / "power"
     power.mkdir()

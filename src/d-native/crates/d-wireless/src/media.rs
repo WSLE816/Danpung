@@ -24,6 +24,38 @@ pub(super) fn enabled(kind: i32, auto: bool) -> bool {
     kind == KEY || auto && matches!(kind, AUTO | MID | UNKNOWN)
 }
 
+// Physical key reports and player changes share the normal synchronous
+// hook path. No JNI calls on the independent, lock-free touch callbacks.
+pub(super) fn event(op: i32, a: i32, b: i32, c: i32) -> i32 {
+    match (op, a, b, c) {
+        (98, 87, 1, 0) => 1,
+        (98, 88, 1, 0) => 2,
+        (99, 2, 0, 0) => 1, // title from the phone, never a cached replay
+        (100, 1, 0, 0) => 1, // first nonempty player
+        (100, 1, 1, 0) => 2, // different player, retire its predecessor
+        _ => 0,
+    }
+}
+
+#[test]
+fn only_accepted_sources_and_transitions_affect_playback() {
+    for op in 98..=100 {
+        for value in [-1, 0, 1, 2, 3, 86, 87, 88, 89, i32::MAX] {
+            for b in [-1, 0, 1, 2] {
+                for c in [-1, 0, 1] {
+                    let expected = match op {
+                        98 if c == 0 && b == 1 && (87..=88).contains(&value) => value - 86,
+                        99 if value == 2 && b == 0 && c == 0 => 1,
+                        100 if value == 1 && (0..=1).contains(&b) && c == 0 => b + 1,
+                        _ => 0,
+                    };
+                    assert_eq!(event(op, value, b, c), expected);
+                }
+            }
+        }
+    }
+}
+
 fn fresh(now: i64, at: i64, window: i64) -> bool {
     at >= 0 && now >= at && now.saturating_sub(at) <= window
 }
@@ -413,7 +445,218 @@ impl State {
     }
 }
 
-pub(super) fn apply(op: i32, flags: i32, data: &mut [i32], now: i64, input: i64) -> Option<i64> {
+// Head, occupied, unreplayed, generation. Strings stay in their Android
+// process. 28 consumes a replay range once per generation. 29 appends only
+// title transitions, even while logging is off. -1 never authorizes a write.
+pub(super) fn journal(op: i32, a: i32, b: i32, c: i32, data: &mut [i32]) -> Option<i64> {
+    const N: i32 = 16;
+    let [head, count, pending, generation] = data else {
+        return None;
+    };
+    if !(0..N).contains(head) || !(0..=N).contains(count) || !(0..=*count).contains(pending) {
+        return None;
+    }
+    let end = head.wrapping_add(*count);
+    match op {
+        28 => {
+            if *generation == a {
+                return Some(0);
+            }
+            *generation = a;
+            let n = *pending;
+            *pending = 0;
+            Some(i64::from((end.wrapping_sub(n) % N) << 8 | n))
+        }
+        29 if a == 1 && b != 0 => {
+            if *count == N {
+                *head = head.wrapping_add(1) % N;
+            } else {
+                *count = count.wrapping_add(1);
+            }
+            if c == 0 {
+                *pending = pending.saturating_add(1).min(N);
+            }
+            Some(i64::from(end % N))
+        }
+        _ => None,
+    }
+}
+
+/// A single immutable playback sample supplies both live formats and the
+/// persistent v3 ring. No title, artist or player bytes cross this boundary.
+#[inline(never)]
+pub(super) fn report(
+    hook: i32, raw: i32, cause: i32, data: &mut [i32], flags: i64, size: i64,
+) -> Option<i64> {
+    if data.len() != 128 || !(0..32).contains(&flags) || !(0..=i64::from(i32::MAX)).contains(&size) {
+        return None;
+    }
+    let (m, rest) = data.split_first_chunk_mut::<64>()?;
+    let mut ring = *rest.first_chunk::<4>()?;
+    let bit = |n: u32| ((flags >> n) & 1) as i32;
+    let src = 1i32.wrapping_add(bit(0));
+    let log = bit(4);
+    let (raw, changed, active, state, kind, rule, why) = match hook {
+        1 if (0..=4).contains(&cause) => (raw, m[62], bit(1), m[63], cause, m[9], m[10]),
+        2 => (src, 0, 1, -1, 0, 0, 10),
+        3 if src == 2 => (m[63], 0, 0, -1, 0, 0, m[62]),
+        4 if src == 2 => (-1, 0, 0, -1, 0, 0, cause),
+        _ => return None,
+    };
+    let key = if hook == 2 { 0 } else { m[3] };
+    let mut buf = [0; 464];
+    let mut line = d_kitkat_rt::numeric_line::Line(&mut buf, 0);
+    super::owner_log::fields(&mut line, 26, &mut [
+        src, hook, changed, active, state, kind, rule, why, bit(2), bit(3), size as i32,
+        m[5], m[6], m[7], m[8], key, m[4], m[56], m[57], m[59],
+    ])?;
+    let current = line.1;
+    if log == 1 {
+        super::owner_log::fields(&mut line, 25, &mut [
+            src, raw, changed, active, state, m[2] & 1, m[2] >> 1, key, kind, why, bit(2),
+            bit(3), m[56], m[57], m[59], m[58],
+        ])?;
+    }
+    let slot = journal(29, hook, kind | changed, log, &mut ring).unwrap_or(-1);
+    let (head, out) = data.split_first_chunk_mut::<6>()?;
+    let n = line.pack(out)?;
+    let [first, count, pending, generation] = ring;
+    *head = [first, count, pending, generation, slot as i32, current as i32];
+    Some(i64::from(n))
+}
+
+#[test]
+fn snapshots_share_the_same_command_and_keep_the_older_schema_out_of_the_ring() {
+    let mut row = [0; 128];
+    row[11] = i32::MAX;
+    row[60..68].copy_from_slice(&[1, 1, 1, 1, 0, 0, 0, -1]);
+    for flags in [0, 7, 15, 16, 31] {
+        for hook in 1..=4 {
+            let mut case = row;
+            let msg = report(hook, 2, 3, &mut case, flags, i64::from(i32::MAX));
+            if flags & 1 == 0 && hook > 2 {
+                assert!(msg.is_none());
+                continue;
+            }
+            let n = msg.unwrap() as usize;
+            let split = case[5] as usize;
+            let full: std::vec::Vec<u8> = case[6..].iter()
+                .flat_map(|v| v.to_le_bytes()).take(n).collect();
+            assert!(full[..split].starts_with(b"media v=3"));
+            assert_eq!(n > split, flags & 16 != 0);
+            if n > split { assert!(full[split..].starts_with(b"media v=2")); }
+            assert_eq!(case[4], if hook == 1 { 0 } else { -1 });
+            assert_eq!(case[2], i32::from(hook == 1 && flags & 16 == 0));
+        }
+    }
+    let mut widest = [i32::MAX; 128];
+    widest[63] = -1;
+    widest[64..68].copy_from_slice(&[15, 16, 16, -1]);
+    assert!(report(1, -1, 4, &mut widest, 31, 100_000).is_some());
+    assert_eq!(&widest[..5], &[0, 16, 16, -1, 15]);
+    assert!(report(1, 2, 1, &mut row[..127], 0, 1).is_none());
+    assert!(report(1, 2, 1, &mut row, 32, 1).is_none());
+    assert!(report(1, 2, 1, &mut row, 0, -1).is_none());
+    assert!(report(0, 2, 1, &mut row, 1, 1).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn while_muted_keep_last_sixteen_and_consume_exactly_once() {
+    let mut state = [0, 0, 0, -1];
+    assert_eq!(journal(29, 2, 1, 0, &mut state), None);
+    assert_eq!(journal(29, 1, 0, 0, &mut state), None);
+    for i in 0..53 {
+        assert_eq!(journal(29, 1, 1, 0, &mut state), Some(i % 16));
+    }
+    assert_eq!(state, [5, 16, 16, -1]);
+    assert_eq!(journal(28, 999, 0, 0, &mut state), Some(5 * 256 + 16));
+    assert_eq!(journal(28, 999, 0, 0, &mut state), Some(0));
+    assert_eq!(journal(29, 1, 1, 1, &mut state), Some(5));
+    assert_eq!(journal(29, 1, 1, 0, &mut state), Some(6));
+    assert_eq!(journal(28, 1000, 0, 0, &mut state), Some(6 * 256 + 1));
+    assert!(journal(28, 0, 0, 0, &mut [0, 16, 17, 1]).is_none());
+}
+
+// The last eight words belong to the same per-player monitor as the popup.
+// Keys, title counts, phone ingress, direction, playback, title update,
+// changed flag, diagnostic state. Only equality/absence crosses the VM.
+fn playing(source: i32, state: i32) -> i32 {
+    match (source, state) {
+        (1, 2) | (2, 1) => PLAYING,
+        (1, 3) | (2, 2) => PAUSED,
+        _ => 0,
+    }
+}
+
+pub(super) fn ingress(
+    op: i32, facts: i32, source: i32, raw: i32, data: &mut [i32], now: i64, input: i64,
+) -> Option<i64> {
+    let (record, extra) = data.split_at_mut_checked(56)?;
+    let [keys, titles, phone, direction, player, title, changed, state] = extra else { return None };
+    let inc = |value: &mut i32| *value = value.saturating_add(1).min(999_999);
+    let base = *player | if *title != 0 { TITLE } else { 0 };
+    let mut flags = base;
+    match op {
+        20 if source==2 => {
+            inc(titles);
+            if raw==2 { inc(phone); }
+            *state=if (0..=2).contains(&raw) {raw} else {-1};
+            *changed=if raw==2 {11} else {12};
+        }
+        21 => {
+            inc(keys);
+            *direction = if facts == 0 { 1 } else { 2 };
+            flags |= facts;
+        }
+        23 => {
+            *player = match source {
+                0 => i32::from(facts!=0) | (base & PAUSED),
+                1 | 2 => playing(source,raw),
+                3 => *player, // position only
+                _ => return None,
+            };
+            if *player & PLAYING != 0 { flags |= PREVIOUS_OR_RUNNING; }
+        }
+        25 | 26 if (0..32).contains(&facts) => {
+            if source == 2 && raw >= 0 {
+                let next=playing(2,raw);
+                if (base ^ next) & PLAYING != 0 {
+                    let clock=base | if next==PLAYING {PREVIOUS_OR_RUNNING} else {0};
+                    apply(23,clock,record,now,-1)?;
+                }
+                *player=next;
+            }
+            *state = match source {
+                1 => {
+                    inc(titles);
+                    match *player { PLAYING=>2, PAUSED=>3, _=>0 }
+                }
+                2 if (0..=4).contains(&raw) => raw,
+                _ => -1,
+            };
+            // A blank between equal titles is a continuation. Never consume
+            // the next manual key for it, and never invent a first title.
+            let text = match facts & 3 {
+                1 | 3 => BLANK,
+                2 if *title != 0 => SAME,
+                _ => 0,
+            };
+            flags = (base & TITLE) | *player | text | ((facts & 28) << 4);
+            *title = if text != BLANK {1} else if *title == 0 {0} else {2};
+            *changed = i32::from(text == 0);
+        }
+        27 if (0..4).contains(&facts) => {
+            flags = if facts & 1 != 0 { AUTO_ENABLED } else { 0 };
+            if facts & 2 != 0 { flags |= ACTIVE; }
+        }
+        20 | 22 | 24 => {}
+        _ => return None,
+    }
+    apply(op,flags,record,now,input)
+}
+
+fn apply(op: i32, flags: i32, data: &mut [i32], now: i64, input: i64) -> Option<i64> {
     let (out, body) = data.split_first_chunk_mut::<12>()?;
     let (pairs, tail) = body.as_chunks_mut::<2>();
     if !tail.is_empty() {
@@ -456,14 +699,22 @@ pub(super) fn apply(op: i32, flags: i32, data: &mut [i32], now: i64, input: i64)
         }
         25 | 26 => {
             s.snapshot(e, out);
+            out[11] = out[11].wrapping_add(1);
             let (kind, rule, reason) = s.change(e);
             out[9] = rule;
             out[10] = reason;
             result = if op == 25 { kind } else { s.gate(e, kind) };
         }
         27 => {
-            s.deferred = -1;
-            result = 1;
+            // A nested title can refresh the same millisecond. Never consume
+            // its reservation or rearm an expired one on an OEM focus return.
+            if i64::from(out[11]) != input { return Some(2); }
+            if !e.has(AUTO_ENABLED) || !fresh(now,s.deferred,KEY_LIFE) {
+                s.deferred = -1;
+            } else if !e.has(ACTIVE) {
+                s.deferred = -1;
+                result = 1;
+            }
         }
         _ => return None,
     }
@@ -475,6 +726,27 @@ pub(super) fn apply(op: i32, flags: i32, data: &mut [i32], now: i64, input: i64)
 mod tests {
     use super::*;
 
+    #[test]
+    fn blank_does_not_forget_the_last_title_or_change_transport_state() {
+        let mut d=[0;64];
+        for (src,raw,expected) in [(1,2,PLAYING),(1,3,PAUSED),(2,1,PLAYING),(2,2,PAUSED),(2,9,0)] {
+            ingress(23,0,src,raw,&mut d,100,1000).unwrap();
+            assert_eq!(d[60],expected);
+            ingress(23,0,3,0,&mut d,101,1050).unwrap();
+            assert_eq!(d[60],expected);
+        }
+        for (facts,expected) in [(1,[0,0]),(0,[1,1]),(1,[2,0]),(2,[1,0]),(0,[1,1])] {
+            ingress(26,facts,2,2,&mut d,102,-1).unwrap();
+            assert_eq!(&d[61..63],&expected);
+            assert_eq!(d[60],PAUSED);
+        }
+        d[57]=999_999;
+        ingress(20,0,2,2,&mut d,103,0).unwrap();
+        assert_eq!(&d[57..59],&[999_999,1]);
+        assert_eq!(&d[62..64],&[11,2]);
+        assert_eq!(ingress(23,0,5,0,&mut d,104,0),None);
+        assert_eq!(ingress(20,0,2,2,&mut d[..63],104,0),None);
+    }
     #[test]
     fn per_source_key_and_rewind() {
         let mut a = [0; 56];
@@ -503,6 +775,20 @@ mod tests {
         assert_eq!(data[5], 120_710);
         assert_eq!(data[8], 2809);
         assert_eq!(apply(25, play | ACTIVE, &mut data, 8731, 1500), Some(2));
+    }
+
+    #[test]
+    fn focus_response_matches_a_single_unexpired_title(){
+        let flags=TITLE | PLAYING | ACTIVE | AUTO_ENABLED;
+        for (lag,result) in [(-1,0),(0,1),(4999,1),(5000,1),(5001,0)] {
+            let mut data=[0;56];
+            data[..2].fill(-1);
+            assert_eq!(apply(26,flags,&mut data,20000,5000),Some(516));
+            assert_eq!(apply(27,AUTO_ENABLED,&mut data,20000,0),Some(2));
+            assert_eq!(apply(27,AUTO_ENABLED | ACTIVE,&mut data,20000,1),Some(0));
+            assert_eq!(apply(27,AUTO_ENABLED,&mut data,20000+lag,1),Some(result));
+            assert_eq!(apply(27,AUTO_ENABLED,&mut data,20000,1),Some(0));
+        }
     }
 
     #[test]

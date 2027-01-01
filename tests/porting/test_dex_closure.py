@@ -361,8 +361,10 @@ class RootsAndPolicyTest(unittest.TestCase):
             self.assertEqual("libDLanes.so" in dv.JNI_DSOS_BY_APP[app], lanes)
             self.assertEqual("Lkr/danpung/dnative/DLanesBridge;" in roots, lanes)
             self.assertEqual("Lkr/danpung/dnative/DLanesCodec;" in roots, lanes)
-            self.assertEqual(dc.WIRELESS in roots, app != "HKMC_Navi_ExSL")
-            self.assertEqual("libDWireless.so" in dv.JNI_DSOS_BY_APP[app], dc.WIRELESS in roots)
+            self.assertEqual(dc.WIRELESS in roots, app not in {"HKMC_Navi_ExSL", "HKMC_BtSettings"})
+            self.assertEqual(dc.DELETE_OWNER in roots, app == "HKMC_BtSettings")
+            self.assertEqual("libDWireless.so" in dv.JNI_DSOS_BY_APP[app],
+                             dc.WIRELESS in roots or dc.DELETE_OWNER in roots)
         self.assertEqual(dc.JNI_ROOTS["Iap2ServerApp"], ("Lkr/danpung/dnative/DIap2Bridge;", dc.WIRELESS))
         self.assertIn("Lkr/danpung/dnative/DAaBridge;", dc.JNI_ROOTS["HKMC_GPM"])
         self.assertIn("Lkr/danpung/dnative/DCarPlayBridge;", dc.JNI_ROOTS["HKMC_DiPO"])
@@ -482,6 +484,30 @@ class StaticHelperTest(unittest.TestCase):
 
         for app, owner, name, sig in (
                 ("PhoneProjection", dc.WIRELESS, "permitsAuto", "(I)Z"),
+                ("HKMC_DiPO", dc.WIRELESS, "decide", "(II)I"),
+                ("HKMC_GPM", dc.WIRELESS, "decide", "(III)I"),
+                ("Iap2ServerApp", dc.WIRELESS, "decide", "(IIII)I"),
+                ("PhoneProjection", dc.WIRELESS, "decide", "(IIIII)I"),
+                ("PhoneProjection", dc.WIRELESS, "videoSetup", "([I)[I"),
+                ("HKMC_GPM", dc.WIRELESS, "themeRecord", "(I[BIJ)J"),
+                ("HKMC_DiPO", dc.WIRELESS, "configuredChannel", "(Ljava/lang/Object;Ljava/lang/String;)I"),
+                ("Iap2ServerApp", dc.WIRELESS, "mapAction", "(IIIIIJJ)I"),
+                ("HKMC_DiPO", "Lkr/danpung/dnative/DLanesBridge;", "laneEstimate", "(I[B[IJJ)I"),
+                ("HKMC_DiPO", "Lkr/danpung/dnative/DLanesBridge;", "stockDirections", "([B)I"),
+                ("HKMC_GPM", "Lkr/danpung/dnative/DLanesBridge;", "renderJunction", "([BI)[B"),
+                ("HKMC_Navi_ExSL", "Lkr/danpung/dnative/DLanesBridge;", "compareJunction", "(IIIIIIII)I"),
+                ("HKMC_Navi_ExSL", "Lkr/danpung/dnative/DLanesBridge;", "tunnelMotion", "([IIIJJ)I"),
+                ("HKMC_GPM", "Lkr/danpung/dnative/DLanesBridge;", "cpAngles", "([II[I[I)[I"),
+                ("HKMC_GPM", "Lkr/danpung/dnative/DLanesBridge;", "cpJunction", "([I[I)Z"),
+                ("HKMC_DiPO", "Lkr/danpung/dnative/DLanesBridge;", "laneInfo", "([B[B[I)I"),
+                ("HKMC_GPM", "Lkr/danpung/dnative/DLanesCodec;", "observation", "([I[BI)Ljava/lang/String;"),
+                ("HKMC_DiPO", "Lkr/danpung/dnative/DLanesCodec;", "icon", "(I)I"),
+                ("HKMC_Navi_ExSL", "Lkr/danpung/dnative/DLanesCodec;", "summary", "([B)I"),
+                ("HKMC_Navi_ExSL", "Lkr/danpung/dnative/DLanesCodec;", "legacy", "([B[B)I"),
+                ("PhoneProjection", dc.WIRELESS, "fields", "(IIII[Ljava/lang/String;)Ljava/nio/ByteBuffer;"),
+                ("PhoneProjection", dc.WIRELESS, "field", "(Ljava/nio/ByteBuffer;)Ljava/lang/String;"),
+                ("PhoneProjection", dc.WIRELESS, "packet", "(IIII[B)[B"),
+                ("Iap2ServerApp", dc.WIRELESS, "line", "(I[I)Ljava/lang/String;"),
                 ("HKMC_GPM", "Lkr/danpung/dnative/DLanesBridge;", "cpExitScores", "([I)I"),
                 ("HKMC_Navi_ExSL", "Lkr/danpung/dnative/DLanesCodec;", "aaStepHint", "(III)I")):
             with self.subTest(app=app):
@@ -545,6 +571,44 @@ class StaticHelperTest(unittest.TestCase):
                 with self.assertRaisesRegex(dc.ClosureError, "unexpected AP call graph"):
                     dc.verify_ap_entries(image, replace(plan, pruned_methods=(*removed, (self.A, *selected))))
 
+    def test_shared_ap_recheck_must_be_reachable_ordered_and_locked(self):
+        client = "Lkr/danpung/usbexisting/ExistingApClient;"
+        wake = self.A[:-1] + "$PendingWake;"
+        state, signal = (client, "state", "()I"), (self.A, "signalPending", "()V")
+        step, live = (wake, "step", "(IJ)Z"), (wake, "valid", "(Ljava/lang/Object;JJ)Z")
+        wait = (self.A, "waitForAp", "(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;I)Z")
+        route = (self.A, "requestAp", "(I)Z")
+
+        def body(*keys):
+            return lambda c: [item for key in keys for item in (0x71, c.method_idx(*key), 0)] + [RET]
+
+        for app, selected in dc._AP_ENTRIES.items():
+            roots = (set(dc.JNI_ROOTS[app]) | set(dc.CONTRACT_ROOTS.get(app, ()))) - {self.A, client, wake}
+
+            def full(bad=None):
+                return _build_synthetic_dex([
+                    _entry(body((self.A, *selected))),
+                    *(_cls(name) for name in sorted(roots)),
+                    self.helper((*state[1:], STATIC, [RET]), cls=client),
+                    self.helper((*step[1:], STATIC, [RET]), (*live[1:], STATIC, [RET]), cls=wake),
+                    self.helper((*signal[1:], STATIC, [RET]),
+                                (*route[1:], STATIC, body(wait, state) if bad == "early" else body(state, wait)),
+                                (*wait[1:], STATIC | (0 if bad == "lock" else 0x20000),
+                                 body(state, step, live, signal) if bad == "order" else
+                                 body(step, state, signal) if bad == "live" else
+                                 body(step, state, live) if bad == "signal" else body(step, state, live, signal)),
+                                *((*entry, STATIC, body() if role == bad else
+                                   body(state, wait) if role == "Iap2ServerApp" else body(route))
+                                  for role, entry in dc._AP_ENTRIES.items()), cls=self.A),
+                ])
+
+            image = full()
+            plan = _plan(image, app=app)
+            dc.verify_ap_entries(dv.DexImage(image, source=app), plan)
+            for mutation in (*dc._AP_ENTRIES, "lock", "order", "live", "signal", "early"):
+                with self.subTest(app=app, mutation=mutation), self.assertRaises(dc.ClosureError):
+                    dc.verify_ap_entries(dv.DexImage(full(mutation), source=app), plan)
+
     def test_cp38_restored_ap_poll_is_a_precise_external_call(self):
         client = "Lkr/danpung/usbexisting/ExistingApClient;"
         for app in ("HKMC_DiPO", "Iap2ServerApp", "HKMC_GPM", "PhoneProjection"):
@@ -594,6 +658,34 @@ class StaticHelperTest(unittest.TestCase):
                 empty = image()
                 with self.assertRaisesRegex(dc.ClosureError, name):
                     dc.verify_closure_soundness(empty, empty, _plan(empty, app=app, extra_roots=(cls,)))
+
+    def test_runtime_owner_constants_are_separate_from_hook_entry_points(self):
+        literal = dv.ACC_PRIVATE | dv.ACC_FINAL | dv.ACC_STATIC
+        for app, desc in (("HKMC_DiPO", "Lcom/ev6/cpwl/DanpungProjectionOwner;"),
+                          ("PhoneProjection", "Lkr/danpung/usbexisting/DanpungPendingSwitch;"),
+                          ("HKMC_GPM", "Lkr/danpung/DanpungAaRoute;")):
+            with self.subTest(app=app):
+                roots = set(dc.app_roots(app)) - {desc}
+                dex = _build_synthetic_dex([
+                    _entry([RET]), *(_cls(name) for name in sorted(roots)),
+                    self.helper(("fromFirmware", "()V", STATIC, [RET]), cls=desc,
+                                static_fields=[("PLAN", "I", literal), ("STATUS", "I", STATIC)])])
+                plan = _plan(dex, app=app, extra_roots=(desc,))
+                self.assertEqual(plan.pruned_fields, ((desc, "PLAN", "I"),))
+                self.assertFalse(plan.pruned_methods)
+
+    def test_map_callbacks_follow_real_invocations_even_for_another_role(self):
+        owner = "Lkr/danpung/usbexisting/MapActions;"
+        entries = (("service", "(Ljava/lang/Object;)V"), ("knob", "(Ljava/lang/Object;)I"))
+        for app in ("HKMC_GPM", "HKMC_DiPO"):
+            for invoke, chosen in ((0x71, entries[0]), (0x77, entries[1])):
+                with self.subTest(app=app, chosen=chosen):
+                    dex = _build_synthetic_dex([
+                        _entry(lambda c: [invoke, c.method_idx(owner, *chosen), 0, RET]),
+                        *(_cls(name) for name in sorted(dc.app_roots(app))),
+                        self.helper(*((*item, STATIC, [RET]) for item in entries), cls=owner)])
+                    plan = _plan(dex, app=app)
+                    self.assertEqual(plan.pruned_methods, tuple((owner, *e) for e in entries if e != chosen))
 
     def test_inline_only_preserves_methods_and_their_field_reads(self):
         from unittest.mock import patch
@@ -862,7 +954,12 @@ class DecouplingContractTest(unittest.TestCase):
         self.assertIn("DanpungStockJunction;->keep(Ljava/lang/Object;I[I)Z", hook)
         body = self.code(lanes / "DanpungStockJunction.java")
         self.assertLess(body.index("DanpungStockCluster.msg("), body.index("DanpungStandard.hudMsgStock("))
-        self.assertLess(body.index("DanpungStandard.hudMsgStock("), body.index("type != MSG_CLU14"))
+        # Rust distinguishes the independent 0x17e9, ordinary messages,
+        # clear and suppress. Only the first can bypass both observers.
+        self.assertLess(body.index("DLanesBridge.guidance(178,"), body.index("if (plan<=0) return true;"))
+        self.assertLess(body.index("if (plan<=0) return true;"), body.index("DanpungStockCluster.msg("))
+        for action in ("if (plan==2)", "if (plan==3 && DanpungStandard.projection())"):
+            self.assertLess(body.index("DanpungStandard.hudMsgStock("), body.index(action))
         for path in ("DanpungStockJunction.java", "DanpungJunctionLog.java"):
             self.assertNotRegex(self.code(lanes / path), r"\bDanpung(?:Cp\w+|Junction)\b")
     AA_PARSER = re.compile(r"Lkr/danpung/DanpungNav(?:Bridge)?[;$]")
@@ -919,7 +1016,8 @@ class DecouplingContractTest(unittest.TestCase):
         for name in ("attachDevices", "detachDevices"):
             self.assertIn(f'ppDevices("{name}",owner)', raw)
         hooks = json.loads((ROOT / "src/kr-usbwifi-existing/hooks.json").read_text(encoding="utf-8"))["hooks"]
-        self.assertEqual(len(hooks), 66)
+        self.assertEqual(len(hooks), 78)
+        self.assertNotIn("map-aa-touch", [h["kind"] for h in hooks])
         self.assertNotIn("aaHostIp(", raw)
         self.assertNotIn("aaBssid(", raw)
         self.assertIn('s.bssid);', raw)
@@ -941,7 +1039,7 @@ class DecouplingContractTest(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_isolated_classloader_latches_absent_and_broken_bridges_once(self):
-        from tools.build import compile_java, jdk
+        from tools.build import compile_java, host_library, jdk
 
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -952,7 +1050,9 @@ class DecouplingContractTest(unittest.TestCase):
             stubs = ROOT / "tests/lanes/stubs/android"
             omitted = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
             inputs = [p for p in lanes.glob("*.java") if p.stem not in omitted]
+            inputs.append(lanes / "stubs/com/ev6/cpwl/DanpungProjectionOwner.java")
             inputs.append(ROOT / "src/kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java")
+            inputs.extend([ROOT / "tests/lanes/HostLaneLibrary.java", ROOT / "tests/lanes/RuntimeFixture.java"])
             inputs += [wifi / (name + ".java") for name in
                        ("WirelessPolicy", "ApLease", "ExistingApClient", "DanpungExistingAp", "IapNativeHealth", "SwitchCore")]
             inputs += [stubs / name for name in
@@ -962,6 +1062,7 @@ class DecouplingContractTest(unittest.TestCase):
                 'package android.app; public class ActivityThread { public static String currentPackageName() '
                 '{ return "com.google.android.projection.sink"; } }', encoding="utf-8")
             compile_java([*inputs, activity], base_classes, [android])
+            (base_classes / "com/ev6/cpwl/DanpungProjectionOwner.class").unlink()
             # Prove pure-JVM fallback stubs also compile all shared runtime inputs without android.jar/WSL.
             fallback_cp = _android_classpath(work / "fb-check", force_fallback=True)
             compile_java([*inputs, activity], work / "fb-base", [fallback_cp])
@@ -1013,7 +1114,8 @@ class DecouplingContractTest(unittest.TestCase):
             result = subprocess.run(
                 [jdk("java"), "-ea", "-cp", os.pathsep.join(map(str, [runner_classes, base_classes, android])),
                  "IsolatedBridgeMaskingTest",
-                 str(base_classes), str(clinit_broken), str(missing_method), str(lazy_broken)],
+                 str(base_classes), str(clinit_broken), str(missing_method), str(lazy_broken),
+                 host_library("d-lanes", "DLanes")],
                 cwd=work, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("isolated_bridge_masking_loader=ok", result.stdout)
@@ -1080,7 +1182,14 @@ public final class IsolatedBridgeMaskingTest {
         }
     }
 
-    private static void exerciseAll(ClassLoader cl) throws Exception {
+    private static void exerciseAll(ClassLoader cl, String nativePath) throws Exception {
+        // Exercise broken optional bridges with the real DLanes policy. The JVM
+        // requires a distinct canonical path for each isolated class loader.
+        Path libraryFile = Files.createTempDirectory(Paths.get("."), "loader-").resolve("libDLanes.so");
+        Files.copy(Paths.get(nativePath), libraryFile);
+        Class<?> lanePlatform = cl.loadClass("kr.danpung.dnative.HostLaneLibrary");
+        Object library = lanePlatform.getConstructor(String.class).newInstance(libraryFile.toString());
+        lanePlatform.getMethod("enable", boolean.class).invoke(library, true);
         Class<?> link = cl.loadClass("kr.danpung.DanpungAaLink");
         Class<?> turn = cl.loadClass("kr.danpung.DanpungTurn");
         Class<?> guide = cl.loadClass("kr.danpung.DanpungGuide");
@@ -1112,7 +1221,7 @@ public final class IsolatedBridgeMaskingTest {
         aaPub.setAccessible(true);
         Method f2Aa = resend.getDeclaredMethod("f2Aa", byte[].class);
         f2Aa.setAccessible(true);
-        Method recorded = resend.getDeclaredMethod("recordedForTest", Integer.TYPE, Integer.TYPE);
+        Method recorded = cl.loadClass("kr.danpung.test.RuntimeFixture").getMethod("recorded", Integer.TYPE, Integer.TYPE);
         recorded.setAccessible(true);
 
         Method ppDevices = existing.getDeclaredMethod("ppDevices", String.class, Object.class);
@@ -1127,7 +1236,7 @@ public final class IsolatedBridgeMaskingTest {
         // Repeat twice to prove permanent 1-shot latch (zero retries, zero propagated exceptions).
         for (int pass = 0; pass < 2; pass++) {
             f2Aa.invoke(null, (Object) new byte[]{(byte) 0xf2, 1, 2});
-            assert ((Integer) recorded.invoke(null, 0, 1)).intValue() == 3;
+            assert ((Integer) recorded.invoke(null, 0, 1)).intValue() == 3 : "missing AA F2 before cleanup";
 
             endAllM.invoke(null);
             assert portM.invoke(null) == null : "port must be latched null";
@@ -1168,7 +1277,7 @@ public final class IsolatedBridgeMaskingTest {
                         "kr.danpung.DanpungNavBridge",
                         "kr.danpung.usbexisting.DanpungPendingSwitch")),
                 base);
-        exerciseAll(absentLoader);
+        exerciseAll(absentLoader, args[4]);
         assert absentLoader.loadCount("kr.danpung.DanpungNavBridge") == 1
                 : "expected loadCount==1, got " + absentLoader.loadCount("kr.danpung.DanpungNavBridge");
         assert absentLoader.loadCount("kr.danpung.usbexisting.DanpungPendingSwitch") == 1
@@ -1177,14 +1286,14 @@ public final class IsolatedBridgeMaskingTest {
         // 2a. Broken <clinit> LinkageError bridges: latched on first call, 0 retries, 0 exceptions
         IsolatedBridgeMaskingLoader clinitLoader = new IsolatedBridgeMaskingLoader(
                 parent, new HashSet<String>(), clinitBroken, base);
-        exerciseAll(clinitLoader);
+        exerciseAll(clinitLoader, args[4]);
         assert clinitLoader.loadCount("kr.danpung.DanpungNavBridge") == 1;
         assert clinitLoader.loadCount("kr.danpung.usbexisting.DanpungPendingSwitch") == 1;
 
         // 2b. Missing-method stub bridges (NoSuchMethodException): latched on first call, 0 exceptions
         IsolatedBridgeMaskingLoader missingMethodLoader = new IsolatedBridgeMaskingLoader(
                 parent, new HashSet<String>(), missingMethod, base);
-        exerciseAll(missingMethodLoader);
+        exerciseAll(missingMethodLoader, args[4]);
         assert missingMethodLoader.loadCount("kr.danpung.DanpungNavBridge") == 1;
         assert missingMethodLoader.loadCount("kr.danpung.usbexisting.DanpungPendingSwitch") == 1;
 
@@ -1197,7 +1306,7 @@ public final class IsolatedBridgeMaskingTest {
                         "kr.danpung.DanpungNav",
                         "kr.danpung.usbexisting.SwitchCore")),
                 lazyBroken, base);
-        exerciseAll(lazyLoader);
+        exerciseAll(lazyLoader, args[4]);
         assert lazyLoader.loadCount("kr.danpung.DanpungNavBridge") == 1;
         assert lazyLoader.loadCount("kr.danpung.DanpungNav") == 1
                 : "DanpungNav must be attempted once then latched broken, got "
@@ -1225,7 +1334,7 @@ class MissingClassRuntimeTest(unittest.TestCase):
     """배포 소스의 공유 진입점을 가지친 JVM 클래스패스에서 실행한다."""
 
     def test_missing_and_broken_bridges(self):
-        from tools.build import compile_java, jdk
+        from tools.build import compile_java, host_library, jdk
 
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -1243,12 +1352,15 @@ class MissingClassRuntimeTest(unittest.TestCase):
             # 호스트에서 차량 전용 공조·자동 연결 구성 없이 실제 공유 런타임을 컴파일한다.
             omitted = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
             inputs = [p for p in lanes.glob("*.java") if p.stem not in omitted]
+            inputs.append(lanes / "stubs/com/ev6/cpwl/DanpungProjectionOwner.java")
             inputs.append(ROOT / "src/kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java")
+            inputs.extend([ROOT / "tests/lanes/HostLaneLibrary.java", ROOT / "tests/lanes/RuntimeFixture.java"])
             inputs += [wifi / (name + ".java") for name in
                        ("WirelessPolicy", "ApLease", "ExistingApClient", "DanpungExistingAp", "IapNativeHealth")]
             inputs += [stubs / name for name in
                        ("os/Process.java", "os/SystemClock.java", "os/SystemProperties.java", "util/Log.java")]
             compile_java([*inputs, activity, probe], classes, [android])
+            (classes / "com/ev6/cpwl/DanpungProjectionOwner.class").unlink()
             # DanpungGuide 등이 참조하는 컴파일 시간 상수는 인라인된다. 중첩 클래스까지 모두 제외한다.
             for name in ("DanpungNav", "DanpungNavBridge"):
                 folder = classes / "kr/danpung"
@@ -1280,7 +1392,8 @@ final class DanpungNavBridge {
                     paths = [classes, android] if fault == "absent" else [faulty, classes, android]
                     result = subprocess.run(
                         [jdk("java"), "-ea", "-Dprobe.fault=" + fault, "-Dprobe.package=" + package,
-                         "-cp", os.pathsep.join(map(str, paths)), "kr.danpung.ClosureProbe", diagnostic],
+                         "-cp", os.pathsep.join(map(str, paths)), "kr.danpung.ClosureProbe", diagnostic,
+                         host_library("d-lanes", "DLanes")],
                         cwd=work, capture_output=True, text=True, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -1302,10 +1415,11 @@ public class ClosureProbe {
         absent("kr.danpung.DanpungNav");
         absent("kr.danpung.usbexisting.DanpungPendingSwitch");
         if ("absent".equals(System.getProperty("probe.fault"))) absent(DanpungAaLink.BRIDGE);
+        new kr.danpung.dnative.HostLaneLibrary(args[1]).enable(true);
         SystemProperties.set(DanpungLog.KEY, "1");
         DanpungLane.root = "." + java.io.File.separator;
         Object owner = new Object();
-        assert DanpungTurn.in(owner, "", 1, 3, 0, 0) : "OEM turn was dropped";
+        assert DanpungTurn.onGpmTurn(owner, "", 1, 3, 0, 0) : "OEM turn was dropped";
         assert !DanpungTurn.broken : "bridge resolution disabled the OEM turn hook";
         DanpungAaLink.beat(100);
         Field resolved = DanpungAaLink.class.getDeclaredField("resolved");
@@ -1328,16 +1442,20 @@ public class ClosureProbe {
         byte[] f2 = {(byte)0xf2, 1, 2};
         byte[] lane = {(byte)0xf1, 1};
         DanpungResend.f2Aa(f2);
+        DanpungGuide.CP.cluster = owner;
         DanpungResend.f2Cp(f2);
+        assert kr.danpung.test.RuntimeFixture.recorded(DanpungResend.CP, DanpungResend.K_F2) == 0 : "CP before OEM delivery";
+        DanpungResend.returnedCp(owner, f2);
+        assert kr.danpung.test.RuntimeFixture.recorded(DanpungResend.CP, DanpungResend.K_F2) == f2.length : "CP after OEM delivery";
         DanpungResend.lane(DanpungGuide.AA, owner, lane);
         DanpungResend.lane(DanpungGuide.CP, owner, lane);
-        assert DanpungResend.recordedForTest(DanpungResend.AA, DanpungResend.K_F2) == f2.length;
-        assert DanpungResend.recordedForTest(DanpungResend.AA, DanpungResend.K_LANE) == lane.length;
+        assert kr.danpung.test.RuntimeFixture.recorded(DanpungResend.AA, DanpungResend.K_F2) == f2.length;
+        assert kr.danpung.test.RuntimeFixture.recorded(DanpungResend.AA, DanpungResend.K_LANE) == lane.length;
         DanpungAaLink.endAll();
-        assert DanpungResend.recordedForTest(DanpungResend.AA, DanpungResend.K_F2) == 0;
-        assert DanpungResend.recordedForTest(DanpungResend.AA, DanpungResend.K_LANE) == 0;
-        assert DanpungResend.recordedForTest(DanpungResend.CP, DanpungResend.K_F2) == f2.length;
-        assert DanpungResend.recordedForTest(DanpungResend.CP, DanpungResend.K_LANE) == lane.length;
+        assert kr.danpung.test.RuntimeFixture.recorded(DanpungResend.AA, DanpungResend.K_F2) == 0;
+        assert kr.danpung.test.RuntimeFixture.recorded(DanpungResend.AA, DanpungResend.K_LANE) == 0;
+        assert kr.danpung.test.RuntimeFixture.recorded(DanpungResend.CP, DanpungResend.K_F2) == f2.length;
+        assert kr.danpung.test.RuntimeFixture.recorded(DanpungResend.CP, DanpungResend.K_LANE) == lane.length;
 
         Method devices = DanpungExistingAp.class.getDeclaredMethod("ppDevices", String.class, Object.class);
         devices.setAccessible(true);
@@ -1390,6 +1508,85 @@ class Iap2DiagnosticFlagTest(unittest.TestCase):
 class ChainOutputTest(unittest.TestCase):
     """리빌드 산출물: 최종 DEX마다 영수증의 폐포 계획이 바이트 수준 건전성을 다시 만족한다."""
 
+    def test_phone_projection_all_timeout_paths_use_the_same_ticket(self):
+        import rebuild
+        out = Path(os.environ["DANPUNG_CHAIN_OUT"])
+        images = [rebuild._final_dex_map(out)["PhoneProjection"]]
+        if (out / "neev040-port").is_dir():
+            images.append(out / "neev040-port/dex/PhoneProjection.dex")
+        images.extend(sorted((out / "porter-fp").glob("verify-*/PhoneProjection.rebuilt.dex")))
+        for image in images:
+            with self.subTest(image=image.relative_to(out)):
+                self.check_timeout_calls(dv.DexImage(image.read_bytes(), verify_header=True))
+
+    def check_timeout_calls(self, image):
+        # The receiver calls the static synthetic body directly. Testing only
+        # the private method misses the actual timeout broadcast.
+        service = "Lcom/daudio/app/phoneprojection/wireless/service/"
+        owner = service + "WirelessPhoneProjectionService;"
+        helper = "Lkr/danpung/usbexisting/DanpungPendingSwitch;"
+        final = (helper, "allowFinalTimeoutCancel", "(Ljava/lang/Object;Ljava/lang/String;I)Z")
+        connected = (helper, "allowConnectedTimeoutCancel", "(Ljava/lang/Object;Ljava/lang/Object;I)Z")
+        cancel = set()
+        for sig in ("(Ljava/lang/String;IIZI)V", "(" + owner + "Ljava/lang/String;IIZI)V"):
+            method, = [m for (_, proto), m in image.classes[owner].methods.items() if proto == sig]
+            calls = dv._iter_method_ops(image, method.code_off)[1]
+            i, = [j for j, op in enumerate(calls) if op[2] == final]
+            pc, kind, target = calls[i + 1]
+            cancel.add(target)
+            self.assertEqual((target[0], target[2], kind), (owner, "(I)V", "virtual"))
+            # move-result v0, if-nez, goto return, const/4 v0, 4
+            guard = calls[i][0]
+            seq = struct.unpack_from("<5H", image.data, method.code_off + 16 + 2 * (guard + 3))
+            self.assertEqual((seq[:3], seq[3] & 255, seq[4], pc - guard),
+                             ((0x0a, 0x39, 3), 0x28, 0x4012, 8))
+            dest = guard + 6 + int.from_bytes(bytes([seq[3] >> 8]), "little", signed=True)
+            self.assertGreaterEqual(dest, 0)
+            self.assertEqual(image.data[method.code_off + 16 + 2 * dest], 0x0e)
+        self.assertEqual(len(cancel), 1)
+
+        callback = image.classes[service + "a;"].methods[
+            "requestWLDeviceConnectStatusUpdate", "(Landroid/phoneprojection/WLDeviceInfo;I)V"]
+        calls = dv._iter_method_ops(image, callback.code_off)[1]
+        self.assertEqual(calls[0][2], (helper, "timeoutRevision", "()I"))
+        self.assertEqual(calls[1][2][:2], (helper, "status"))
+        base = callback.code_off + 16
+        self.assertEqual(struct.unpack_from("<H", image.data, base + 6)[0], 0x040a)  # move-result v4
+        i, = [j for j, op in enumerate(calls) if op[2] == connected]
+        guard = calls[i][0]
+        pc, kind, target = calls[i + 1]
+        self.assertIn(target, cancel)
+        self.assertEqual((kind, pc - guard), ("virtual", 7))
+        # 35c {v0, p1=v11, v4}, result v1, if-eqz skips just const/4 4
+        # and removeMessages(4), not the rest of the connected callback.
+        self.assertEqual(struct.unpack_from("<5H", image.data, base + 2 * (guard + 2)),
+                         (0x04b0, 0x010a, 0x0138, 6, 0x4112))
+
+    def test_drop_host_reset_helpers_and_share_one_dipo_field_reader(self):
+        import rebuild
+        out = Path(os.environ["DANPUNG_CHAIN_OUT"])
+        reader = "Lkr/danpung/DanpungCpStandard;"
+        turn = "Lkr/danpung/DanpungCpTurn;"
+        shared = {(reader, "field", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;"),
+                  (reader, "integer", "(Ljava/lang/Object;Ljava/lang/String;)I")}
+        for app, base in rebuild._final_dex_map(out).items():
+            images = [base]
+            if (out / "neev040-port").is_dir():
+                images.append(out / "neev040-port/dex" / (app + ".dex"))
+            for path in images:
+                with self.subTest(image=path.relative_to(out)):
+                    dex = dv.DexImage(path.read_bytes(), verify_header=True)
+                    self.assertNotIn("Lkr/danpung/test/RuntimeFixture;", dex.types)
+                    self.assertEqual([(owner, name) for owner, name, _ in dex.method_ids
+                                      if owner.startswith("Lkr/danpung/") and name.endswith("ForTest")], [])
+                    if app == "HKMC_DiPO":
+                        cp = dex.classes[turn]
+                        self.assertNotIn(("clockForTest", "Ljava/lang/Long;"), cp.fields)
+                        self.assertFalse({"field", "integer"} & {name for name, _ in cp.methods})
+                        actual = {target for method in cp.methods.values() if method.code_off
+                                  for _, _, target in dv._iter_method_ops(dex, method.code_off)[1]}
+                        self.assertTrue(shared <= actual, shared - actual)
+
     def test_native_file_helpers_reach_only_bridge_processes(self):
         import rebuild
         out = Path(os.environ["DANPUNG_CHAIN_OUT"])
@@ -1404,26 +1601,97 @@ class ChainOutputTest(unittest.TestCase):
             for path in images:
                 with self.subTest(image=path.relative_to(out)):
                     dex = dv.DexImage(path.read_bytes(), verify_header=True)
+                    worker = "Lkr/danpung/dnative/NativeFiles$Health;"
+                    store = "Lkr/danpung/dnative/NativeFiles$Store;"
                     if app not in consumers:
                         self.assertNotIn(helper, dex.types)
+                        self.assertNotIn(worker, dex.types)
+                        self.assertNotIn(store, dex.types)
                         continue
                     self.assertIn(helper, dex.classes)
+                    self.assertIn(worker, dex.classes)
+                    self.assertIn(store, dex.classes)
+                    self.assertEqual(len(dex.classes[store].fields),0)
+                    self.assertIn(("write","(Ljava/io/File;[BZ)V"), dex.classes[store].methods)
+                    self.assertFalse(any(field.is_static for field in dex.classes[worker].fields.values()))
+                    for bridge in consumers[app]:
+                        root = "Lkr/danpung/dnative/" + bridge
+                        self.assertNotIn(root + "$1;", dex.types)
+                        watcher = dex.classes[root + ";"].fields["HEALTH", worker]
+                        self.assertEqual(watcher.access_flags, dv.ACC_PRIVATE | dv.ACC_STATIC | dv.ACC_FINAL)
                     fields = dex.classes[helper].fields
-                    self.assertFalse(any(field.is_static for field in fields.values()))
-                    self.assertEqual(set(fields), {("prefix", "Ljava/lang/String;"),
-                                                   ("control", "Ljava/io/File;"), ("proc", "Ljava/io/File;"),
-                                                   ("files", "Ljava/io/File;")})
+                    # Only immutable timing and ABI result codes are shared.
+                    # Guard files, directories and loading epochs are per bridge.
+                    timings = {("HEALTHY_MS", "J"), ("LOAD_WINDOW_MS", "J")}
+                    outcomes = {(name, "I") for name in ("FUSED", "BAD_ABI", "BAD_BIND", "READY")}
+                    constants = timings | outcomes
+                    self.assertEqual({k for k, f in fields.items() if f.is_static}, constants)
+                    for key in constants:
+                        visibility = dv.ACC_PRIVATE if key in timings else 0
+                        self.assertEqual(fields[key].access_flags, visibility | dv.ACC_STATIC | dv.ACC_FINAL)
+                    self.assertEqual(set(fields) - constants, {
+                        ("prefix", "Ljava/lang/String;"), ("control", "Ljava/io/File;"),
+                        ("proc", "Ljava/io/File;"), ("files", "Ljava/io/File;"),
+                        ("outstanding", "Ljava/lang/String;"), ("started", "J"),
+                        ("directory", "Ljava/io/File;")})
+                    self.assertTrue(fields["outstanding", "Ljava/lang/String;"].access_flags & 0x0040)  # volatile
                     self.assertTrue(fields["prefix", "Ljava/lang/String;"].access_flags & dv.ACC_FINAL)
                     self.assertEqual({desc for desc, cls in dex.classes.items() if cls.super_desc == helper},
                                      {"Lkr/danpung/dnative/" + bridge + "$Platform;" for bridge in consumers[app]})
                     self.assertIn(("token", "(Ljava/io/File;I)Ljava/lang/String;"), dex.classes[helper].methods)
+
+    def test_turn_entry_and_lane_output_belong_to_their_app(self):
+        import rebuild
+        root = Path(os.environ["DANPUNG_CHAIN_OUT"])
+        apps = ("HKMC_GPM", "HKMC_DiPO", "HKMC_Navi_ExSL")
+        prefix = "Lkr/danpung/Danpung"
+        turn = (prefix + "Turn;", "onGpmTurn", "(Ljava/lang/Object;Ljava/lang/String;IIII)Z")
+        lanes = (prefix + "Lane;", "packCarPlayLanes", "([B[I[I[I[I)V")
+        gate = (lanes[0], "cpGate", "(Ljava/lang/Object;[B)[B")
+        primary = rebuild._final_dex_map(root)
+        for app in apps:
+            paths = [primary[app]]
+            if (root / "neev040-port").is_dir():
+                paths.append(root / "neev040-port/dex" / (app + ".dex"))
+            for path in paths:
+                with self.subTest(path=str(path)):
+                    img = dv.DexImage(path.read_bytes(), verify_header=True)
+                    aa, cp = app == apps[0], app == apps[1]
+                    bridge = "Lkr/danpung/dnative/DLanesBridge;"
+                    self.assertEqual((bridge, "aaFrame", "([IIIII)[B") in img.method_ids, aa)
+                    self.assertNotIn((bridge, "aaFrame", "([BIZZ)[B"), img.method_ids)
+                    self.assertEqual(turn in img.method_ids, aa)
+                    self.assertEqual(lanes in img.method_ids, cp)
+                    self.assertEqual(prefix + "Turn$Callback;" in img.types, aa)
+                    for target, method, keep in (
+                            ("Guide", "recordLaneOutput", aa or cp),
+                            ("Guide", "endPhoneOutput", aa or cp),
+                            ("Standard", "rememberSentBar", aa or cp),
+                            ("Tunnel", "projectionState", aa or cp),
+                            ("LaneEstimate", "matchStockLayout", not (aa or cp)),
+                            ("TrapBar", "applyBarReceipt", not (aa or cp))):
+                        self.assertEqual(any(d == prefix + target + ";" and n == method
+                                             for d, n, _ in img.method_ids), keep, (target, method))
+                    if aa:
+                        owner = "Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;"
+                        caller = img.classes[owner].methods["onNextTurn", "(Ljava/lang/String;IIII)V"]
+                        targets = [key for _, _, key in dv._iter_method_ops(img, caller.code_off)[1]]
+                        self.assertEqual(targets[:2], [(prefix + "NavBridge;", "in", turn[2]), turn])
+                        self.assertEqual(targets.count(turn), 1)
+                    elif cp:
+                        owner = "Lcom/daudio/app/dipo/e/u;"
+                        caller = img.classes[owner].methods["applyLanes", "(Ljava/lang/Object;)V"]
+                        targets = [key for _, _, key in dv._iter_method_ops(img, caller.code_off)[1]]
+                        self.assertEqual([key for key in targets if key in (lanes, gate)], [lanes, gate])
 
     def test_shared_map_theme_cache_and_navigation_boot_registration(self):
         import rebuild
         out = Path(os.environ["DANPUNG_CHAIN_OUT"])
         cache = "Lkr/danpung/DanpungMapTheme;"
         bar = "Lkr/danpung/DanpungTrapBar;"
-        attach = (cache, "attach", "(Landroid/content/Context;Landroid/os/Handler;)V")
+        attach = (cache, "attachNaviTheme", "(Landroid/content/Context;Landroid/os/Handler;)V")
+        publisher = cache[:-1] + "$Publisher;"
+        start = (bar, "attachNaviBar", "(Landroid/content/Context;)V")
         for app, v039 in rebuild._final_dex_map(out).items():
             images = [v039]
             if (out / "neev040-port").is_dir():
@@ -1436,18 +1704,26 @@ class ChainOutputTest(unittest.TestCase):
                         continue
                     self.assertIn(cache, image.classes)
                     self.assertIn("sys.danpung.maptheme", image.strings)
+                    session = "Lkr/danpung/DanpungProjectionNight$Session;"
                     if app != "HKMC_Navi_ExSL":
+                        self.assertEqual(image.classes[session].super_desc, "Landroid/content/BroadcastReceiver;")
+                        self.assertIn(("onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V"),
+                                      image.classes[session].methods)
                         self.assertIn("sys.danpung.mtaa" if app == "HKMC_GPM" else "sys.danpung.mtcp", image.strings)
+                        self.assertNotIn(publisher, image.types)
+                        self.assertNotIn(start, image.method_ids)
+                        self.assertNotIn(attach, image.method_ids)
                         continue
+                    self.assertNotIn(session, image.types)
                     boot = image.classes["Lcom/mnsoft/navi/NAVIGATION;"].methods["onCreate", "()V"]
                     boot_calls = dv._iter_method_ops(image, boot.code_off)[1]
-                    self.assertIn((bar, "attach", "(Landroid/content/Context;)V"),
-                                  [target for _, _, target in boot_calls])
-                    entry = image.classes[bar].methods["attach", "(Landroid/content/Context;)V"]
+                    self.assertEqual([v for _, _, v in boot_calls if v == start], [start])
+                    entry = image.classes[bar].methods[start[1:]]
                     calls = dv._iter_method_ops(image, entry.code_off)[1]
                     self.assertEqual([target for _, _, target in calls if target == attach], [attach])
                     self.assertIn(("onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V"),
-                                  image.classes[cache].methods)
+                                  image.classes[publisher].methods)
+                    self.assertEqual(image.classes[publisher].super_desc, "Landroid/content/BroadcastReceiver;")
 
     def test_ap_fixture_is_absent_from_managed_dex(self):
         out = Path(os.environ["DANPUNG_CHAIN_OUT"])
@@ -1499,10 +1775,17 @@ class ChainOutputTest(unittest.TestCase):
             bar: {"clockForTest", "noThreadForTest", "broadcastsForTest", "sentForTest",
                   "clusterForTest", "beforeSendForTest", "renewalForTest"},
             pkg + "DanpungLane;": {"gateFailForTest", "testFault"},
-            pkg + "DanpungJunction;": {"failForTest"},
+            pkg + "DanpungJunction;": {"failForTest", "setForTest", "useSetForTest"},
+            pkg + "DanpungStockCluster;": {"clockForTest", "noScheduleForTest", "replayForTest"},
         }
         removed = {(bar, "resetForTest", "()V"), (bar, "senderStep", "(J)[I"),
-                   (std, "hudResetForTest", "()V")}
+                   (std, "hudResetForTest", "()V"),
+                   (pkg + "DanpungJunction;", "resetForTest", "()V"),
+                   (pkg + "DanpungJunctionLog;", "resetForTest", "()V"),
+                   (pkg + "DanpungStockCluster;", "resetForTest", "()V"),
+                   (pkg + "DanpungStockCluster;", "receiverForTest", "()Landroid/content/BroadcastReceiver;"),
+                   (pkg + "DanpungStockCluster;", "watchingForTest", "()Z"),
+                   (pkg + "DanpungStockCluster;", "restoreAtForTest", "()J")}
         roots = {"HKMC_GPM": ("hudTurnAa", "([B)V"),
                  "HKMC_DiPO": ("hudTurnCp", "([B)V"),
                  "HKMC_Navi_ExSL": ("hudTrapStock", "(Ljava/lang/Object;)V")}
@@ -1518,8 +1801,30 @@ class ChainOutputTest(unittest.TestCase):
                     self.assertFalse(removed.intersection(image.method_ids))
                     self.assertNotIn(pkg + "HostHudTest;", image.types)
                     self.assertIn(entry, image.classes[std].methods)
-                    self.assertIn(("onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V"),
-                                  image.classes[bar].methods)
+                    resend = pkg + "DanpungResend;"
+                    arrival = ("arrivalFrame", "(I)[B")
+                    codec = image.classes[pkg + "dnative/DLanesCodec;"]
+                    self.assertEqual(arrival in codec.methods, app != "HKMC_DiPO")
+                    if app == "HKMC_Navi_ExSL":
+                        self.assertNotIn(resend, image.types)
+                    else:
+                        self.assertIn(("run", "()V"), image.classes[resend].methods)
+                    receiver = bar[:-1] + "$StockReceiver;"
+                    warning = bar[:-1] + "$Warning;"
+                    receive = ("onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V")
+                    self.assertNotIn(receive, image.classes[bar].methods)
+                    if app == "HKMC_Navi_ExSL":
+                        self.assertIn(warning, image.classes)
+                        self.assertIn(receive, image.classes[receiver].methods)
+                        self.assertIn(("run", "()V"), image.classes[receiver].methods)
+                        self.assertEqual(image.classes[receiver].super_desc, "Landroid/content/BroadcastReceiver;")
+                        self.assertIn("android.permission.WRITE_SECURE_SETTINGS", image.strings)
+                    else:
+                        self.assertNotIn(receiver, image.types)
+                        self.assertNotIn(warning, image.types)
+                        self.assertIn(receive, image.classes[bar[:-1] + "$WarnBar;"].methods)
+                        self.assertIn(("ours", "(III)V"), image.classes[bar].methods)
+                        self.assertIn(("run", "()V"), image.classes[bar].methods)
 
     def test_no_parallel_aa_turn_writer(self):
         import dex_stages as ds
@@ -1542,6 +1847,51 @@ class ChainOutputTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "GPM turn correction"):
             ds.check_gpm_turn_dispatch(dv.DexImage(bytes(bad), verify_header=False))
 
+    def check_cp_distance_dispatch(self, img, app):
+        route = "Lkr/danpung/DanpungCpRoute;"
+        decide, evaluate = "(IIIIIJJ)I", "(IIII[IJJ)J"
+        pair = "(Ljava/lang/Object;Ljava/lang/Object;III)Z"
+        fields = "(Ljava/lang/Object;II[I)Ljava/lang/String;"
+        decimal = "(Ljava/lang/String;)J"
+
+        def calls(cls, name, proto):
+            method = img.classes[cls].methods[name, proto]
+            return [op for _, _, op in dv._iter_method_ops(img, method.code_off)[1]
+                    if op[0] in (dc.WIRELESS, route)]
+
+        for name, proto in (("decide", decide), ("evaluate", evaluate)):
+            native = "native" + name.capitalize()
+            self.assertIn((dc.WIRELESS, native, proto), calls(dc.WIRELESS, name, proto))
+            self.assertIn((native, proto), img.classes[dc.WIRELESS].methods)
+        # Retain the full-width transitive JNI path for every packed decimal.
+        self.assertEqual(calls(route, "decimal", decimal), [(dc.WIRELESS, "evaluate", evaluate)])
+        self.assertEqual(calls(route, "displayPair", pair),
+                         [(route, "fields", fields), (route, "decimal", decimal), (dc.WIRELESS, "decide", decide)])
+        self.assertEqual(calls(route, "hasConsistentDisplay", "(Ljava/lang/Object;ILjava/lang/Object;I)Z"),
+                         [(route, "displayPair", pair)])
+        self.assertEqual(calls(route, "hasFreshDisplayDistance", "(Ljava/lang/Object;Ljava/lang/Object;)Z"),
+                         [(route, "freshDisplayDecimal", "(Ljava/lang/Object;Ljava/lang/Object;)J")])
+        self.assertEqual(calls(route, "freshDisplayDecimal", "(Ljava/lang/Object;Ljava/lang/Object;)J"),
+                         [(route, "fields", fields), (route, "decimal", decimal)])
+        # Rust compiles all legal item tags when the access table is first
+        # requested. Each live field and truncated traversal still calls the
+        # consuming JNI operation; no naked integer getter is a substitute.
+        self.assertEqual(calls(route, "readers", "()[I"), [(dc.WIRELESS, "evaluate", evaluate)])
+        scan = calls(route, "fields", fields)
+        access = {(route, "readers", "()[I"), (route, "reader", "([III)I"),
+                  (route, "accepts", "(II)Z")}
+        self.assertEqual([t for t in scan if t[0] == dc.WIRELESS or t in access],
+                         [(route, "readers", "()[I"), (route, "reader", "([III)I"),
+                          (route, "accepts", "(II)Z")] + [(dc.WIRELESS, "evaluate", evaluate)] * 2)
+        self.assertLess(scan.index((route, "readers", "()[I")),
+                        scan.index((route, "item", "(Ljava/lang/Object;I)Ljava/lang/Object;")))
+        if app == "HKMC_DiPO":
+            self.assertEqual(calls(route, "displayFacts", "(IJI)I"), [(dc.WIRELESS, "evaluate", evaluate)])
+            self.assertIn((route, "displayFacts", "(IJI)I"),
+                          calls(route, "isConsistentValueAndUnit", "(ILjava/lang/String;I)Z"))
+        else:
+            self.assertNotIn(("displayFacts", "(IJI)I"), img.classes[route].methods)
+
     def test_final_dexes_reference_no_pruned_class(self):
         out = Path(os.environ["DANPUNG_CHAIN_OUT"])
         receipt = json.loads((out / "chain-receipt.json").read_text(encoding="utf-8"))["stages"]
@@ -1563,7 +1913,30 @@ class ChainOutputTest(unittest.TestCase):
             self.assertFalse(dropped_methods & {f"{d}->{n}{p}" for d, n, p in img.method_ids}, app)
             if app in dc.STATIC_HELPERS:
                 self.assertTrue(dropped_methods, app)
+            if app in ("HKMC_GPM", "HKMC_DiPO"):
+                hooks = img.classes["Lkr/danpung/usbexisting/MapActions;"].methods
+                for name, signature, role in (
+                        ("service", "(Ljava/lang/Object;)V", "HKMC_GPM"),
+                        ("registerGpmInput", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Class;[I)[I", "HKMC_GPM"),
+                        ("attachCarPlayInput", "(Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/Object;)V", "HKMC_DiPO"),
+                        ("knob", "(Ljava/lang/Object;)I", "HKMC_DiPO"),
+                        ("cpEnded", "(Ljava/lang/Object;)V", "HKMC_DiPO")):
+                    self.assertEqual((name, signature) in hooks, app == role, (app, name))
+                self.assertIn(("stop", "(Ljava/lang/Object;)V"), hooks)
+                self.assertIn(("key", "(Ljava/lang/Object;IIIZ)Z"), hooks)
+                prefix = "Lkr/danpung/usbexisting/MapActions$"
+                local, foreign = ("Gpm", "Dipo") if app == "HKMC_GPM" else ("Dipo", "Gpm")
+                self.assertIn(prefix + "Link;", img.classes)
+                self.assertIn(prefix + local + ";", img.classes)
+                self.assertFalse([d for d in img.types if d.startswith(prefix + foreign)], app)
             if app in ("HKMC_GPM", "HKMC_DiPO", "PhoneProjection", "Iap2ServerApp"):
+                policy = img.classes[dc.WIRELESS].methods
+                short = [method for (name, signature), method in policy.items()
+                         if name == "decide" and signature in ("(II)I", "(III)I", "(IIII)I", "(IIIII)I")]
+                self.assertTrue(short, app)
+                for method in short:
+                    dispatch = [ref for _, _, ref in dv._iter_method_ops(img, method.code_off)[1]]
+                    self.assertEqual(dispatch, [(dc.WIRELESS, "decide", "(IIIIIJJ)I")], app)
                 prefix = "Lkr/danpung/usbexisting/DanpungExistingAp"
                 ap = img.classes[prefix + ";"]
                 names = {name for name, _ in ap.methods}
@@ -1591,6 +1964,8 @@ class ChainOutputTest(unittest.TestCase):
                     self.assertIn("snapshotBinding", names)
                 for method in ("sendIapSettings", "builtInIap2", "builtInCredentials", "builtInChannel"):
                     self.assertEqual(method in names, app == "Iap2ServerApp", (app, method))
+                for method in ("ppDevices", "ppResumeName", "resolvePpSwitch", "latchPpSwitchBroken"):
+                    self.assertEqual(method in names, app == "PhoneProjection", (app, method))
                 for method in ("builtInConnectivity", "dipoWifiIdle"):
                     self.assertEqual(method in names, app == "HKMC_DiPO", (app, method))
                 self.assertEqual("Lkr/danpung/usbexisting/IapNativeHealth;" in img.types,
@@ -1616,20 +1991,14 @@ class ChainOutputTest(unittest.TestCase):
                     self.assertTrue(any(t[:2] == ("Lkr/danpung/usbexisting/IapNativeHealth;", "begin") for t in output))
                     self.assertFalse(any(t[0] == "Lkr/danpung/usbexisting/IapNativeHealth;" for _, _, t in calls))
             if app in ("HKMC_DiPO", "Iap2ServerApp"):
-                route = img.classes["Lkr/danpung/DanpungCpRoute;"]
-                facts = route.methods["displayFacts", "(IJI)I"]
-                calls = [target for _, _, target in dv._iter_method_ops(img, facts.code_off)[1]]
-                # The packed decimal and its precision cross the full-width JNI path.
-                proto = "(IIII[IJJ)J"
-                self.assertEqual([call for call in calls if call[0] == dc.WIRELESS],
-                                 [(dc.WIRELESS, "evaluate", proto)], app)
-                policy = img.classes[dc.WIRELESS]
-                dispatch = policy.methods["evaluate", proto]
-                via = [target for _, _, target in dv._iter_method_ops(img, dispatch.code_off)[1]]
-                self.assertIn((dc.WIRELESS, "nativeEvaluate", proto), via, app)
-                self.assertIn(("nativeEvaluate", proto), policy.methods, app)
-                self.assertTrue({"hasConsistentDisplay", "hasFreshDisplayDistance"}
-                                <= {name for name, _ in route.methods})
+                # Both APKs check paired fields from one message. Only DiPO
+                # also renders standalone values, so iAP2 drops displayFacts.
+                images = [img]
+                if (out / "neev040-port").is_dir():
+                    images.append(dv.DexImage((out / "neev040-port/dex" / (app + ".dex")).read_bytes()))
+                for generation, image in enumerate(images, start=39):
+                    with self.subTest(application=app, generation=generation):
+                        self.check_cp_distance_dispatch(image, app)
             self.assertNotIn("Lkr/danpung/DanpungTbtClient;", img.types)
             carriers = {c for c, cls in img.classes.items() if ("nativePrimaryTbt", "(IIIIIIIII)I") in cls.methods}
             bridge = {"HKMC_GPM": "DAaBridge", "HKMC_DiPO": "DCarPlayBridge"}.get(app)
@@ -1669,7 +2038,7 @@ class ChainOutputTest(unittest.TestCase):
                 self.assertFalse(any("dnative/DLanes" in t for t in img.types))
                 self.assertEqual({t for t in pruned if "dnative/DLanes" in t},
                                  {f"Lkr/danpung/dnative/DLanes{n};" for n in
-                                  ("Bridge", "Bridge$Platform", "Bridge$1", "Codec")})
+                                  ("Bridge", "Bridge$Platform", "Codec")})
 
 
 if __name__ == "__main__":

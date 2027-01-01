@@ -121,6 +121,7 @@ impl Sample<'_> {
     }
 
     /// Returns [DCC4 operation, expected car word or packed (current, goal), next level].
+    #[cfg(any(not(target_os = "android"), test))]
     pub(super) fn plan(&self, pair: Pair, target: i32) -> Result<[i32; 3], i32> {
         self.plan_from(pair, target, self.level(pair))
     }

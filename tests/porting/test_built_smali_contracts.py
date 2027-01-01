@@ -25,22 +25,22 @@ class BuiltSmaliContractsTest(unittest.TestCase):
         lanes = built_smali_dir("kr-lanes") / "kr/danpung"
         bridge = (lanes / "dnative/DLanesBridge.smali").read_text(encoding="utf-8")
         native = re.findall(r"^\.method private static native (\S+)$", bridge, re.M)
-        self.assertCountEqual(native, ["nativeAbiVersion()I", "nativeEncodeLane([BIIII)Z",
-                                       "nativeRecolourFrame([BIIZ[B)I", "nativeAaStepHint(III)I",
-                                       "nativeEncodeAaFrame([BII[B)Z", "nativeEncodeCpFrame([B[I[I[I[I)I",
-                                       "nativeStockDirections([B)I", "nativeRenderJunction([BI)Z",
-                                       "nativeCompareJunction(IIIIIIII)I", "nativeCpExits([I)I",
-                                       "nativeCpLane([B[I)I", "nativeStockState(I[BIJ)I",
-                                       "nativeLaneEstimate(I[B[IJJ)I", "nativeCpJunction([I[I)I",
-                                       "nativeTunnelMotion([IIIJJ)I", "nativeLaneInfo([B[B[I)I",
-                                       "nativeLaneData(II[B[B)I", "nativeCpAngles(II[I[I[I)Z",
-                                       "nativeGuidance(I[IJJ)I"])
+        self.assertCountEqual(native, [
+            "nativeAbiVersion()I",
+            "nativeFrames(I[B[B[IIIII)I",
+            "nativeTiming(II[B[IIJJ)I",
+            "nativeEncodeCpFrame([B[I[I[I[I)I",
+            "nativeCpJunction([I[I)I",
+            "nativeCpAngles(II[I[I[I)Z",
+            "nativeGuidance(I[IJJ)I",
+        ])
         self.assertTrue((lanes / "dnative/DLanesCodec.smali").is_file())
-        helper = "kr/danpung/dnative/NativeFiles.smali"
-        lane_code = (built_smali_dir("kr-lanes") / helper).read_bytes()
-        owner_code = (built_smali_dir("kr-projection-owner") / helper).read_bytes()
-        self.assertEqual(lane_code, owner_code)
-        self.assertFalse((built_smali_dir("kr-projection-delete") / helper).exists())
+        for suffix in ("", "$Health", "$Store"):
+            helper = "kr/danpung/dnative/NativeFiles" + suffix + ".smali"
+            lane_code = (built_smali_dir("kr-lanes") / helper).read_bytes()
+            owner_code = (built_smali_dir("kr-projection-owner") / helper).read_bytes()
+            self.assertEqual(lane_code, owner_code)
+            self.assertFalse((built_smali_dir("kr-projection-delete") / helper).exists())
         owner = built_smali_dir("kr-projection-owner") / "com/ev6/cpwl/DanpungProjectionOwner.smali"
         self.assertNotIn("persist.danpung.cp.skip_usb_reset", owner.read_text(encoding="utf-8"))
 
@@ -225,7 +225,28 @@ class BuiltSmaliContractsTest(unittest.TestCase):
         self.assertEqual(fields(proto)["POWER"], 0x15200510)
         self.assertEqual(fields(proto)["PAIR_AUTO"], 5)
         self.assertEqual(fields(proto)["PAIR_POWER"], 14)
-        self.assertIn("evaluateHealthGuard", (cpc / "CpLayoutDiag.smali").read_text(encoding="utf-8"))
+        diag = (cpc / "CpLayoutDiag.smali").read_text(encoding="utf-8")
+        def method(name):
+            return next(body for body in diag.split(".end method")
+                        if re.search(r"(?m)^\.method [^\n]+ " + name + r"\(", body))
+
+        event = method("event")
+        self.assertIn("0x306", event)  # 774, layout/session.rs
+        self.assertIn("Lkr/danpung/usbexisting/WirelessPolicy;->evaluate(IIII[IJJ)J", event)
+        for caller in ("markGuardTripped", "retryGuardWhenIdle"):
+            self.assertIn("->event(IIIJJ)Z", method(caller), caller)
+
+        # Pre-SETUP and ordinary session finishes share a single Rust
+        # transaction. Check the call and event number in the built DEX.
+        pre = method("recordPreSessionFailure")
+        self.assertEqual(fields(cpc / "CpLayoutDiag.smali")["PRE_SETUP"], 4)
+        self.assertIn("->sessionOut(ILkr/danpung/cpc/ThemeChannels;JIIJ)Z", pre)
+        self.assertRegex(pre, r"const/4 (v\d+), 0x4\b(?s:.*?)invoke-static/range \{\1 \.\.")
+        session = method("sessionOut")
+        self.assertIn("0x373", session)  # 883, snapshot plan
+        self.assertIn("Lkr/danpung/usbexisting/WirelessPolicy;->decide(IIII)I", session)
+        self.assertIn("0x309", session)  # 777, layout/session.rs::observe
+        self.assertIn("Lkr/danpung/usbexisting/WirelessPolicy;->evaluate(IIII[IJJ)J", session)
 
 
 if __name__ == "__main__":

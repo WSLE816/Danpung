@@ -42,9 +42,10 @@ mod session_order;
 pub mod stream_keys;
 mod climate_frame;
 use climate_frame::native_climate_frame;
+use vehicle::frame::native_vehicle_frame;
 mod vehicle;
 mod vehicle_codec;
-use vehicle_codec::{native_opack_decode, native_opack_encode};
+use vehicle_codec::{native_opack_decode, native_opack_encode, view::native_opack_view};
 
 use core::{
     ffi::c_void,
@@ -526,12 +527,11 @@ unsafe extern "system" fn native_climate_layout(
 }
 
 /// The existing 16 IONIQ 5 views, ordered and licensed by
-/// toolchain/native-features/cp_demo.py. Copy once into the exact response
-/// buffer only upon a phone request. No expansion, allocation or file I/O.
+/// toolchain/native-features/cp_demo.py. Expand each verified 4 KiB page
+/// into the response only on demand, without a full-size temporary or file I/O.
 unsafe extern "system" fn native_demo_archive(
     env: JniEnv, _: *mut c_void, generation: i32, out: *mut c_void,
 ) -> i32 {
-    static ARCHIVE: &[u8] = include_bytes!("vehicle-images.zip");
     if generation == 0 {
         return -1;
     }
@@ -543,11 +543,7 @@ unsafe extern "system" fn native_demo_archive(
     let Ok((_frame, array)) = (unsafe { JniLocalFrameGuard::with_bytes(&env, out) }) else {
         return -1;
     };
-    if array.length() == ARCHIVE.len() as i32 && array.write(0, ARCHIVE).is_ok() {
-        array.length()
-    } else {
-        -1
-    }
+    vehicle::images(&array).unwrap_or(-1)
 }
 
 /// The consumer runs on a Java daemon. OEM callbacks never call into the VM.
@@ -1016,10 +1012,12 @@ d_kitkat_rt::jni_registry! {
         (native_panel_event, "nativePanelEvent", "(II)I"),
         (native_demo_archive, "nativeDemoArchive", "(I[B)I"),
         (native_climate_layout, "nativeClimateLayout", "([BII)I"),
-        (native_opack_decode, "nativeOpackDecode", "([B)[I"),
+        (native_opack_decode, "nativeOpackDecode", "([B[I)[I"),
         (native_opack_encode, "nativeOpackEncode", "([I[B)[B"),
         (native_vehicle, "nativeVehicle", "(IIII[IJJ)I"),
         (native_climate_frame, "nativeClimateFrame", "(I[I[BJ)I"),
+        (native_vehicle_frame, "nativeVehicleFrame", "(I[BII[IJ)I"),
+        (native_opack_view, "nativeOpackView", "(I[I[B)[B"),
     ],
     "kr/danpung/dnative/DIap2Bridge", iap2_methods, IAP2_ROWS => [
         (native_iap2_abi_version, "nativeAbiVersion", "()I"),
@@ -1027,7 +1025,7 @@ d_kitkat_rt::jni_registry! {
         (native_unbind_iap2_session, "nativeUnbindIap2Session", "()V"),
     ],
 }
-const _: () = assert!(CP_ROWS == 23 && IAP2_ROWS == 3);
+const _: () = assert!(CP_ROWS == 25 && IAP2_ROWS == 3);
 
 /// # Safety
 /// Dalvik이 호출하며 vm은 이 스레드의 JavaVM이어야 한다.

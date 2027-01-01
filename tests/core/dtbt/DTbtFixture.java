@@ -51,7 +51,41 @@ public final class DTbtFixture {
         return ClusterProbe.check(h, Handle.class, Wrapper.class, service, Object.class);
     }
 
-    static final class Record implements TbtFrame.Sink {
+    // This seven-kind display is only a host fixture. The production
+    // observer validates the exact same bytes and never submits a frame.
+    static boolean map(int kind, byte[] payload, Record sink) {
+        if (!TbtFrame.validate(kind, payload)) return false;
+        if (sink == null) return true;
+        ByteBuffer b = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN);
+        switch (kind) {
+            case TbtFrame.TBT:
+                float direction = b.getFloat(8), distance = b.getFloat(12);
+                sink.turn(b.getInt(0), b.getInt(4), direction, distance, b.getInt(16),
+                        b.getInt(20), b.getInt(24), b.getInt(28), b.getInt(32));
+                return true;
+            case TbtFrame.LANE:
+                sink.lanes(payload.clone());
+                return true;
+            case TbtFrame.REMAIN:
+                sink.remain(b.getInt(), b.getInt(), b.getInt(), b.getInt());
+                return true;
+            case TbtFrame.CLU14:
+                sink.junction(b.getInt(), b.getInt(), b.getInt(), b.getInt(), b.getInt());
+                return true;
+            case TbtFrame.TRAP:
+                int[] fields = new int[ClusterProbe.TRAP_FIELDS.length];
+                b.asIntBuffer().get(fields);
+                sink.trap(fields);
+                return true;
+            case TbtFrame.TURNS:
+                sink.turns(payload.clone());
+                return true;
+            case TbtFrame.AA: return true;
+            default: return false;
+        }
+    }
+
+    static final class Record {
         int writes;
         public void turn(int a,int b,float c,float d,int e,int f,int g,int h,int i) {
             check(a == 1 && b == 2 && c == -3.5f && d == 4.25f && e == 5 && f == 6 && g == 7 && h == 8 && i == 9);
@@ -126,7 +160,7 @@ public final class DTbtFixture {
         ByteArrayOutputStream stream = new ByteArrayOutputStream();
         for (int i = 0; i < values.length; i++) {
             int kind = Math.min(i + 1, 7);
-            check(TbtFrame.map(kind, values[i], rec));
+            check(map(kind, values[i], rec));
             stream.write(request(kind, i + 1, values[i]));
         }
         check(rec.writes == 63 && (lane[0] & 255) == 241 && (values[5][0] & 255) == 242);

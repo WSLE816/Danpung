@@ -33,6 +33,8 @@
 
 [적용 여부 판정](../../src/d-native/crates/d-core/src/ctl/livepatch/integrity.rs)은 NEMESIS 실행 파일에서 버전을 읽는다. 1.17.4는 패키지별 `status`에서 해당 대상의 상태를 확인한다. [1.18.0](https://github.com/xwtk/hmg_nemesis/blob/v1.18.0/NEMESIS%20Source/native/livepatch.c#L587-L615)은 `entries`의 파일·패치 대상을 대조하며, 업그레이드 전에 쓰던 `status`는 판정에서 제외한다. 등록 목록에서 단풍 대상이 빠졌거나 읽기 어려우면 단독 적용 성공을 표시하지 않는다. 두 버전 모두 마운트 보고, LivePatch 표의 경로와 지문, 실제 생성 파일을 별도로 확인한다.
 
+**1.0.5 개발판의 순정 변환기 대조**. [NEMESIS 1.18의 커밋 처리](https://github.com/xwtk/hmg_nemesis/blob/v1.18.0/NEMESIS%20Source/native/livepatch.c#L3739-L3763)는 출력이 순정과 같으면 해당 출력을 지우고 표에서 행을 뺀다. 단풍의 `libCarPlayUtils.so`에 이 규칙이 적용되면 원래 21개 중 패치 20개를 `live=20/20 out=20/20`으로, 변환기는 `stock_kept=CarPlayUtils`로 따로 표시한다. 직접 설치한 파일과 순정 보관 경로를 가리키는 정확한 NEMESIS 링크만 검사한다. 단독 등록과 출력 부재, 변경 없는 변환기 규칙, 실제 파일의 크기·SHA-256이 모두 맞아야 한다. 상태 행이 남아 있거나 출력을 바꾸는 어댑터가 필요한 경우, 공동 소유나 확인 실패 시에는 제외하지 않는다. 1.17.4의 생성 파일과 적용 판정은 유지한다.
+
 가령 `mounted=5/13`, `farmed=8/8`이면 적용 확인은 13개, 미확인은 8개다. 손상 여부는 이 숫자만으로 알 수 없다. **진단 → 무결성** 또는 **기록 → USB 저장**을 실행하면 문제가 있는 구성품의 상태와 내용을 따로 확인할 수 있다. 상시 기록은 필요하지 않다.
 
 - [개별 확인](../../src/d-native/crates/d-core/src/ctl/livepatch/integrity/visibility.rs)에서 `same`은 두 경로가 같은 파일을 가리키고, `equal`은 비교한 내용이 같다는 뜻이다. `different`는 크기 또는 내용이 다름을 뜻한다. `unknown`과 `unreadable`은 판단 보류다. 현재 진단 프로세스가 볼 수 있는 파일만 확인하므로 이미 실행된 앱의 코드는 별도로 확인해야 한다.

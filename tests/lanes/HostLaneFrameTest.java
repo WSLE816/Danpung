@@ -5,6 +5,7 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Random;
 import kr.danpung.dnative.HostLaneLibrary;
+import kr.danpung.dnative.DLanesCodec;
 import kr.danpung.dnative.LaneReference;
 import kr.danpung.NavigationMessageTest.Wire;
 
@@ -53,27 +54,32 @@ public final class HostLaneFrameTest {
         }
         int hint = status == null || status.length == 0 ? 0 : (status[0] >>> 24) & 15;
         byte[] out = in.clone();
-        if (!LaneReference.encodeCpFrame(out, metadata, hint)) return DanpungLane.clearFrame(in);
+        if (!LaneReference.encodeCpFrame(out, metadata, hint)) return LaneReference.clearFrame(in);
         return Arrays.equals(in, out) ? null : out;
     }
 
-    private static byte[] savedAa(DanpungNav.Step step) {
-        if (step.laneOverflow || step.lanes.size() > 16) return null;
-        byte[] out = DanpungLane.clearFrame(null);
-        if (step.lanes.isEmpty()) return out;
+    private static byte[] savedAa(DanpungNav.Snapshot step) {
+        if (step.detail(0,6)<0 || step.laneCount(0) > 16) return null;
+        byte[] out = LaneReference.clearFrame(null);
+        if (step.laneCount(0) == 0) return out;
+        // This oracle uses the raw shape and flags, never the projected tokens.
+        java.nio.IntBuffer fields = step.laneFields(0);
         java.io.ByteArrayOutputStream rows = new java.io.ByteArrayOutputStream();
-        for (DanpungNav.Lane lane : step.lanes) {
-            rows.write(lane.directions.size());
-            for (DanpungNav.Direction d : lane.directions) {
-                if (!d.known()) return null;
-                rows.write((!d.hasRecommendation ? 0 : d.recommended ? 0x20 : 0x10) | d.shape);
+        for (int lane = 0; lane < step.laneCount(0); lane++) {
+            int size = fields.get();
+            rows.write(size);
+            for (int i = 0; i < size; i++) {
+                int shape = fields.get(), flags = fields.get();
+                if ((flags & 2) == 0 || shape < 1 || shape > 9) return null;
+                rows.write(((flags & 4) == 0 ? 0 : (flags & 1) != 0 ? 0x20 : 0x10) | shape);
             }
         }
-        return LaneReference.encodeAaFrame(rows.toByteArray(), step.type(), true, true, out) ? out : null;
+        if (fields.hasRemaining()) throw new AssertionError("unexpected tail");
+        return LaneReference.encodeAaFrame(rows.toByteArray(), step.type(0), true, true, out) ? out : null;
     }
 
     private void carPlay() {
-        byte[] f = DanpungLane.clearFrame(null);
+        byte[] f = LaneReference.clearFrame(null);
         f[1] = 1;
         f[2] = 7;
         int[] flag = {DanpungLane.ARROW_HIGHLIGHT};
@@ -135,8 +141,8 @@ public final class HostLaneFrameTest {
                 if (j == count - 1 && i % 13 == 0) add(lane, INVALID[i % INVALID.length], 1);
                 lanes[j] = lane.bytes();
             }
-            DanpungNav.Step step = NavigationMessageTest.laneStep(i % 55, lanes);
-            record(reference ? savedAa(step) : DanpungNavBridge.frame(step));
+            DanpungNav.Snapshot step = NavigationMessageTest.laneStep(i % 55, lanes);
+            record(reference ? savedAa(step) : DanpungNavBridge.frame(step,0));
         }
     }
 
@@ -151,6 +157,43 @@ public final class HostLaneFrameTest {
     // 순정 표시 직후 첫 전화 프레임이 도착하기 전까지 정확히 한 번만 빈 화면을 보낸다.
     // AA와 CP가 이미 차선을 표시하는 중에는 새 순정 콜백이 그 화면을 지우면 안 된다.
     private static void handoff() {
+        long clock = 123456789012345678L;
+        String primary = "1;" + clock + ";1;3;" + (clock-1)
+                + ";111111;222222;333333;444444;555555;0;1000000000";
+        String last = primary.replace(";3;", ";0;");
+        int[] both = DanpungGuide.phones(primary, last, clock);
+        if (primary.length()!=91 || both==null || both[9]!=1 || both[10]!=3
+                || DanpungGuide.time(both,4)!=clock-1 || DanpungGuide.time(both,6)!=clock)
+            throw new AssertionError("both full KitKat properties must fit, including 64-bit claims");
+        int[] cp = DanpungGuide.phones(primary+"!", primary, clock);
+        if (cp==null || cp[9]!=2 || cp[1]!=0 || cp[8]!=0)
+            throw new AssertionError("oversized primary property must not hide the second");
+        int[] old = DanpungGuide.phones(primary, null, clock+15000);
+        if (old==null || DanpungGuide.phones(primary, null, clock+15001)!=null || old[9]!=1)
+            throw new AssertionError("snapshot deadline and independent ownership");
+        for (String key : new String[]{DanpungGuide.KEY_AA, DanpungGuide.KEY_CP}) {
+            for (int age : new int[]{0, 1, 199, 201}) {
+                HostStockLanesTest.Cluster c = HostStockLanesTest.reset(false);
+                byte[] f = HostStockLanesTest.lane(3);
+                DanpungLane.naviDataGate(c, f, false);
+                if (DanpungGuide.phones(android.os.SystemProperties.get(DanpungGuide.KEY_AA, ""),
+                        android.os.SystemProperties.get(DanpungGuide.KEY_CP, ""), android.os.SystemClock.T) != null)
+                    throw new AssertionError("seed empty");
+                android.os.SystemClock.T += age;
+                HostStockLanesTest.phone(key, 2, 0);
+                if (age == 201) {
+                    android.os.SystemClock.T++;
+                    HostStockLanesTest.phone(key.equals(DanpungGuide.KEY_AA)
+                            ? DanpungGuide.KEY_CP : DanpungGuide.KEY_AA, 0, 0);
+                }
+                DanpungLane.projForTest = Boolean.TRUE;
+                if (DanpungLane.naviParserGate(c, f, true) != null)
+                    throw new AssertionError("cached hint erased phone lanes " + key + " age " + age);
+                android.os.SystemProperties.set(key, "");
+                if (DanpungLane.naviDataGate(c, f, true) != null)
+                    throw new AssertionError("retired stock blank after handover");
+            }
+        }
         for (String key : new String[]{DanpungGuide.KEY_AA, DanpungGuide.KEY_CP}) {
             for (boolean shown : new boolean[]{false, true}) for (int phone : new int[]{-1, 0, 2}) {
                 HostStockLanesTest.Cluster cluster = HostStockLanesTest.reset(false);
@@ -173,13 +216,30 @@ public final class HostLaneFrameTest {
         HostLaneLibrary library = new HostLaneLibrary(args[0]);
         library.enable(false);
         byte[] original = HostStockLanesTest.lane(1);
-        if (DanpungLane.encodeCp(original, new int[] {0x10300}, null, null, null) != null
+        if (DLanesCodec.arrivalFrame(3) != null || DanpungLane.clearFrame(null) != null || DanpungLane.encodeCp(original, new int[] {0x10300}, null, null, null) != null
                 || DanpungLegacyLanes.parse("0102010000").valid)
             throw new AssertionError("missing module must not synthesize a frame");
         String reference = new HostLaneFrameTest(true).run();
         library.expect(false);
         if (!EXPECTED.equals(reference)) throw new AssertionError("r3 reference " + reference);
         library.enable(true);
+        for (int symbol = -1; symbol < 512; ++symbol) {
+            byte[] expected = symbol == 0 ? new byte[]{(byte)242,0}
+                    : symbol == 3 || symbol >= 112 && symbol <= 114
+                    ? new byte[]{(byte)242,1,(byte)symbol,0,0} : null;
+            byte[] result = DLanesCodec.arrivalFrame(symbol);
+            if (!Arrays.equals(expected,result)) throw new AssertionError("arrival " + symbol);
+            if (result != null) {
+                result[0]=0;
+                if (!Arrays.equals(expected,DLanesCodec.arrivalFrame(symbol)))
+                    throw new AssertionError("reused Binder frame " + symbol);
+            }
+        }
+        for (int size : LENGTHS) {
+            byte[] in = new byte[size];
+            if (!Arrays.equals(DanpungLane.clearFrame(in), LaneReference.clearFrame(in)))
+                throw new AssertionError("blank length " + size);
+        }
         String nativeResult = new HostLaneFrameTest(false).run();
         library.expect(true);
         if (!reference.equals(nativeResult)) throw new AssertionError(reference + " != " + nativeResult);

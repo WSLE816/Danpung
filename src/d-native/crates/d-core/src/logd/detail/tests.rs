@@ -3,6 +3,52 @@ use super::super::glob::replace_all;
 use super::*;
 
 #[test]
+fn ev_selection_is_not_copied_to_driving_logs() {
+    use crate::logd::BasicFilter;
+    let dir = std::env::temp_dir().join(format!("dcore-ev-private-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut basic = BasicFilter::open(&dir, &Start::default()).unwrap();
+    let mut detail = DetailFilter::open(&dir, &Start::default()).unwrap();
+    for body in [
+        "NaviConfig: sendNearChargingStation name: evcanary",
+        "NaviConfig: NearGasStation addr = evcanary",
+        "CarPlayService: [ CarPlayService ] requestUI() : maps:?q=evcanary",
+        "CarPlayService: [ CarPlayService ] requestUI() : maps://?q=evcanary",
+        "TccCarPlay: requestUI maps:?q=evcanary",
+        "TccCarPlay: [TccCarPlay] TccCarPlay_RequestUI() : url(https://maps.apple.com/directions?destination=evcanary&mode=driving)",
+        "CarPlayService: [ CarPlayService ] requestUI() : HTTPS://MAPS.APPLE.COM/directions?destination=evcanary",
+        "TccCarPlay: /directions?destination=evcanary",
+        "CarPlayService: requestUI nmap://search?query=evcanary&appname=kr.danpung.manager",
+        "TccCarPlay: [TccCarPlay] TccCarPlay_RequestUI() : url(KAKAOMAP://search?q=evcanary)",
+        "TccCarPlay: requestUI comgooglemaps://?daddr=evcanary&directionsmode=driving",
+        "TccCarPlay: /search?query=evcanary",
+        "TccCarPlay: /search?q=evcanary",
+        "TccCarPlay: ?daddr=evcanary",
+        "AAProjection: geo:0,0?q=evcanary",
+        "DanpungClimate: lab_station=657663616e617279",
+    ] {
+        let row = format!("01-31 12:34:56.001 19 22 I {body}");
+        basic.feed_line(row.as_bytes()).unwrap();
+        detail.feed_line(row.as_bytes()).unwrap();
+        for file in ["events.txt", "navlog.txt", "detail.txt"] {
+            let exported = export_line(file, row.as_bytes());
+            assert!(!has(&exported, b"evcanary") && !has(&exported, b"657663616e617279"));
+        }
+    }
+    assert_eq!(basic.finish(None), 0);
+    assert_eq!(detail.finish(None), 0);
+    for entry in fs::read_dir(&dir).unwrap() {
+        let file = entry.unwrap().path();
+        if file.is_file() {
+            let data = fs::read(&file).unwrap();
+            let rows = String::from_utf8_lossy(&data);
+            assert!(!rows.contains("evcanary") && !rows.contains("657663616e617279"), "{file:?}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn full_row_scans_match_the_original_at_every_boundary() {
     let verify = |s: &[u8]| {
         assert_eq!(contains_hex_pairs(s, 6), any_at(s, d6_at));
@@ -712,6 +758,20 @@ fn volume_gate_edges_survive_a_burst_with_known_reasons_only() {
     ]);
 }
 
+#[test]
+fn only_typed_session_guidance_outcomes_reach_usb() {
+    volume_rows("cpnavgain", &[
+        "ev=0 level=-1", "ev=1 level=100", "ev=2 level=-1", "ev=3 level=25", "ev=3 level=50",
+        "ev=1 level=100 store=0", "ev=1 level=25 store=1", "ev=3 level=50 store=2",
+        "ev=3 level=50 store=3", "ev=2 level=-1 store=0",
+    ], &[
+        "ev=0 level=-1 store=1", "ev=1 level=25 store=4", "ev=3 level=50 store=2 name=privatecanary",
+        "ev=3 level=50 store=", "ev=3 level=50 store=-1", "ev=3 level=50 store=0 store=0",
+        "ev=0 level=25", "ev=3 level=24", "ev=2 level=100", "ev=1 level=101", "ev=4 level=-1",
+        "ev=3 level=50 name=privatecanary", "ev=3 level=", "ev=1", "",
+    ]);
+}
+
 /// TD-067. 음악 막대를 끌 때마다 한 줄이 남고 범위를 벗어난 값, 빠지거나 덧붙은 항목은 통과하지 않는다.
 #[test]
 fn volume_slider_rows_survive_a_burst_within_their_ranges() {
@@ -1071,6 +1131,26 @@ fn diag_rows() {
         b"aacompact v=1 seq=3 vid=800x480 reg=800x480 surf=1x2 dpi=160"
     )
     .is_some());
+}
+
+#[test]
+fn only_an_exact_checked_record_can_reuse_the_envelope() {
+    let head = b"DanpungTheme";
+    let canonical = b"DanpungTheme: maptheme v=1 seq=7";
+    let fields: [&[u8]; 3] = [b"maptheme", b" ", b"v=1 seq=7"];
+    let unchanged = probe_line(canonical, head, fields);
+    assert!(matches!(unchanged, Cow::Borrowed(_)));
+    for raw in [
+        b"Phone: maptheme v=1 seq=7".as_slice(),
+        b"DanpungTheme:  maptheme v=1 seq=7",
+        b"DanpungTheme: maptheme v=1 seq=71",
+        b"DanpungTheme: maptheme v=1 seq=7 private=canary",
+        b"DanpungTheme: maptheme v=1 seq=",
+    ] {
+        let cleaned = probe_line(raw, head, fields);
+        assert!(matches!(cleaned, Cow::Owned(_)));
+        assert_eq!(cleaned.as_ref(), canonical);
+    }
 }
 
 #[test]

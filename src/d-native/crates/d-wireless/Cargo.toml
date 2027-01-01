@@ -10,6 +10,7 @@ name = "DWireless"
 crate-type = ["cdylib"]
 
 [dependencies]
+d-climate-wire = { path = "../d-climate-wire" }
 d-common = { path = "../d-common" }
 d-kitkat-rt = { path = "../d-kitkat-rt" }
 

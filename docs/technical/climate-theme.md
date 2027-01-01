@@ -203,6 +203,10 @@ CarPlay에서 [Rust 차량 상태 처리](../../src/d-native/crates/d-carplay/sr
 
 AA 공조 채널 13의 [Rust 구현](../../src/d-native/crates/d-aa/src/control/mod.rs)이 레이아웃과 기능 선언, 요청 검증, 구독 갱신 시점, 속성값 변환, 쓰기·확인 순서와 응답 인코딩을 맡는다. [Java 수신기](../../src/kr-lanes/DanpungCarControl.java)는 Android 세션, 원문 메시지 큐, 시계와 입출력을 관리한다. 매 쓰기 직전에 화면과 채널을 확인하고 공조 브리지와 차량 서비스에서 권한 및 주행 규제를 다시 검사한다.
 
+개발판의 [채널 13 브리지](../../src/kr-lanes/DanpungCcProto.java)는 GPM 콜백에서 쓰는 필드와 패킷만 다룬다. AA의 속성 번호와 좌석 영역, 변경 기록은 [libDAA의 속성 표](../../src/d-native/crates/d-aa/src/control/catalog.rs)를 공유한다. [독립 시험 어댑터](../../tests/climate/AaCodecProbe.java)는 같은 JNI를 사용하며 설치 DEX에서 제외한다.
+
+카메라 상태를 질의하는 동안 같은 화면에서 통화가 시작되거나 창이 가려질 수 있다. [전송 조건](../../src/d-native/crates/d-aa/src/control/receipts.rs)은 조회 전후에 수집한 두 번의 창·통화 관측이 모두 유효해야 통과한다. EV 목적지 전송은 대기를 마친 뒤에도 같은 화면, 같은 채널, 유효한 개발 모드와 요청 번호를 확인한다. [최종 전달 기한](../../src/d-native/crates/d-wireless/src/map_actions.rs) 1,200ms는 사용자가 선택한 10초 대기 후 전송을 시작하는 시점부터 계산한다.
+
 일반 기록을 꺼도 [오류 기록기](incident-logs.md)가 동작할 때에는 반복 구독과 처리 실패를 알리는 숫자 신호가 남는다. 사용자가 설정한 공조 배치와 기존의 일시 중지 조건은 유지한다. 공조 신호 외에 영상 재시작도 별도로 감지한다.
 
 ### 물리 패널과 휴대전화의 상태 일치
@@ -391,8 +395,9 @@ Android Auto의 각 서비스 채널은 독립된 메시지 타입 네임스페�
    - `0.9.2`의 `DanpungCarControl.listen()`은 새 `0x8003`을 받을 때마다 `heardPair` 배열을 통째로 교체했다. 그 결과 공조 15개 구독이 증발해 `diagLOk=1`(`IGNITION_STATE`만 남음)이 되었고, 차량 공조는 실제로 23건 중 22건 움직였음에도 스마트폰으로 회신되는 `0x8005`가 0건이 되어 AA의 낙관적 UI가 ~2.0~2.5초 뒤 초기값으로 되돌아갔다.
    - `0.9.3`부터 도입되어 `DCC4`에서 확장된 `upsertHeard()`가 최대 **21슬롯**(기본 속성 18개, 단위, 시동, 풍향 목록)에 신규·재구독 항목을 병합하며, 새로 들어온 항목만 `toldStatus=0`으로 초기화해 즉시 `0x8005`를 확인 송신하고 기존 구독은 그대로 보존한다([DanpungCarControl.java](../../src/kr-lanes/DanpungCarControl.java)).
 2. **좌석 영역 비트마스크 vs Hero 레일 `side` 열거값 교정:**
-   - 프로토콜에서 **좌석 영역 비트마스크(`CarAreaId.f2`)**는 AOSP `VehicleAreaSeat` 표준(`1=운전석`, `4=동승석`, `5=앞좌석 전체`, `16=뒷좌석 좌`, `64=뒷좌석 우`)이지만, `CarControl` 필드 `6`(`side`)은 **좌·우 레일 배치 방향**을 뜻하며 좌핸들(`DRIVER_POSITION_LEFT`) 기준 **`SIDE_DRIVER = 2`(좌측 레일)**, **`SIDE_PASSENGER = 1`(우측 레일)**이다.
-   - `0.9.2`에서 `1`과 `2`를 반대로 보내 운전석 온도가 동승석 측 숨김 규칙(`SYNC=ON`)에 걸려 사라지고 왼쪽 레일이 동승석을 조작하던 문제를 `0.9.3`에서 바로잡았다([DanpungCcProto.java](../../src/kr-lanes/DanpungCcProto.java)).
+   - 좌석 영역(`CarAreaId.f2`)은 실제 제어할 대상을 지정한다. 운전석은 `1`, 동승석은 `4`, 앞좌석 전체는 `5`, 뒷좌석 왼쪽과 오른쪽은 `16`, `64`다.
+   - AA의 `CarControl` 필드 6은 레일 배치 선호도다. `1`은 자동 배치, `2`는 운전석, `3`은 동승석이다. 좌핸들 차량에서 왼쪽을 `2`, 오른쪽을 `3`으로 지정한다. 서비스 탐색과 연결 중 그룹 갱신이 [같은 인코더](../../src/d-native/crates/d-aa/src/control/discovery.rs)를 사용한다. 실제 시트의 제어 대상은 레일을 옮겨도 바뀌지 않는다.
+   - 예전의 오른쪽 지정값 `1`은 버튼이 적은 레일로 첫 항목이 넘어갈 수 있었다. 예를 들어 1칸짜리 버튼을 좌 2개·우 3개로 저장하면 폰이 좌 3개·우 2개로 균형을 맞춘다. 저장된 배치 파일을 다시 만들 필요는 없다. 새 선언은 AA를 다시 연결할 때 적용된다.
 3. **한국형 Gen5W 신형 온도 범위(`16.5..27.5 °C`) 및 V039 내기순환 해제(외기 유입) 정합:**
    - `IDATCService.isNewTempRange()`가 참인 한국형 Gen5W(`OPERABLE` 비트 30 `NEW_TEMP_BIT`)는 `LO=16.5 °C`(`33`, 원시 `0x01`/`14.5`), `HI=27.5 °C`(`55`, 원시 `0xfe`/`141.0`, 동승석 부호 확장 바이트 `-2.0`), 중간 `17.0..27.0 °C`(`0.5 °C` 단위, 원시 `6..26`)를 사용한다. `ClimateMap.celsiusRaw()`와 `DanpungCcProto.TEMPERATURE_CONFIG`를 이에 맞췄으며, 화씨 설정 스마트폰의 변환 오차를 흡수하기 위해 `16.0..28.5 °C` 입력을 허용 후 `16.5..27.5 °C`로 클램프한다.
    - 한국형 V039 순정 `DATCService`는 상태 읽기(`getVRClimateStatus(11)`)에서는 `1=내기 / 2=외기(또는 0)`를 돌려주지만, 쓰기(`setVRClimateStatus(11, val, 0)`)에서는 **`0 = 외기 유입(INTAKE_REC_OFF)`**, **`1 = 내기 순환(INTAKE_REC_ON)`**을 사용한다(`2`는 별도 USM 자동 외기 플래그). `ClimateMap`의 `RECIRCULATION = false` 명령을 `vr(11, 2, 0)`에서 `vr(11, 0, 0)`으로 교정해 AA와 CarPlay 공조 모두에서 외기 전환을 정합했다([ClimateMap.java](../../src/kr-cpclimate/java/kr/danpung/cpc/ClimateMap.java)).
@@ -408,7 +413,7 @@ Android Auto의 각 서비스 채널은 독립된 메시지 타입 네임스페�
 | `pair` | VHAL 속성 ID (10진 / 16진) | 속성 이름 | 영역 (`areaType` / `bits`) | 와이어 타입 · 접근 | 선언 범위 (`f3=min .. f2=max`) | 기본 레일 (`배치 1`) |
 |---:|---|---|---|---|---|---|
 | `0` | `358614275` (`0x15600503`) | `HVAC_TEMPERATURE_SET` (운전석) | `SEAT (3)` / `1` | `FLOAT (3)` · `RW (3)` | `16.5 .. 27.5 °C` (`configArray`: `0.5 °C` / `1 °F`) | 좌 (`SIDE_DRIVER=2`) |
-| `1` | `358614275` (`0x15600503`) | `HVAC_TEMPERATURE_SET` (동승석) | `SEAT (3)` / `4` | `FLOAT (3)` · `RW (3)` | `16.5 .. 27.5 °C` (`associated_property = UNITS`) | 우 (`SIDE_PASSENGER=1`) |
+| `1` | `358614275` (`0x15600503`) | `HVAC_TEMPERATURE_SET` (동승석) | `SEAT (3)` / `4` | `FLOAT (3)` · `RW (3)` | `16.5 .. 27.5 °C` (`associated_property = UNITS`) | 우 (`SIDE_PASSENGER=3`) |
 | `2` | `356517120` (`0x15400500`) | `HVAC_FAN_SPEED` | `SEAT (3)` / `5` (`1\|4`) | `INT (1)` · `RW (3)` | `0 .. 8` (`compact` 시 `associated_property = AUTO`) | 우 (`1`) |
 | `3` | `356517121` (`0x15400501`) | `HVAC_FAN_DIRECTION` | `SEAT (3)` / `5` | `INT (1)` · `RW (3)` | 무경계 `{f1=area}` (제어 `1/2/3`, 읽기 `1/2/3/4/6`) | 우 (`1`) |
 | `4` | `354419973` (`0x15200505`) | `HVAC_AC_ON` | `SEAT (3)` / `5` | `BOOL (2)` · `RW (3)` | 무경계 `{f1=area}` | 우 (`1`) |
@@ -432,7 +437,7 @@ Android Auto의 각 서비스 채널은 독립된 메시지 타입 네임스페�
 - **`v2:` 커스텀 배치 명세 (`cc-layout v2:<stepper|compact>:<leftCsv|->:<rightCsv|->`):**
   - 최대 길이 `200`자(`MAX_SPEC_LENGTH`), 최대 `20`개 컨트롤(`MAX_LAYOUT_CONTROLS`), 허용 ASCII 문자 `[A-Za-z0-9_,:-]`.
   - 20개 허용 토큰: `TEMP_DRV`, `TEMP_PASS`, `FAN_SPEED`, `FAN_DIR`, `AC`, `AUTO`, `RECIRC`, `DUAL`, `FRONT_DEF`, `REAR_DEF`, `SMART_SEAT_DRV`, `SMART_SEAT_PASS`, `HEAT_DRV`, `HEAT_PASS`, `VENT_DRV`, `VENT_PASS`, `HEAT_RL`, `HEAT_RR`, `STEER_HEAT`, `POWER`.
-  - 동일 `pair` 중복 배치 및 같은 좌석의 `SMART_SEAT_*`와 `HEAT_*`/`VENT_*` 혼용은 `DanpungCcProto.parseLayout()`, 관리 앱 `ClimateLayoutSpec.isValidSpec()`, `control.sh` 3계층에서 모두 거부한다. `compact` 모드에서 `FAN_SPEED`만 두고 `AUTO`를 생략하면 `hasImplicitAuto()`가 `AUTO`를 읽기/연관 속성으로 자동 선언한다. `STEER_MAX == 0`(핸들 열선 미장착 차량)일 때는 `STEER_HEAT`(pair `17`, VHAL **`289408269` `0x1140050d` `AREA_GLOBAL`**)를 SDP/그룹에서 비선언·비활성(`UNAVAILABLE`)으로 처리한다. 또한 현대 캐스퍼(`AX1`) 같은 **싱글존(단일 온도존) 차량**에서는 `DUAL/SYNC` 토글 및 동승석 독립 온도(`TEMP_PASS`)가 오동작하지 않도록 싱글존 `SYNC` 가드로 자동 비선언·비활성화한다.
+  - 동일 `pair` 중복 배치 및 같은 좌석의 `SMART_SEAT_*`와 `HEAT_*`/`VENT_*` 혼용은 [Rust 배치 파서](../../src/d-native/crates/d-climate-wire/src/aa_layout.rs), 관리 앱 `ClimateLayoutSpec.isValidSpec()`, `control.sh` 3계층에서 모두 거부한다. `compact` 모드에서 `FAN_SPEED`만 두고 `AUTO`를 생략하면 `hasImplicitAuto()`가 `AUTO`를 읽기/연관 속성으로 자동 선언한다. `STEER_MAX == 0`(핸들 열선 미장착 차량)일 때는 `STEER_HEAT`(pair `17`, VHAL **`289408269` `0x1140050d` `AREA_GLOBAL`**)를 SDP/그룹에서 비선언·비활성(`UNAVAILABLE`)으로 처리한다. 또한 현대 캐스퍼(`AX1`) 같은 **싱글존(단일 온도존) 차량**에서는 `DUAL/SYNC` 토글 및 동승석 독립 온도(`TEMP_PASS`)가 오동작하지 않도록 싱글존 `SYNC` 가드로 자동 비선언·비활성화한다.
 
 ---
 
@@ -695,7 +700,9 @@ DCore가 폰에 새 값을 알릴 때는 `ccbind v=1 evt= ev= ms= word= val= n= 
 | **`180`** | `1.125` | `1706.7 × 641.8` | `1706.7 × 640.0` | `8.2 mm` | `104 px` | `1608 / 1429` | 충족 (`1706.7 dp`) | `1S+5..6B` (6~7) | `2S+3B` (5, 송풍방향 포함) | 고밀도 항목 표시, 작은 터치 크기 |
 | **`160`** (최대 밀도) | `1.000` | `1920.0 × 722.0` | `1920.0 × 720.0` | `7.3 mm` | `92 px` | `1644 / 1644` | 충족 (`1920.0 dp`) | `1S+6..7B` (7~8) | `2S+4B` (6) | 1:1 화소 밀도, 최대 항목·최소 터치 크기 (`0.9.4-r2` 추가) |
 
-*(위 표의 좌·우 레일 수용량은 기본 `배치 1` 순서 기준이며, `2 상단 스크린샷 `aa-climate-hero.png`의 프리셋 7 계열[물리 온도 제외, 좌 5·우 5] 예시와는 별개다. 배치 1에서 좌측 `SIDE_DRIVER=2`는 운전석 온도, 운전석 시트, `SYNC`, 앞유리 성에, 뒷유리 열선, 뒤좌 시트, 전원, `AUTO`; 우측 `SIDE_PASSENGER=1`은 동승석 온도, 동승석 시트, 풍량, `A/C`, 송풍 방향, 내기순환, 뒤우 시트 순으로 배치된다.)*
+앞좌석의 고정 열선과 통풍을 둘 다 선택하면 AA는 같은 좌석의 온도 속성 하나를 버튼 두 개로 펼칩니다. 운전석은 열선 다음 통풍, 조수석은 통풍 다음 열선입니다. 두 항목은 편집기에서 함께 이동하고 하나씩 제거할 수 있습니다. 저장된 배치에서 두 항목이 떨어져 있으면 왼쪽 레일부터 읽어 처음 나온 위치에 표시합니다. 편집기를 여는 것만으로 저장값을 바꾸지 않습니다.
+
+*(위 표의 좌·우 레일 수용량은 기본 `배치 1` 순서 기준이며, `2 상단 스크린샷 `aa-climate-hero.png`의 프리셋 7 계열[물리 온도 제외, 좌 5·우 5] 예시와는 별개다. 배치 1에서 좌측 `SIDE_DRIVER=2`는 운전석 온도, 운전석 시트, `SYNC`, 앞유리 성에, 뒷유리 열선, 뒤좌 시트, 전원, `AUTO`; 우측 `SIDE_PASSENGER=3`은 동승석 온도, 동승석 시트, 풍량, `A/C`, 송풍 방향, 내기순환, 뒤우 시트 순으로 배치된다.)*
 
 ---
 
@@ -834,6 +841,8 @@ USB 수집 시 `sysinfo.txt`의 `maptheme`, `maptheme_aa`, `maptheme_cp`에는 �
   - **`themeOnly` Java 내부 잔존 경로:** `0.9.4-r5`부터 당시 `0.9.5-r5` 운영에서는 네이티브 `hooks.c`가 공조·테마 동시 승인(`(approved & 3u) == 3u`, `themeonly=0`)만 허용하고 `vspi-theme.bplist` 단독 경로를 사용하지 않으므로 실차에서는 이 분기에 진입하지 않는다. Java 계층 내부 호환용으로 남아 있는 `variantOnly()`는 `exteriorStyle`/`interiorStyle`/`vehicleLayout` = `"DBX"`(공개 테마 에셋 변형 식별자) 서비스만 노출하고 모든 공조 쓰기를 차단한다.
 - **`DClimateCarApi` 지문 검증과 뒷유리 열선 (`DClimateCarApi.java` · `DClimateBinderMain.java` · `DClimateListeners.java`):**
   - `DClimateCarApi.code()`는 `automotive.jar`에서 AIDL 메서드 이름과 정확한 JVM 서명을 대조해 트랜잭션 번호를 동적으로 조회한다(서명 불일치 시 `-1`로 안전 비활성화). `DClimateOem`과 `DClimateBinderMain`은 `DCB1 HELLO` 24바이트(헤더 8, 본문 16) `abi_ok_mask`로 46개 메서드 가용성을 `DCore climate`에 보고하며 서비스 교체 시 재연결해 불일치 상태를 남기지 않는다.
+  - [Rust의 OEM 쓰기 허용표](../../src/d-native/crates/d-climate-wire/src/permission.rs)가 DCB1 메서드·인수와 DCC4 명령 집합을 연결한다. DCore는 기본·대체·후속 쓰기마다 대조한다. 1.0.5-r2의 독립 Android Binder는 [전용 JNI 진입점](../../src/d-native/crates/d-wireless/src/climate_binder.rs) 하나로 같은 표를 다시 적용한다. 미등록 선택자, 변경할 좌석이 없는 요청과 잘못된 프로필 머리·꼬리는 AA와 CP 모두 거절한다. AA는 전경과 주행 조건을 추가로 확인한다. 두 경로 모두 카메라·후진·오디오 상태를 읽고, 명령을 쓰기 직전에 카메라와 후진 상태를 한 번 더 확인한다.
+  - `DClimateBinder.jar`는 앱 클래스에 의존하지 않는다. 기동할 때 `/system/lib/libDWireless.so`의 `nativeExchange`를 등록하고 [계약 생성기](../../tools/d_native/contract.py)가 계산한 `BUILD_HASH`를 대조한다. 라이브러리 적재나 지문 대조가 실패하면 `HELLO`를 보내기 전에 종료한다. Java는 서비스·Parcel·리스너 및 스트림 입출력을 담당하고 Rust는 DCB1 프레임 해석과 생성, 명령·인수 및 쓰기 권한 판정을 담당한다. 독립 Binder의 호출 경로에는 기기 주소나 무선 전환 명령을 전달하는 인자가 없다.
   - 수동 `Binder.onTransact`로 응답하는 `IDATCListener`(7개 호출)와 `IBCMListener`(55개 호출)는 인터페이스 전체 호출 목록의 SHA-256 지문(`DATC_LISTENER_PRINT`, `BCM_LISTENER_PRINT`)이 기준 펌웨어와 일치할 때만 등록한다. 특히 `IBCMListener`의 `onDigitalKeyDataChanged (0x25)`와 `onModemInfoChanged (0x27)`는 `byte[]` `out` 파라미터 배열 길이를 정확히 회신해야 `system_server` 크래시/부트루프를 방지할 수 있다([DClimateListeners.java](../../src/dp-climate-binder/kr/danpung/dclimate/DClimateListeners.java) · [DClimateBinderMain.java](../../src/dp-climate-binder/kr/danpung/dclimate/DClimateBinderMain.java)).
   - **뒷유리 열선(`REAR_WINDOW_HEATING = 545`):** `cp_climate` 설정을 따르며, 상태는 `IBCMListener.onRemoteTeleHeatingStatusChanged (0x14)`에서 수신하고 제어는 `IVRService.set_RrDefogger_Cmd_AVN(int)`(`1`/`0`)로 전송한다.
   - **차량 버튼을 눌렀을 때의 전달(1.0.4-r0):** OEM 알림이 오면 브리지가 바로 깨어나 `DCB1 LSN`을 보낸다. 전에는 최대 `100 ms` 간격으로만 확인했다. 노브를 돌리는 동안에는 `40 ms`(`EVENT_GAP_MS`)마다 마지막 값 하나만 보낸다. 깨우는 동작은 OEM 스레드를 기다리게 하지 않으며 `100 ms` 확인은 안전망으로 남는다.
@@ -903,6 +912,7 @@ SETUP 이전에 대기하던 재시도는 처음 관찰한 전원 세대를 유�
 |---|---|---|
 | `aaside v=2` | `DanpungAaSide` | `why=1..4` (`3`=독립 DPI, `4`=Hero `1920×722`), `clim=0\|1`, `dpi=160\|180\|200\|216\|240` |
 | `aactl v=1` | `DanpungCarControl` | `ev=1` 선언(`b`=바이트, `c`=설정 수, `d`=배치), `ev=5/6` `0x8003` 구독, `ev=7` `0x8005` 송신, `ev=8/9/16` `0x8001` 수신·결과(`d=16` `R_SUPERSEDED`)·DiPO 전송, `ev=15` 판독 상태(`a=1` 정상, `a=0` 실패, `a=2` 탭 없이 바뀐 값 전송: `b`=알림 뒤 경과 ms, 알림 없이 1초 판독에서 찾았으면 `-1`, `c`=바뀐 기능의 비트, `d`=개수), `ev=17` 세션 시작 시트 선택(`a=ventMask b=seatCaps c=ambientHalfC d=threshC`) |
+| `sys.danpung.aaset` | `DanpungCarControl` · Rust `receipts` | `v1;시작ms;해석;완료;거절;대체;형식오류;마지막사유;시도수`. 가장 최근에 등록한 채널 13의 SET 요청과 0x8002 응답을 구분한다. 일반 기록을 꺼도 `sysinfo.txt`에 남는다. 채널 재등록 시 초기화된다. 완료는 응답 전송까지이며 차량의 물리 동작은 별도로 확인한다. |
 | `sys.danpung.aaclimate` | `DanpungCarControl` | `v2;<state>;<fails>;<lastState>;<lOk>;<lRef>;<tx5>;<rx1>;<dipo>;<layout>` (유효한 커스텀 배치 지문 `specFp`가 있을 때는 `;<leftCount>;<rightCount>;<compact>;<specFp>` 4개 확장 필드가 붙은 14필드 형식으로 출력·파싱) — 연결 해제 후에도 `lastState`와 카운터를 보존해 관리 앱 `[Android Auto]` 상태 줄에 표시 |
 | `climprobe v=1` | `DCore climate` (`d_climate.probe`) | 원시 `USM`/`BCM`/`VR` 좌석 사양·상태, 선택된 시트 백엔드(`usm` / `bcm_vr`), `caps`, 마지막 시트 쓰기(`last_wr=seat,goal,method,rc,rb,ms fb=0\|1`) |
 | `climbridge v=1 side=dcore stage=exit` | `DCore climate` (`d_climate.exit`) | 공조 도우미(`DClimateBinder`)가 끝날 때마다 한 줄. [아래 표](#공조-도우미가-끝난-이유)로 읽으며 최근 4건은 USB `sysinfo.txt`의 `climbexit`에도 남는다 |

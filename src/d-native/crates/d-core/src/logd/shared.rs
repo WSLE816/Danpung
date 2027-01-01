@@ -1022,25 +1022,25 @@ fn cp_link_fields_ok(line: &[u8]) -> bool {
         seen += 1;
         match k {
             b"v" => continue,
-            b"ka_prof" | b"real_end" => {
+            part if part == b"ka_prof" || part == b"real_end" => {
                 if matches!(v, [b'0'..=b'3']) {
                     continue;
                 }
                 return false;
             }
-            b"lp_neg" => {
+            part if part == b"lp_neg" => {
                 if matches!(v, [b'0'..=b'1']) {
                     continue;
                 }
                 return false;
             }
-            b"first_end" => {
+            part if part == b"first_end" => {
                 if matches!(v, [b'0'..=b'4']) {
                     continue;
                 }
                 return false;
             }
-            b"scr_phase" | b"last_scr_phase" => {
+            part if part == b"scr_phase" || part == b"last_scr_phase" => {
                 if matches!(v, [b'0'..=b'5']) {
                     continue;
                 }
@@ -1086,13 +1086,13 @@ pub(crate) fn cp_link_event(tag: &[u8], msg: &[u8]) -> Option<(i32, i32)> {
     let ka = |x: &[u8]| -> bool { has2(&b, b"keep alive", x) || has2(&b, b"keep-alive", x) || has2(&b, b"keepalive", x) };
     let ka_after = |x: &[u8]| -> bool { has2(&b, x, b"keep alive") || has2(&b, x, b"keep-alive") || has2(&b, x, b"keepalive") };
     match tag {
-        b"CarPlayService" => match b.as_slice() {
-            b"[ carplayservice ] onscreentimeout()" => Some((1, 0)),
-            b"[ carplayservice ] onscreenstopped()" => Some((2, 0)),
-            b"[ carplayservice ] onscreenstarted()" => Some((3, 0)),
+        part if part == b"CarPlayService" => match b.as_slice() {
+            part if part == b"[ carplayservice ] onscreentimeout()" => Some((1, 0)),
+            part if part == b"[ carplayservice ] onscreenstopped()" => Some((2, 0)),
+            part if part == b"[ carplayservice ] onscreenstarted()" => Some((3, 0)),
             _ => None,
         },
-        b"TccCarPlay" | b"CarPlay_" => {
+        part if part == b"TccCarPlay" || part == b"CarPlay_" => {
             if has(&b, b"airplay session ended:") {
                 if !has2(&b, b"airplay session ended:", b"reason=") {
                     return None;
@@ -1145,7 +1145,7 @@ pub(crate) fn cp_link_event(tag: &[u8], msg: &[u8]) -> Option<(i32, i32)> {
             }
             None
         }
-        b"hostapd" | b"WifiMonitor" | b"wpa_supplicant" => {
+        part if part == b"hostapd" || part == b"WifiMonitor" || part == b"wpa_supplicant" => {
             let j = cat(&[tag, b"/", &b]);
             if tag == b"hostapd" && has(&b, b"disconnected due to excessive missing acks") {
                 Some((17, 0))
@@ -1168,15 +1168,15 @@ pub(crate) fn cp_link_event(tag: &[u8], msg: &[u8]) -> Option<(i32, i32)> {
 /// 기존 로거 `ll_bt_guard_event`.
 pub(crate) fn bt_guard_event(msg: &[u8]) -> Option<i32> {
     Some(match msg {
-        b"skip cp 0x834 during wpp/android connect" => 1,
-        b"skip 2nd bt auto-connect during aa" => 2,
-        b"skip auto cp spp open during aa" => 3,
-        b"skip bond cp spp open during aa" => 4,
-        b"stop 0xb8a retry cap while btcm disconnecting" => 5,
-        b"defer 0xb8a while btcm busy or hfp disconnecting" => 6,
-        b"relisten ended listener cleared" => 7,
-        b"spp connect armed 0xb8a for queued iS disconnect" => 8,
-        b"spp connect retriggered hfp for connected android" => 9,
+        part if part == b"skip cp 0x834 during wpp/android connect" => 1,
+        part if part == b"skip 2nd bt auto-connect during aa" => 2,
+        part if part == b"skip auto cp spp open during aa" => 3,
+        part if part == b"skip bond cp spp open during aa" => 4,
+        part if part == b"stop 0xb8a retry cap while btcm disconnecting" => 5,
+        part if part == b"defer 0xb8a while btcm busy or hfp disconnecting" => 6,
+        part if part == b"relisten ended listener cleared" => 7,
+        part if part == b"spp connect armed 0xb8a for queued iS disconnect" => 8,
+        part if part == b"spp connect retriggered hfp for connected android" => 9,
         _ => return None,
     })
 }
@@ -1235,6 +1235,8 @@ pub(crate) struct Nav {
     part: i32,
     full: i32,
     init_ms: i32,
+    lead_ms: i32,
+    primed: i32,
     pub summary: B,
 }
 
@@ -1266,6 +1268,8 @@ impl Default for Nav {
             part: 0,
             full: 0,
             init_ms: 0,
+            lead_ms: -1,
+            primed: 0,
             summary: B::new(),
         };
         n.reset();
@@ -1300,6 +1304,8 @@ impl Nav {
         self.part = -1;
         self.full = -1;
         self.init_ms = -1;
+        self.lead_ms = -1;
+        self.primed = 0;
         self.summary.clear();
     }
 
@@ -1329,6 +1335,12 @@ impl Nav {
         for (k, v) in fields.iter().take(18) {
             s.extend_from_slice(k);
             put(&mut s, *v);
+        }
+        if self.lead_ms >= 0 {
+            s.extend_from_slice(b" lead_ms=");
+            put(&mut s,self.lead_ms);
+            s.extend_from_slice(b" primed=");
+            put(&mut s,self.primed);
         }
         self.summary = s;
     }
@@ -1407,7 +1419,7 @@ impl Nav {
                 self.codec = match c {
                     b"OPUS" | b"Opus" => 1,
                     b"PCM" | b"LPCM" => 2,
-                    b"AAC-LC" => 3,
+                    part if part == b"AAC-LC" => 3,
                     _ => -1,
                 };
                 self.hz = num(rate);
@@ -1456,7 +1468,7 @@ impl Nav {
                 self.first = -1;
                 self.emit = true;
             } else if sw(&j, b"TccCarPlay/")
-                && (has(&j, b"danpung-nav-audio v=3 policy=") || has(&j, b"danpung-nav-audio v=2 policy=") || has(&j, b"danpung-nav-audio v=1 mode="))
+                && (has(&j, b"danpung-nav-audio v=4 policy=") || has(&j, b"danpung-nav-audio v=3 policy=") || has(&j, b"danpung-nav-audio v=2 policy=") || has(&j, b"danpung-nav-audio v=1 mode="))
             {
                 if !self.nav_audio(body) {
                     return false;
@@ -1484,7 +1496,7 @@ impl Nav {
         let (rate, ch, r, g);
         let f = |i: usize, k: &[u8]| -> &[u8] { chop(w.get(i).copied().unwrap_or_default(), k) };
         match (w.first().copied().unwrap_or_default(), w.len()) {
-            (b"v=3", 11) => {
+            (b"v=4", 13) | (b"v=3", 11) => {
                 p = f(1, b"policy=");
                 c = f(2, b"codec=");
                 rate = f(3, b"hz=");
@@ -1495,10 +1507,19 @@ impl Nav {
                 pt = f(8, b"part=");
                 fl = f(9, b"full=");
                 im = f(10, b"init_ms=");
-                let want = cat(&[
-                    b"v=3 policy=", p, b" codec=", c, b" hz=", rate, b" ch=", ch, b" rebuf=", r, b" grace=", g, b" wake=", wk, b" part=", pt,
+                let mut want = cat(&[
+                    if w.len()==13 { b"v=4 policy=" } else { b"v=3 policy=" }, p, b" codec=", c, b" hz=", rate, b" ch=", ch, b" rebuf=", r, b" grace=", g, b" wake=", wk, b" part=", pt,
                     b" full=", fl, b" init_ms=", im,
                 ]);
+                if w.len()==13 {
+                    let (ms,n)=(f(11,b"lead_ms="),f(12,b"primed="));
+                    // Read both archived trial reports and current v4 rows.
+                    // These are historical wire values, not playback controls.
+                    if !matches!(ms, b"0" | b"40" | b"60" | b"80" | b"100" | b"120") || !six(n) {
+                        return false;
+                    }
+                    want.extend_from_slice(&cat(&[b" lead_ms=", ms, b" primed=", n]));
+                }
                 if v != want.as_slice() || !six(wk) || !six(pt) || !six(fl) || !six(im) || num(im) > 120_000 {
                     return false;
                 }
@@ -1537,6 +1558,10 @@ impl Nav {
         }
         if !six(r) || !six(g) {
             return false;
+        }
+        if w.len()==13 {
+            self.lead_ms = num(f(11,b"lead_ms="));
+            self.primed = self.primed.saturating_add(num(f(12,b"primed=")));
         }
         self.mode = num(m);
         self.policy = num(p);
@@ -1606,9 +1631,15 @@ pub(crate) fn private_detail_numbers(line: &[u8]) -> B {
         let key = w[i];
         i += 1;
         let label: &[u8] = match key {
-            b"distance" | b"mdistanceremaing" | b"mdistanceremaining" | b"mdistancetonextmaneuver" => b"distance",
-            b"direction" | b"mdirection" | b"turn" | b"turncode" | b"mturncode" | b"mmaneuvertype" | b"pptype" | b"transfertype" | b"status"
-            | b"mrouteguidancestate" => key,
+            part if part == b"distance"
+                || part == b"mdistanceremaing"
+                || part == b"mdistanceremaining"
+                || part == b"mdistancetonextmaneuver" => b"distance",
+            part if crate::is_one_of(part, &[
+                b"direction", b"mdirection", b"turn", b"turncode",
+                b"mturncode", b"mmaneuvertype", b"pptype", b"transfertype",
+                b"status", b"mrouteguidancestate",
+            ]) => key,
             _ => continue,
         };
         let v = w[i];
@@ -2054,12 +2085,7 @@ pub(crate) fn numeric_diagnostic(tag: &[u8], body: &[u8]) -> Option<Vec<u8>> {
     Some(cat(&[name, b" ", fields]))
 }
 
-pub(crate) fn numeric_diagnostic_any_tag(tag: &[u8], body: &[u8]) -> Option<Vec<u8>> {
-    let (name, fields) = diagnostic_parts(tag, body)?;
-    Some(cat(&[name, b" ", fields]))
-}
-
-fn diagnostic_parts<'a>(tag: &'a [u8], body: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+pub(super) fn diagnostic_parts<'a>(tag: &'a [u8], body: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
     let (name, fields) = super::records::strip_diagnostic_envelope(tag, body)?;
     // The original compact layout has a stricter v1 contract for geometry.
     if name == b"aacompact" && tag == b"DanpungLane" && fields.starts_with(b"v=1 ") {
@@ -2321,5 +2347,35 @@ mod tests {
         assert_eq!(cp_link_event(b"TccCarPlay", b"AirPlay session ended: x Reason=-6"), Some((20, -6)));
         assert_eq!(cp_link_event(b"TccCarPlay", b"Keep-Alive x Timed Out"), Some((9, 0)));
         assert_eq!(cp_link_event(b"hostapd", b"wlan0: AP-STA-CONNECTED aa"), Some((14, 0)));
+    }
+}
+
+#[cfg(test)]
+mod voice_tests {
+    use super::Nav;
+    #[test]
+    fn navigation_lead_log_counts_actual_starts_and_rejects_malformed_values() {
+        let mut n = Nav::default();
+        let old="danpung-nav-audio v=3 policy=2 codec=1 hz=48000 ch=1 rebuf=2 grace=1 wake=1 part=2 full=0 init_ms=180";
+        assert!(n.nav_audio(old.as_bytes()));
+        n.value();
+        assert!(!n.summary.windows(8).any(|v| v == b"lead_ms="));
+        let prefix = old.replace("v=3", "v=4");
+        for tail in [
+            "",
+            " lead_ms=0100 primed=1",
+            " lead_ms=121 primed=1",
+            " lead_ms=60 primed=1000000",
+            " lead_ms=40 primed=2 extra",
+        ] {
+            assert!(!n.nav_audio(format!("{prefix}{tail}").as_bytes()));
+        }
+        for (ms, end) in [(40, 2), (80, 4), (0, 6), (60, 8), (120, 10), (100, 12)] {
+            assert!(n.nav_audio(format!("{prefix} lead_ms={ms} primed=2").as_bytes()));
+            n.value();
+            assert!(n
+                .summary
+                .ends_with(format!("lead_ms={ms} primed={end}").as_bytes()));
+        }
     }
 }

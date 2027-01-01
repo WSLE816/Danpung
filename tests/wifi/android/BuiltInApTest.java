@@ -145,10 +145,18 @@ public final class BuiltInApTest {
         Iap2Service(Object wifi) { this.wifi = wifi; }
         public Object getSystemService(String name) { return "wifi".equals(name) ? wifi : null; }
         public Object getmLock() { return lock; }
-        public long getmHandleIap2() { return handle; }
+        Runnable sample;
+        public long getmHandleIap2() {
+            if(sample!=null){Runnable r=sample;sample=null;r.run();}
+            return handle;
+        }
+        public static java.util.concurrent.BlockingQueue<Object> mMsgQueue=
+                new java.util.concurrent.LinkedBlockingQueue<Object>();
         // V040 Iap2Service 명칭. 어느 메서드를 호출할지는 복원된 앱이 결정한다.
+        public static final java.util.concurrent.BlockingQueue<Object> dA = mMsgQueue;
         public Object ag() { return lock; }
-        public long ad() { return handle; }
+        // The same mid-read revocation must run for V039 and V040.
+        public long ad() { return getmHandleIap2(); }
         public static boolean Iap2WiFiAccessoryConfigInformation(long handle, android.os.Parcel parcel) {
             nativeCalls++; lastHandle = handle;
             if (nativeThrows) throw new IllegalStateException("stub native failure");
@@ -420,6 +428,42 @@ public final class BuiltInApTest {
     }
 
     static void testAaRestartGuard() {
+        StringBuilder leaks=new StringBuilder();
+        for(final int change:new int[]{0,1,2,3,4,5,6,7,8}) {
+            final Runtime[] rt=new Runtime[1];
+            Wifi wifi=new Wifi() {
+                @Override public boolean setWifiApConfiguration(Config c) {
+                    boolean accepted=super.setWifiApConfiguration(c);
+                    if(change==1)liveMode=1;
+                    if(change==2)enabled=false;
+                    if(change==3)stored.valid=false;
+                    if(change==4)rt[0].discovery="1;6;3;2;0";
+                    if(change==5||change==6)com.hkmc.gpm.IGpmInterfaces.Stub.afterMode=new Runnable() {
+                        public void run() {
+                            if(change==5)com.hkmc.gpm.IGpmInterfaces.Stub.status=6;
+                            if(change==6)StockBridge.sCpConnected=true;
+                        }
+                    };
+                    if(change==7)stored.vendorSpecific="other";
+                    return accepted;
+                }
+                @Override public boolean setWifiApEnabledForConnectivity(Config c,boolean on) {
+                    if(change==8&&!on){ops.add("refused");return false;}
+                    return super.setWifiApEnabledForConnectivity(c,on);
+                }
+            };
+            wifi.stored=firstBoot();wifi.enabled=true;wifi.liveMode=2;
+            DipoService owner=new DipoService(wifi);
+            rt[0]=stockDipo(owner);
+            boolean handled=DanpungExistingAp.dipoOwn();
+            List<String> expected=change==0?Arrays.asList("store","off","on"):
+                    change==8?Arrays.asList("store","refused"):Arrays.asList("store");
+            if(handled!=(change==4)||!wifi.ops.equals(expected))leaks.append(" c").append(change).append(wifi.ops);
+            StockBridge.sCpConnected=false;
+            com.hkmc.gpm.IGpmInterfaces.Stub.afterMode=null;
+            DanpungExistingAp.detach(owner);
+        }
+        check("late built-in AP changes:"+leaks,leaks.length()==0);
         for (int[] state : new int[][]{{-1,0},{2,0},{3,0},{6,2},{7,2},{0,2},{1,2},{0,1},{1,0},{0,0}}) {
             Wifi wifi = new Wifi();
             wifi.stored = firstBoot(); wifi.enabled = true; wifi.liveMode = 2;
@@ -753,6 +797,27 @@ public final class BuiltInApTest {
         }
         if (!parcelUsable()) return;
 
+        {
+            final Runtime rt=new Runtime();
+            Iap2Service svc=new Iap2Service(connectivityWifi());
+            ApFixture.reset();ApFixture.install(rt,3);
+            ApFixture.stockHooks("absent.PpHelper","absent.Bridge",Object.class);
+            DanpungExistingAp.attachIap2(svc);
+            ExistingApClient.pollOnce();
+            Iap2Service.nativeCalls=0;
+            Iap2Service.mMsgQueue.clear();
+            svc.sample=new Runnable(){public void run(){rt.discovery="1;6;3;2;0";}};
+            check("iap2-revoked-while-getting-handle",DanpungExistingAp.iap2Send(svc)
+                    &&svc.sample==null&&Iap2Service.nativeCalls==0);
+            rt.next=new ApLease(3,3,rt.now,rt.now+3000L,"rtwlan0","SynthExtAP","synth-ext-key",
+                    "02:00:00:00:00:01","192.168.43.1",24,5180,36,2);
+            rt.discovery="1;0;3;3;"+(rt.now+3000L);
+            ExistingApClient.pollOnce();
+            for(Runnable r:new ArrayList<Runnable>(rt.posted))r.run();
+            check("iap2-resume-latest-once",Iap2Service.mMsgQueue.size()==1
+                    && ((android.os.Message)Iap2Service.mMsgQueue.peek()).what==12);
+            DanpungExistingAp.detach(svc);
+        }
         // 첫 부팅(Fix B 이전·실패): hostapd와 같은 일반 SSID/PSK와, StartSession.configuredChannel 규칙으로 고른
         // 2.4 GHz 채널(비-모드2 → channel24GHzBand)을 항목 4로 보낸다(순정은 Connectivity 쌍만, 채널 없음).
         Wifi plain = new Wifi(); plain.stored = firstBoot();

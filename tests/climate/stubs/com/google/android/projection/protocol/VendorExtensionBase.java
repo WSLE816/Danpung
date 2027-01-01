@@ -10,8 +10,20 @@ public abstract class VendorExtensionBase {
     public final List<byte[]> sent = new CopyOnWriteArrayList<byte[]>();
 
     public VendorExtensionBase(GalReceiver receiver) {}
-    public boolean create(int id, long handle) { registered = this; return true; }
-    public void destroy() {}
+    public static Runnable registering;
+    public int serviceId;
+    public boolean create(int id, long handle) {
+        serviceId = id;
+        registered = this;
+        if (registering != null) registering.run();
+        return true;
+    }
+    public static Runnable destroying;
+    public void destroy() {
+        Runnable r=destroying;
+        destroying=null;
+        if(r!=null)r.run();
+    }
     protected abstract String[] getPackageWhitelist();
     protected abstract String getServiceName();
     protected abstract void onChannelClosed();

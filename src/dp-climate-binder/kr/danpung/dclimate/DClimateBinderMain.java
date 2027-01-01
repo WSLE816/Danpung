@@ -19,13 +19,10 @@ public final class DClimateBinderMain {
     private static final byte[] EOF = new byte[0], INVALID = new byte[0];
     /** TD-070: an OEM callback has stored a new event. Never a packet of its own. */
     static final byte[] WAKE = new byte[0];
-    private static final int IDLE_MS = 100;
-    // A turning knob or a burst of callbacks reaches DCore at most once per gap.
-    static final int EVENT_GAP_MS = 40;
+    private final int[] poll = new int[8];
     private final DClimateOem oem;
     private final DClimateListeners.Slot[] slots;
     private final long started;
-    private int served;
 
     DClimateBinderMain(DClimateOem oem, DClimateListeners.Slot[] slots, long started) {
         this.oem = oem;
@@ -47,6 +44,7 @@ public final class DClimateBinderMain {
         DClimateBinderMain bridge = null;
         int rc = -1;
         try {
+            DClimateProtocol.bind();
             bridge = new DClimateBinderMain(new DClimateOem(), new DClimateListeners.Slot[] {
                     new DClimateListeners.Slot(1), new DClimateListeners.Slot(2)}, started);
             bridge.serve(input, output);
@@ -57,7 +55,7 @@ public final class DClimateBinderMain {
             try { output.close(); } catch (IOException ignored) {}
             try { input.close(); } catch (IOException ignored) {}
             if (bridge != null && !bridge.detach()) rc = -1;
-            transition("closed", rc, started, bridge == null ? 0 : bridge.served);
+            transition("closed", rc, started, bridge == null ? 0 : bridge.poll[0]);
         }
         System.exit(rc == 0 ? 0 : 1);
     }
@@ -77,16 +75,15 @@ public final class DClimateBinderMain {
 
     private boolean detach() {
         // Reuse the registered token on ambiguous failures. Binder death also invalidates the token.
-        for (int attempt = 0; attempt < 3; attempt++) {
+        for (int failures = 1; ; ++failures) {
             boolean complete = true;
             for (DClimateListeners.Slot slot : slots) complete &= slot.detachAll();
             if (complete) return true;
-            if (attempt < 2) {
-                try { Thread.sleep(100); }
-                catch (InterruptedException stopped) { return false; }
-            }
+            long wait = DClimateProtocol.retry(failures);
+            if (wait < 0) return false;
+            try { Thread.sleep(wait); }
+            catch (InterruptedException stopped) { return false; }
         }
-        return false;
     }
 
     private boolean events(OutputStream output, byte[][][] sent) throws IOException {
@@ -111,15 +108,13 @@ public final class DClimateBinderMain {
         byte[] packet = new byte[DClimateProtocol.HEADER + 42];
         packet[0] = (byte)first;
         input.readFully(packet, 1, DClimateProtocol.HEADER - 1);
-        if (first != 'D' || packet[1] != 'C' || packet[2] != 'B' || packet[3] != '1'
-                || packet[4] != 2 || packet[5] != DClimateProtocol.CALL || packet[6] != 42 || packet[7] != 0)
-            throw new IOException("DCB1 header");
+        if (!DClimateProtocol.callHeader(packet)) throw new IOException("DCB1 header");
         input.readFully(packet, DClimateProtocol.HEADER, 42);
         return packet;
     }
 
     void serve(InputStream input, OutputStream output) throws Exception {
-        serve(input, output, IDLE_MS);
+        serve(input, output, 0);
     }
 
     void serve(final InputStream input, OutputStream output, int idleMs) throws Exception {
@@ -153,37 +148,28 @@ public final class DClimateBinderMain {
         reader.start();
         for (DClimateListeners.Slot slot : slots) slot.wake = incoming;
         try {
-            long refreshAt = SystemClock.elapsedRealtime() + 1000;
-            boolean heatingDue = false;
+            DClimateProtocol.schedule(0, poll, SystemClock.elapsedRealtime(), idleMs);
             byte[][][] sent = new byte[slots.length][][];
-            long eventsAt = 0;
             while (true) {
-                long wait = eventsAt - SystemClock.elapsedRealtime();
-                if (wait <= 0) {
-                    if (events(output, sent)) eventsAt = SystemClock.elapsedRealtime() + EVENT_GAP_MS;
-                    wait = idleMs;
-                }
+                int wait = DClimateProtocol.schedule(1, poll, SystemClock.elapsedRealtime(), idleMs);
+                if (wait == 0) wait = DClimateProtocol.schedule(events(output, sent) ? 3 : 2,
+                        poll, SystemClock.elapsedRealtime(), idleMs);
                 byte[] packet = incoming.poll(wait, TimeUnit.MILLISECONDS);
                 if (packet == EOF) return;
                 if (packet == INVALID) throw new IOException("DCB1 stream");
-                if (packet != null && packet != WAKE) {
+                boolean callReady = packet != null && packet != WAKE;
+                if (callReady) {
                     DClimateProtocol.Call call = DClimateProtocol.call(packet, packet.length);
                     if (call == null) throw new IOException("DCB1 CALL");
                     output.write(oem.execute(call));
-                    if (served < Integer.MAX_VALUE) served++;
-                    if (served == 1) transition("served", 0, started, served);
                 }
                 long now = SystemClock.elapsedRealtime();
-                if (now >= refreshAt) {
-                    // DCore resets its caches and reads a fresh HELLO from the replacement child.
-                    if (refreshListeners() || oem.serviceCaps() != caps) return;
-                    heatingDue = true;
-                    refreshAt = now + 1000;
-                }
-                // DCore can issue reads on the same one-second cadence. Keep the
-                // refresh pending until the next idle poll even when they coincide.
-                if (heatingDue && packet == null && incoming.isEmpty()) {
-                    heatingDue = false;
+                int plan = DClimateProtocol.schedule(callReady ? 6 : packet == null && incoming.isEmpty() ? 4 : 5,
+                        poll, now, idleMs);
+                if ((plan & 1) != 0) transition("served", 0, started, poll[0]);
+                if ((plan & 2) != 0 && (refreshListeners() || oem.serviceCaps() != caps)) return;
+                if ((plan & 4) != 0 && incoming.isEmpty()
+                        && DClimateProtocol.schedule(7,poll,now,0) == 1) {
                     for (DClimateListeners.Slot slot : slots) slot.refreshHeating(now - started);
                 }
             }

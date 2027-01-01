@@ -7,10 +7,17 @@ use super::{family, known_shape, LEFT, RIGHT, STRAIGHT, U_TURN};
 pub(crate) const HEAD: usize = 67;
 const CONFIRMED_STRAIGHT: i32 = 5;
 
+// The factory F1 strip can combine a straight stem with the lower-right
+// branch. This is an input-only glyph. It does not add a phone-encoder
+// template, nor do the two individual slots grant a direction on their own.
+fn stock_shape(codes: [u8; 3]) -> bool {
+    codes == [0x10, 0x11, 0] || known_shape(codes)
+}
+
 /// Only neutral, decoded rows may change. Protect opaque glyphs and the two
 /// OEM flag bits locally. Existing colour on a decoded arrow owns the strip.
 fn ordinary(state: u8, codes: [u8; 3]) -> Option<bool> {
-    if state & 0xc0 != 0 || !known_shape(codes) {
+    if state & 0xc0 != 0 || !stock_shape(codes) {
         return Some(false);
     }
     let [_, b, c] = codes;
@@ -128,7 +135,7 @@ fn describe(state: u8, codes: [u8; 3], last: bool) -> i32 {
         3
     } else if a | b | c == 0 {
         4
-    } else if !known_shape(codes) && bearings(codes).is_none() {
+    } else if !stock_shape(codes) && bearings(codes).is_none() {
         2
     } else if state == white {
         0
@@ -153,6 +160,30 @@ fn describe(state: u8, codes: [u8; 3], last: bool) -> i32 {
         ((1 << family(a)) | (1 << family(b)) | (1 << family(c))) >> 1
     };
     reason | (dirs << 8)
+}
+
+// One diagnostic row per displayed lane. A fixed 67-byte frame sits at
+// the end of the shared line buffer. Even the longest row fits before it.
+pub(crate) fn trace(v: &mut [i32], index: i64) -> Option<i32> {
+    use d_kitkat_rt::{numeric_fields, numeric_line::Line};
+    let (head, frame) = v.split_first_chunk_mut::<61>()?;
+    let [241, count @ 1..=16, _, lanes @ ..] = &*frame else {
+        return None;
+    };
+    let (states, glyphs) = lanes.split_first_chunk::<16>()?;
+    let i = usize::try_from(index).ok()?;
+    if i >= *count as usize {
+        return Some(0);
+    }
+    let state = *states.get(i)?;
+    let &[a, b, c] = glyphs.as_chunks::<3>().0.get(i)?;
+    let n = (index as i32).wrapping_add(1);
+    let detail = describe(state as u8, [a as u8, b as u8, c as u8], n == *count);
+    let mut bytes = [0; 124];
+    let mut line = Line(&mut bytes, 0);
+    numeric_fields!(line, "stockrow v=1 i=" => n, " n=" => *count, " state=" => state, " a=" => a,
+        " b=" => b, " c=" => c, " why=" => detail & 255, " dirs=" => detail >> 8);
+    line.pack(head.get_mut(30..)?)
 }
 
 pub(crate) fn inspect(source: &[u8], output: &[u8], info: &mut [i32; 16]) -> Option<i32> {
@@ -448,6 +479,42 @@ mod tests {
             min_m: -120,
             max_m: 80,
             flags: PAIRED | ALLOW_TURN | ALLOW_THROUGH,
+        }
+    }
+
+    #[test]
+    fn stock_down_right_is_a_branch_only_on_its_own_stem() {
+        let mut src = [0; 81];
+        src[..6].copy_from_slice(&[0xf1, 3, 0, 0, 1, 5]);
+        src[22..28].copy_from_slice(&[1, 0, 0, 16, 17, 0]);
+        src[71] = 1;
+        assert_eq!(directions(&src), 3);
+        let mut out = src;
+        assert!(render(&mut out, 1));
+        let mut wanted = src;
+        wanted[5] = 13;
+        assert_eq!(out, wanted);
+        let mut info = [0; 16];
+        assert_eq!(inspect(&src, &out, &mut info), Some(1));
+        assert_eq!(&info[..3], &[4, 1 << 8, 3 << 8]);
+        for (at, bad) in [(25, 17), (26, 16), (27, 1), (5, 0x45)] {
+            let mut unknown = src;
+            unknown[at] = bad;
+            assert_eq!(directions(&unknown), 1);
+            let saved = unknown;
+            assert!(!render(&mut unknown, 2));
+            assert_eq!(unknown, saved);
+        }
+        for state in [0, 1, 2, 6, 9, 13, 15] {
+            let mut owned = src;
+            owned[5] = state;
+            let saved = owned;
+            assert_eq!(directions(&owned), 0);
+            assert!(!render(&mut owned, 1));
+            assert_eq!(owned, saved);
+        }
+        for n in 0..HEAD {
+            assert_eq!(directions(&src[..n]), 0);
         }
     }
 

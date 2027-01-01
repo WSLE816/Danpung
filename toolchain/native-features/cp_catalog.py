@@ -3,7 +3,6 @@ import argparse
 import copy
 from pathlib import Path
 import plistlib
-import re
 import struct
 import zlib
 
@@ -11,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "src/kr-cpclimate/data/vspi.bplist"
 THEME = ROOT / "src/kr-cptheme/data/vspi-theme.bplist"
 R1_THEME = ROOT / "toolchain/native-recipes/carplay-core/r1/vspi-theme.bplist"
-JAVA = ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/VsData.java"
+TABLES = ROOT / "src/d-native/crates/d-carplay/src/vehicle/catalog"
 
 DYNAMIC_SERVICE_IIDS = frozenset({570, 1033, 1037, 1041, 1045})
 
@@ -504,34 +503,146 @@ def characteristic_name(svc, ch):
     raise KeyError(f"unmapped characteristic iid={ch['iid']} svc={st:#010x} type={ct:#010x} q={qualifier!r}")
 
 
-def format_catalog(raw):
-    """Emit a DEX fill-array-data payload for a fixed size-prefixed zlib stream."""
+def lz4_block(data):
+    """Deterministic LZ4 block. A table of nearby offsets is sufficient for these short strings."""
+    out = bytearray()
+    offsets = {}
+
+    def extra(n):
+        if n >= 15:
+            n -= 15
+            out.extend([255] * (n // 255))
+            out.append(n % 255)
+
+    at = anchor = 0
+    while at <= len(data) - 12:
+        token = data[at:at+4]
+        old = offsets.get(token)
+        offsets[token] = at
+        if old is None:
+            at += 1
+            continue
+        n = 4
+        while at + n < len(data) - 5 and data[old + n] == data[at + n]:
+            n += 1
+        out.append((min(at - anchor, 15) << 4) | min(n - 4, 15))
+        extra(at - anchor)
+        out.extend(data[anchor:at])
+        out.extend(struct.pack("<H", at - old))
+        extra(n - 4)
+        for i in range(at + 1, at + n):
+            offsets[data[i:i+4]] = i
+        at += n
+        anchor = at
+    out.append(min(len(data) - anchor, 15) << 4)
+    extra(len(data) - anchor)
+    out.extend(data[anchor:])
+    return out
+
+
+def packed_pages(raw, limit):
+    """u16 size, then independent 4 KiB pages (u16 block size, CRC-32, LZ4 block)."""
     if not 0 < len(raw) <= 32768:
-        raise ValueError("OPACK catalog size outside the expected range")
-    blob = struct.pack(">H", len(raw)) + zlib.compress(raw, 9)
-    if len(blob) > 12000:
-        raise ValueError("compressed OPACK catalog exceeds the table budget")
-    signed = [str(b if b < 128 else b - 256) for b in blob]
-    rows = [", ".join(signed[i:i+20]) for i in range(0, len(signed), 20)]
-    return "{\n        " + ",\n        ".join(rows) + "\n    }"
+        raise ValueError("resource size outside the expected range")
+    blob = bytearray(struct.pack("<H", len(raw)))
+    for start in range(0, len(raw), 4096):
+        page = raw[start:start+4096]
+        block = lz4_block(page)
+        blob.extend(struct.pack("<HI", len(block), zlib.crc32(page)))
+        blob.extend(block)
+    if len(blob) > limit:
+        raise ValueError("compressed resource exceeds its byte budget")
+    return bytes(blob)
 
 
-def format_int_array(values):
-    return "{ " + ", ".join(str(v) for v in values) + " }" if values else "{}"
+def catalog(raw):
+    return packed_pages(raw, 12000)
 
 
-def format_str_array(values):
-    return "{ " + ", ".join(f'"{v}"' for v in values) + " }" if values else "{}"
+def value_span(mapping, name):
+    """Byte offset and width in the generated ordered map, without a value search."""
+    offset = 1
+    for key, item in mapping.items():
+        offset += len(opack(key))
+        width = len(opack(item))
+        if key == name:
+            return offset, width
+        offset += width
+    raise ValueError(f"no {name} for {mapping.get('iid')}")
 
 
-def replace_field(text, pattern, repl_fn, label):
-    text, n = re.subn(pattern, repl_fn, text, count=1, flags=re.S)
-    if n != 1:
-        raise RuntimeError(f"missing {label}")
-    return text
+def short_list_pos(record, name):
+    start, width = value_span(record, name)
+    if len(record[name]) >= 15 or start + width != len(opack(record)):
+        raise ValueError(f"expected trailing compact array {name} in {record['iid']}")
+    return start
 
 
-def render_vsdata(text, items):
+def climate_spans(items):
+    """Index trusted byte slices. Runtime edits only 512/1024, replacing 768/1280 as a unit."""
+    layout = bytearray()
+    for accessory in items:
+        aid = accessory["iid"]
+        layout += struct.pack("<HH", aid, len(opack(accessory)))
+        if aid not in (512, 1024):
+            continue
+        version, size = value_span(accessory, "version")
+        if size != 8:
+            raise ValueError(f"unexpected HVAC version width for {aid}")
+        layout += bytes([version, short_list_pos(accessory, "services")])
+        for service in accessory["services"]:
+            sid = service["iid"]
+            layout += struct.pack("<HB", sid, short_list_pos(service, "characteristics"))
+            for char in service["characteristics"]:
+                cid = char["iid"]
+                data = opack(char)
+                if not 0 < cid < 4096:
+                    raise ValueError(f"characteristic outside compact layout {cid}")
+                temp = cid in (520, 534)
+                level = cid in (571, 1026, 1030, 1034, 1038, 1042, 1046)
+                extra = sid in DYNAMIC_SERVICE_IIDS
+                shape = cid | (temp << 12) | (level << 13) | (extra << 14)
+                if extra and char.get("writable"):
+                    shape |= 1 << 15
+                layout += struct.pack("<HH", shape, len(data))
+                if temp:
+                    for field in ("minimumValue", "maximumValue"):
+                        pos, length = value_span(char, field)
+                        if length != 9 or data[pos] != 0x36:
+                            raise ValueError(f"unexpected temperature {cid}")
+                        layout += bytes([pos])
+                if level:
+                    pos, length = value_span(char, "maximumValue")
+                    if length != 1:
+                        raise ValueError(f"unexpected step width {cid}")
+                    layout += bytes([pos])
+                if extra:
+                    layout += bytes(value_span(char, "initialValue"))
+    return layout
+
+
+def overlay_spans(items):
+    """Positions of initial values in a style or developer overlay. No payload is copied."""
+    layout = bytearray()
+    for accessory in items:
+        position = 1 + short_list_pos(accessory, "services")
+        rows = []
+        for service in accessory["services"]:
+            if len(service["characteristics"]) >= 15:
+                raise ValueError("unexpected overlay service")
+            offset = position + value_span(service, "characteristics")[0] + 1
+            for char in service["characteristics"]:
+                if "initialValue" in char:
+                    start, width = value_span(char, "initialValue")
+                    rows.append(struct.pack("<HHH", char["iid"], offset + start, width))
+                offset += len(opack(char))
+            position += len(opack(service))
+        layout += struct.pack("<HHB", accessory["iid"], len(opack(accessory)), len(rows))
+        layout += b"".join(rows)
+    return layout
+
+
+def render_catalogs(items):
     values = {}
     writable = []
     shared = []
@@ -563,29 +674,17 @@ def render_vsdata(text, items):
                     if ch.get("oemWritable"):
                         shared.append(cid)
 
-    sorted_values = dict(sorted(values.items()))
-    for label, payload in (("ACCESSORIES", opack(items)), ("VALUES", opack(sorted_values))):
-        encoded = format_catalog(payload)
-        text = replace_field(
-            text, rf'(private static final byte\[\] {label} = )\{{[^}}]*\}};',
-            lambda m: m[1] + encoded + ';', label,
-        )
-    for field, arr in (
-        ("WRITABLE", format_int_array(writable)),
-        ("SHARED", format_int_array(shared)),
-        ("NOTIFIERS", format_int_array(notifiers)),
-        ("NAME_IIDS", format_int_array(name_iids)),
-        ("NAMES", format_str_array(names)),
-        ("CONTROL_IIDS", format_int_array(control_iids)),
-        ("CONTROL_NAMES", format_str_array(control_names)),
-    ):
-        text = replace_field(
-            text,
-            rf"(static final (?:int|String)\[\] {field} = )\{{[^}}]*\}};",
-            lambda m, a=arr: m[1] + a + ";",
-            field,
-        )
-    return text
+    # The index is a local OPACK tuple, never part of a configResponse.
+    index = [writable, shared, dict(zip(notifiers[::2], notifiers[1::2], strict=True)),
+             dict(zip(name_iids, names, strict=True)), dict(zip(control_iids, control_names, strict=True))]
+    if len(index[3]) != len(names) or len(index[4]) != len(control_names):
+        raise ValueError("ambiguous control or characteristic")
+    return [
+        (TABLES / "accessories.bin", catalog(opack(items))),
+        (TABLES / "climate-spans.bin", climate_spans(items)),
+        (TABLES / "values.bin", catalog(opack(dict(sorted(values.items()))))),
+        (TABLES / "index.bin", catalog(opack(index))),
+    ]
 
 
 def verify_bplist_contract(blob, label):
@@ -620,8 +719,22 @@ def main():
     verify_bplist_contract(data, DATA.name)
     verify_bplist_contract(theme, THEME.name)
 
-    text = render_vsdata(JAVA.read_text(encoding="utf-8"), items).replace("\r\n", "\n")
-    for path, content in ((DATA, data), (THEME, theme), (JAVA, text.encode("utf-8"))):
+    if args.write:
+        TABLES.mkdir(parents=True, exist_ok=True)
+    # The native S1 catalogue must never contain HVAC or demo controls.
+    # Its two style tables are also the only source of the S2 variant.
+    styles = []
+    for name, description, ids_expected in (
+            ("style", doc, [770]), ("style-dbx", ultra_doc, [771, 770, 772])):
+        device, = [a for a in description["pluginConfigs"][0]["accessories"] if a["iid"] == 768]
+        service, = device["services"]
+        chars = service["characteristics"]
+        if (service["iid"] != 769 or service.get("controls") or [c["iid"] for c in chars] != ids_expected
+                or any(c["writable"] or c["mutable"] or c.get("iidNotifier") for c in chars)):
+            raise ValueError("unexpected style-only service")
+        styles.append((TABLES / (name + ".bin"), catalog(opack([device]))))
+        styles.append((TABLES / (name + "-spans.bin"), overlay_spans([device])))
+    for path, content in [(DATA, data), (THEME, theme), *render_catalogs(items), *styles]:
         if not path.is_file() or content != path.read_bytes():
             if not args.write:
                 raise SystemExit(f"{path.name}: regenerate with --write")

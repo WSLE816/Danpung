@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
+import kr.danpung.test.RuntimeFixture;
+
 import android.os.SystemProperties;
 import android.util.Log;
 import static kr.danpung.NavigationMessageTest.position;
@@ -25,6 +27,13 @@ public final class HostDestinationHudTest {
         for (int icon : new int[]{3, 2, 70}) for (int[] c : cases)
             is("" + c[1], "" + DanpungTurn.hudIcon(icon, 19, c[0], 0), "destination side " + c[0] + " icon " + icon);
         is("173", "" + DanpungTurn.hudIcon(173, 9, 2, 0), "fork");
+        SystemProperties.set("sys.danpung.hudfork","1");
+        try {
+            is("66", "" + DanpungTurn.hudIcon(173,9,2,0), "right HUD fork");
+            is("71", "" + DanpungTurn.hudIcon(174,9,1,0), "left HUD fork");
+            is("174", "" + DanpungTurn.hudIcon(174,9,2,0), "conflicting side");
+            is("173", "" + DanpungTurn.hudIcon(173,7,2,0), "same icon, on-ramp");
+        } finally { SystemProperties.set("sys.danpung.hudfork",""); }
         is("65", "" + DanpungTurn.hudIcon(65, 14, 2, 0), "straight");
         is("70", "" + DanpungTurn.hudIcon(70, 4, 1, 270), "left");
         is("3", "" + DanpungTurn.hudIcon(3, 0, 3, 0), "no event");
@@ -128,6 +137,47 @@ public final class HostDestinationHudTest {
         m.position(position(meters, 90000), meters);
     }
 
+    /** A right fork starts just before a short tunnel. The speed and labels
+     * are synthetic. Only the HUD list may change under the comparison flag. */
+    private static void forkAcrossTunnel(String policy) throws Exception {
+        int[] at={0,980,2000,2990,4040,5010,6030,7000};
+        int[] distance={311,311,298,266,247,227,208,203};
+        for(int tunnel=0;tunnel<2;tunnel++) {
+            String[] reference=new String[at.length];
+            for(int option=0;option<2;option++) {
+                HostGpmModel m=HostGpmModel.start(policy);
+                SystemProperties.set("sys.danpung.hudfork",Integer.toString(option));
+                SystemProperties.P.put("persist.danpung.tunnel",tunnel);
+                HostRouteFilterTest.edge(1,0);
+                DanpungStandard.sample(55,HostGpmModel.START);
+                fork(m,"example",distance[0]);
+                String icon=option==0?"173":"66";
+                is(icon,m.symbols(),"first HUD list");
+                for(int i=0;i<at.length;i++) {
+                    if(i==1) {
+                        m.go(150,55);
+                        HostRouteFilterTest.edge(2,1);
+                    }
+                    if(i>0) {
+                        m.go(at[i],55);
+                        if(tunnel==1)HostTunnelMotionTest.tick(at[i],55,-1);
+                        m.position(position(distance[i],90000),distance[i]);
+                    }
+                    String main=m.main();
+                    check(main.startsWith("25/90/"),"fork cluster "+main);
+                    if(option==0)reference[i]=main;
+                    else is(reference[i],main,"unchanged main "+i);
+                }
+                m.go(7040,55);
+                HostRouteFilterTest.edge(3,0);
+                String repeat=m.symbols();
+                check(!repeat.isEmpty(),"fork refresh");
+                for(String s:repeat.split(" "))is(icon,s,"HUD repeat across tunnel");
+                m.end();
+            }
+        }
+    }
+
     private static HostGpmModel forkAhead(String policy) throws Exception {
         HostGpmModel m = HostGpmModel.start(policy);
         fork(m, "first text", 8200);
@@ -219,7 +269,6 @@ public final class HostDestinationHudTest {
         m.go(3000, 90);
         long now = android.os.SystemClock.T;
         SystemProperties.S.put(DanpungGuide.KEY_CP, "1;" + now + ";1;3;" + now + ";70;100;1;7;100;0;1");
-        DanpungGuide.forget();
         fork(m, "second text", 8100);
         m.go(6000, 90);
         is("", m.symbols(), "the other phone owns the display");
@@ -468,9 +517,8 @@ public final class HostDestinationHudTest {
             }
             is(before, sent(m), "a newer CP owner keeps its main, way " + way);
         }
-        DanpungCpTurn.clockForTest = null;
-        DanpungCpTurn.resetForTest();
-        DanpungCpStandard.resetForTest();
+        RuntimeFixture.resetCpTurn();
+        RuntimeFixture.resetCpDistances();
     }
 
     /** 0x20 goes straight to sendDestName. Only the two queued names from mRoad use mayDraw. */
@@ -481,7 +529,7 @@ public final class HostDestinationHudTest {
             DanpungNavBridge.navStatus(1);
             String destination = "destination " + route;
             check(DanpungNavBridge.in(m, destination, 0, 0x20, -1, -1)
-                    && DanpungTurn.in(m, destination, 0, 0x20, -1, -1), "pass 0x20 before first turn, route " + route);
+                    && DanpungTurn.onGpmTurn(m, destination, 0, 0x20, -1, -1), "pass 0x20 before first turn, route " + route);
             if (route > 0) {
                 check(!DanpungNavBridge.mayDraw(m), "no queued name before first turn, route " + route);
                 String before = sent(m);
@@ -557,6 +605,47 @@ public final class HostDestinationHudTest {
             is("13/270/340", m.main(), "current manager can return, way " + way);
             check(DanpungMainOwner.ownsActive(DanpungMainOwner.AA), "new AA input, way " + way);
         }
+    }
+
+    /** The OEM destroy path releases its cluster even if a later callback still references the manager. */
+    private static void retiredCallbacks() throws Exception {
+        StringBuilder wrong=new StringBuilder();
+        for(String policy:new String[]{"",HostRouteFilterTest.P1,HostRouteFilterTest.P2}){
+            HostGpmModel live=HostGpmModel.start(policy);
+            live.go(1000,0);
+            live.state(state(step(7,"live")),"live",1,4);
+            live.position(position(325,3000),325);
+            java.util.List<HostGpmModel> previous=new java.util.ArrayList<HostGpmModel>();
+            for(int i=0;i<12;i++){
+                previous.add(live);
+                if(DanpungNavBridge.stopped(live,1))live.end();
+                DanpungNavBridge.destroying(live);
+                live.mClusterService=null;
+                live=new HostGpmModel();
+                DanpungNavBridge.navStart();
+                DanpungNavBridge.navStatus(1);
+                live.go(1100+100*i,0);
+                live.state(state(step(8,"live")),"live",2,4);
+                live.position(position(310-i,3000),310-i);
+            }
+            int accepted=0,changed=0;
+            for(HostGpmModel old:previous){
+                if(DanpungNavBridge.in(old,"old",1,4,-1,-1))accepted++;
+                if(DanpungNavBridge.distance(old,150,150,1))accepted++;
+                if(DanpungNavBridge.mayDraw(old)||DanpungNavBridge.allowMain(old))accepted++;
+                if(!DanpungNavBridge.mayDraw(live))changed++;
+            }
+            if(accepted>0||changed>0)wrong.append(" accepted=").append(accepted).append(" lost=").append(changed);
+            // A stop that leaves the same stock manager alive is reversible.
+            if(DanpungNavBridge.stopped(live,1))live.end();
+            DanpungNavBridge.navStart();
+            DanpungNavBridge.navStatus(1);
+            live.go(3000,0);
+            live.state(state(step(7,"resume")),"resume",1,4);
+            live.position(position(200,2000),200);
+            if(!DanpungNavBridge.mayDraw(live))wrong.append(" blocked valid restart");
+        }
+        check(wrong.length()==0,"late callbacks after destroy:"+wrong);
     }
 
     /** A phone without STATE and POSITION. After a reroute it may send only distances. */
@@ -700,7 +789,8 @@ public final class HostDestinationHudTest {
             String full = java.util.Arrays.toString(DanpungStandard.formatHeld(8, side, icon == 66 ? 81 : 82, angle, meters, 22 + side));
             DanpungStandard.releaseHold();
             is(full, java.util.Arrays.toString(DanpungStandard.formatHeld(3, side, icon, angle, meters, 20 + side)), "m=" + meters);
-            int[] other = DanpungStandard.format(3, side, icon, angle, meters, 0);
+            DanpungStandard.releaseHold();
+            int[] other = DanpungStandard.formatHeld(3, side, icon, angle, meters, 0);
             check(other[0] == icon || other[0] == 13 && other[1] == (side == 2 ? 45 : 315), "without a type m=" + meters);
         }
         DanpungStandard.releaseHold();
@@ -945,7 +1035,7 @@ public final class HostDestinationHudTest {
             HostGpmModel m = HostGpmModel.start(policy);
             SystemProperties.set("persist.danpung.media.autopopup", "1");
             SystemProperties.set("persist.danpung.nav.focus", "1");
-            DanpungStandard.resetWindow();
+            RuntimeFixture.resetWindow();
             m.go(1000, 5);
             m.state(state(step(8, "turn")), "turn", 2, 4);
             m.position(position(c[0], 5000), c[0]);
@@ -962,12 +1052,14 @@ public final class HostDestinationHudTest {
             is("13/90/" + c[1], m.main(), "AR picture after 800 s");
         }
         SystemProperties.set("persist.danpung.nav.focus", "0");
-        DanpungStandard.resetWindow();
+        RuntimeFixture.resetWindow();
         DanpungStandard.window();
         DanpungStandard.releaseHold();
     }
 
     public static void main(String[] args) throws Exception {
+        retiredCallbacks();
+        if(args.length==1&&"destroy".equals(args[0])){System.out.println("retired across 36 managers, 3 restarts OK");return;}
         icons();
         exitFormats();
         exitLists();
@@ -976,6 +1068,7 @@ public final class HostDestinationHudTest {
             drive(policy, false);
             drive(policy, true);
             sidesAndStops(policy);
+            forkAcrossTunnel(policy);
             listLosses(policy);
             listStaysAway(policy);
             listOfDiscarded(policy);
@@ -996,7 +1089,7 @@ public final class HostDestinationHudTest {
             longStopDiscarded(policy);
             longStopNear(policy);
         }
-        DanpungStandard.resetSpeed();
+        RuntimeFixture.resetSpeed();
         System.out.println("HostDestinationHudTest checks=" + checks);
     }
 }

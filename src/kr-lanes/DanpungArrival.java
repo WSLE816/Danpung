@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
+import kr.danpung.dnative.DLanesCodec;
 import android.os.SystemProperties;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
@@ -19,24 +20,17 @@ final class DanpungArrival {
 
     private DanpungArrival() { }
 
-    static boolean enabled() {
-        try { return "1".equals(SystemProperties.get("persist.danpung.arrival", "")); }
-        catch (Throwable unavailable) { return false; }
-    }
-
     // Only an actual final step can be continued. The total often trails the
     // step by a sample, so use the larger raw distance as the crossing target.
     private static int[] capture(DanpungAaRoute route, DanpungNav.Snapshot s, int side, long now) {
         DanpungNav.Snapshot last = route.confirmed;
-        if (s == null || last == null || s.position == null || s.steps.isEmpty()) return null;
-        int n = s.position.destinationEstimates.size();
-        DanpungNav.Distance total = n == 0 ? null : s.position.destinationEstimates.get(0).distance;
+        if (s == null || last == null || !s.hasPosition() || s.stepCount == 0) return null;
         int flags = (s.fresh ? 1 : 0) | (s.positionFresh ? 2 : 0)
-                | (s.position.distance != null && s.position.distance.hasRawMeters ? 4 : 0)
+                | (s.measured() ? 4 : 0)
                 | (s.routeEpoch == last.routeEpoch ? 8 : 0) | (s.stepGeneration == last.stepGeneration ? 16 : 0)
                 | (route.readyAt == s.positionAt ? 32 : 0);
-        int[] input = {flags, s.steps.get(0).type(), s.steps.size(), s.destinations.size(), n,
-                s.currentDistance, total == null ? -1 : total.hasRawMeters && total.meters >= 0 ? total.meters : -2,
+        int[] input = {flags, s.type(0), s.stepCount, s.destinationCount, s.estimateCount(),
+                s.currentDistance, s.arrivalTotal(),
                 side, last.currentDistance, DanpungTurn.emittedMeters, (int)last.positionAt, (int)(last.positionAt >> 32)};
         return DLanesBridge.guidance(46, input, now, s.positionAt) == 1 ? input : null;
     }
@@ -50,7 +44,7 @@ final class DanpungArrival {
 
     static void prepare(Object receiver, DanpungAaRoute route, DanpungNav.Snapshot current, int side, long now) {
         if (rerouting || owner != null || held != null || published || route == null || route.pending()) return;
-        if (!enabled()) return;
+        if (!DanpungMainOwner.explicitArrival()) return;
         int[] decision = capture(route, current, side, now);
         if (decision == null) return;
         int gen = DanpungMapTheme.generation();
@@ -69,18 +63,26 @@ final class DanpungArrival {
     // releaseGuidance clears four independent slots. Repainting only the main
     // after that cleared the trip and the HUD even on a successful Binder call.
     // Keep the original owner and defer the entire release, not the AA session.
+    private static String lease(String receipt, int gen, long now) {
+        int[] row = DLanesBridge.property(receipt, 1);
+        if (row == null) return null;
+        row[0] = receipt.length();
+        return DLanesBridge.line(50, java.util.Arrays.copyOf(row, 128), now, gen);
+    }
+
     static boolean defer(Object receiver, Object cluster) {
         if (held != null) return held.receiver == receiver && held.owns();
-        if (owner == null || owner.get() != receiver || cluster == null || !enabled()) return false;
+        if (owner == null || owner.get() != receiver || cluster == null || !DanpungMainOwner.explicitArrival()) return false;
         long now = DanpungGuide.now();
-        if (now < at || now - at > DanpungApproach.LATE_MS || cycle != DanpungMapTheme.generation()
+        if (DLanesBridge.guidance(157,new int[]{1,cycle,DanpungMapTheme.generation()},now,at) != 1
                 || !DanpungMainOwner.current(1, receipt, now)) return false;
-        String key = "H" + cycle + ";" + now + ";" + receipt;
+        String key = lease(receipt, cycle, now);
+        if (key == null) return false;
         try {
             Method method = receiver.getClass().getDeclaredMethod("releaseGuidance");
             method.setAccessible(true);
             Held next = new Held(receiver, cluster, method, key, now);
-            if (key.length() > 90 || !DanpungGuide.post(next, 1L)) return false;
+            if (!DanpungGuide.post(next, 1L)) return false;
             SystemProperties.set(DanpungMainOwner.ARRIVAL, key);
             if (!key.equals(SystemProperties.get(DanpungMainOwner.ARRIVAL, ""))) return false;
             held = next;
@@ -108,7 +110,7 @@ final class DanpungArrival {
     private static Held releasing;
 
     static void uncertain(Object receiver) {
-        if (releasing != null && releasing.receiver == receiver) releasing.uncertain = true;
+        if (releasing != null) releasing.output(Held.UNCERTAIN, releasing.receiver == receiver ? 1 : 0);
     }
 
     private static final class Held extends DanpungApproach implements Runnable {
@@ -118,13 +120,18 @@ final class DanpungArrival {
         String key;
         private long leaseAt;
         final int generation, icon;
-        int lastMain, uncertainDistance = -1;
-        boolean uncertain, superseded;
+        private static final int START = 0, PREPARE = 1, RESULT = 2, SENT = 3, NEXT = 4,
+                COMMIT = 5, UNCERTAIN = 6, RELEASED = 7, ARRIVED = 8;
+        private final int[] delivery = new int[7];
+
+        private int output(int event, int value) {
+            return DLanesBridge.guidance(156,delivery,event,value);
+        }
 
         Held(Object manager, Object target, Method method, String value, long now) {
             super("aa", now, remaining, displayed, speed);
             icon = symbol;
-            lastMain = mainDistance(display);
+            if (output(START,distance()) != 1) throw new IllegalStateException();
             receiver = manager;
             cluster = target;
             release = method;
@@ -135,7 +142,7 @@ final class DanpungArrival {
         }
 
         boolean owns() {
-            if (superseded) return false;
+            if (delivery[2] != 0) return false;
             try {
                 if (DanpungNavBridge.cluster(receiver) != cluster) return false;
             } catch (Throwable unavailable) { return false; }
@@ -147,9 +154,9 @@ final class DanpungArrival {
         // Navi's compass veto must expire promptly if GPM dies. Only a
         // live, moving approach may renew it, using the original receipt.
         private boolean keepLease(long now) {
-            if (now - leaseAt <= LIMIT_MS) return true;
-            String next = "H" + generation + ";" + now + ";" + token;
-            if (next.length() > 90 || !owns()
+            if (DLanesBridge.guidance(157,new int[]{3,0,0},now,leaseAt) == 1) return true;
+            String next = lease(token, generation, now);
+            if (next == null || !owns()
                     || !key.equals(SystemProperties.get(DanpungMainOwner.ARRIVAL, ""))) return false;
             SystemProperties.set(DanpungMainOwner.ARRIVAL, next);
             key = next;
@@ -159,10 +166,7 @@ final class DanpungArrival {
 
         void trace(int stage, int hud) {
             try {
-                if (DanpungLog.developer()) DanpungLane.note("aa", "arrival v=2 stage=" + stage
-                        + " elapsed=" + (DanpungGuide.now() - requested) + " target=" + meters
-                        + " travelled=" + travelled() + " kmh=" + observedSpeed()
-                        + " stop_ms=" + stoppedMs() + " parked=" + parked() + " hud=" + hud);
+                trace(DanpungGuide.now(), stage, hud, 0);
             } catch (Throwable ignored) { }
         }
 
@@ -170,54 +174,52 @@ final class DanpungArrival {
         // Never replay it or treat it as a confirmed receipt. A later, lower
         // distance is a new event while this same owner remains valid.
         private boolean main(int type, int distance) throws Exception {
-            int side = type == 3 ? 0 : 65535;
-            int error = type == 3 ? -1 : 0;
+            delivery[6] = distance;
+            if (output(PREPARE,type) != 1) return false;
+            int side = delivery[4], error = delivery[5];
             int status = DAaBridge.submitTbt(cluster, type, side, 0f, distance, 0, 0, 0, 0, error);
-            if (status < 0) {
-                if (status != -1) {
-                    superseded = true; // power generation changed; no stale release either
-                    trace(8, status);
-                    return false;
-                }
-                uncertainDistance = distance;
-                trace(7, status);
-                return owns();
+            int action = output(RESULT,status);
+            if (action < 0) return false;
+            if (action >= 7) {
+                trace(action, status);
+                return action == 7 && owns();
             }
             if (!owns()) return false;
-            if (status > 0) {
+            if (action == 1) {
                 Method api = DanpungStandard.localClearTarget(cluster);
                 if (!owns()) return false;
-                api.invoke(cluster, type, side, 0f, (float) distance, 0, 0, 0, 0, error);
+                DanpungStandard.writeTurn(api, cluster, type, side, 0f, distance, 0, 0, error);
             }
             if (!owns()) return false;
-            uncertainDistance = -1;
+            if (output(SENT,0) != 1) return false;
             DanpungStandard.tbtAa(type, side, 0f, distance, 0, 0, 0, 0, error);
             return true;
         }
 
         private boolean countdown(long now) throws Exception {
-            int raw = nextDistance(now);
-            if (raw < 0) return true;
-            int distance = mainDistance(raw);
-            if (uncertainDistance == distance) return true; // same rounded value
-            if (distance != lastMain && !main(icon, distance)) return false;
-            if (uncertainDistance >= 0) return true; // keep both slots until a distinct update
-            lastMain = distance;
+            int plan = plan(now, -1);
+            if (plan <= 0) return plan == 0;
+            int distance = distance();
+            int action = output(NEXT,distance);
+            if (action <= 0) return action == 0;
+            if (action == 1 && !main(icon,distance)) return false;
+            int commit = output(COMMIT,distance);
+            if (commit != 1) return commit == 0;
             if (!owns()) return false;
-            boolean hud = hudDistance(cluster, raw);
-            if (DanpungLog.developer()) DanpungLane.note("aa", "arrival v=2 stage=6 elapsed=" + (now - requested)
-                    + " target=" + meters + " travelled=" + travelled() + " kmh=" + observedSpeed()
-                    + " step=" + display + " left=" + raw + " main=" + distance + " hud=" + (hud ? 1 : 0));
+            boolean hud = hudDistance(cluster, raw());
+            trace(now, 6, hud ? 1 : 0, 0);
             return true;
         }
 
         private boolean arrived() throws Exception {
-            if (!main(3, 0) || !owns()) return false;
-            boolean hud = DanpungResend.arrivalList(cluster, 3);
+            if (!main(3, 0)) return false;
+            byte[] frame = DLanesCodec.arrivalFrame(3);
+            if (!owns()) return false;
+            boolean hud = writeArrivalList(cluster,frame);
             boolean cleared = owns() && hudDistance(cluster, 0);
             // The HUD list is independent of the main Binder write. Keep
             // the ordinary three-second lease even when its ACK was lost.
-            trace(uncertainDistance < 0 ? 2 : 9, hud ? (cleared ? 2 : 1) : -1);
+            trace(output(ARRIVED,0), hud ? (cleared ? 2 : 1) : -1);
             return true;
         }
 
@@ -226,17 +228,15 @@ final class DanpungArrival {
                 if (held != this) return;
                 try {
                     long now = DanpungGuide.now();
-                    if (owns() && enabled() && key.equals(SystemProperties.get(DanpungMainOwner.ARRIVAL, ""))) {
-                        if (shown < 0 && approaching(now) && keepLease(now)) {
-                            boolean done = advance(now);
-                            painted = true;
-                            if (done && arrived()) shown = DanpungGuide.now();
-                            else if (!done && approaching(now) && DanpungGuide.post(this, 100L) && countdown(now)) return;
-                        }
-                        if (shown >= 0) {
-                            int delay = shownDelay(DanpungGuide.now());
-                            if (delay > 0 && DanpungGuide.post(this, delay)) return;
-                        }
+                    if (owns() && DanpungMainOwner.explicitArrival() && key.equals(SystemProperties.get(DanpungMainOwner.ARRIVAL, ""))) {
+                        int action = poll(now, false, false, true);
+                        if (action == SAMPLE && keepLease(now)) {
+                            int frame = advance(now);
+                            if ((frame & FINAL) != 0) {
+                                if (arrived() && painted(true) && DanpungGuide.post(this, frame & 255)) return;
+                            } else if (frame > 0 && frame < SAMPLE && painted(false)
+                                    && DanpungGuide.post(this, frame) && countdown(now)) return;
+                        } else if (action > 0 && action < SAMPLE && DanpungGuide.post(this, action)) return;
                     }
                 } catch (Throwable unavailable) { trace(4, 0); }
                 finish();
@@ -252,7 +252,7 @@ final class DanpungArrival {
                     // and OEM cleanup run once, including the two F2 blanks.
                     releasing = this;
                     release.invoke(receiver);
-                    trace(uncertain ? 4 : 3, 0);
+                    trace(output(RELEASED,0), 0);
                 } else trace(5, 0);
             } catch (Throwable failure) { trace(4, 0); }
             finally {
@@ -267,8 +267,8 @@ final class DanpungArrival {
         if (owner == null || owner.get() != receiver) return;
         owner = null;
         long now = DanpungGuide.now();
-        if (now < at || now - at > 2000L || cycle != DanpungMapTheme.generation()
-                || !enabled() || !DanpungMainOwner.current(1, receipt, now)) return;
+        if (DLanesBridge.guidance(157,new int[]{2,cycle,DanpungMapTheme.generation()},now,at) != 1
+                || !DanpungMainOwner.explicitArrival() || !DanpungMainOwner.current(1, receipt, now)) return;
         published = DanpungMainOwner.publishArrival(DanpungMainOwner.AA, cycle, remaining,
                 displayed, symbol, speed, receipt);
         if (published) releasedBy = new WeakReference<Object>(receiver);

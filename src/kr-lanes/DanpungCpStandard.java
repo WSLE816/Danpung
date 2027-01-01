@@ -10,8 +10,15 @@ import android.os.SystemClock;
 import kr.danpung.usbexisting.WirelessPolicy;
 
 public final class DanpungCpStandard implements DanpungGuide.CpDistance {
-    private static final int MAX_TRACKED = 64;
-    private static final int MAX_MANEUVER_STAMP = 4096;
+    // d-wireless/tbt_session owns route transitions. Weak references, OEM
+    // text identity and reflection remain on this synchronized adapter.
+    private static final int RESET = 0, BEGIN = 1, TRIP = 2, STAMP = 3, DISPLAY = 4,
+            BOUNDS = 5, STORE = 6, TAKE = 7, PREPARE = 8, INIT = 9, RAW = 10,
+            MATCH = 11, BIND = 12, LEG = 13, VERIFIED = 14, STALE = 15;
+    private static void reserve(WeakHashMap<?,?> map, Object key) {
+        if (WirelessPolicy.decide(682,map.size(),map.containsKey(key) ? 1 : 0) != 0)
+            map.clear();
+    }
     private static Object maneuverStampOverflowScope;
     private static final WeakHashMap<Object, Integer> DISTANCE = new WeakHashMap<Object, Integer>();
     private static final WeakHashMap<Object, Integer> ANGLE = new WeakHashMap<Object, Integer>();
@@ -36,27 +43,18 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
     }
 
     private static final class Progress {
-        Progress() { }
-
-        // Per-route storage for d-wireless/tbt_progress. Only the derived
-        // distance, current identity and two overrun facts are read by DiPO.
-        final int[] progress = {0, -1, -1, -1, -1, -1, -1, 0, 0, 0, -1, -1, 0, -1, 0, 0};
-        static final int OVERRUN = 16, ROUNDED = 32;
-        boolean overrun() { return (progress[0] & OVERRUN) != 0; }
-        boolean rounded() { return (progress[0] & ROUNDED) != 0; }
-        int component() { return progress[1]; }
-        int index() { return progress[2]; }
-        int trip = -1, estimate = -1;
-        boolean consistentDisplay = true;
-        int stampOverrideMeters = -1;
+        // tbt_session.rs owns the 18 route and 16 progress words.
+        // Slots 34..38 are raw DK, DO, DQ, component and DM facts.
+        static final int WORDS = 39;
+        final int[] row = new int[WORDS];
+        Progress() { apply(INIT,0,0); }
+        int apply(int action, int value, int flags) {
+            return (int)WirelessPolicy.evaluate(65,action,value,flags,row,0,0);
+        }
         WeakReference<Object> ownerRef;
         Object scope;
         Object token;
-        boolean listObserved;
-        int listIndex = -1;
-        boolean handoffPending;
         WeakReference<Object> handoffOwner;
-        int handoffComp, handoffIndex, handoffState, handoffTrip, handoffRaw, handoffValue;
         String handoffDisplay;
     }
 
@@ -72,19 +70,30 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
     }
 
     private static boolean sameToken(Object a, Object b) {
-        return a == b || (a != null && a.equals(b));
+        return a == b || (a instanceof String && a.equals(b));
     }
 
-    private static boolean sameString(String a, String b) {
-        return a == b || (a != null && a.equals(b));
-    }
-
-    private static void clearHandoff(Progress p) {
-        if (p == null) return;
-        p.handoffPending = false;
+    private static void forget(Progress p) {
         p.handoffOwner = null;
         p.handoffDisplay = null;
-        p.stampOverrideMeters = -1;
+    }
+
+    private static void applyAndForget(Progress p, int action, int value) {
+        if (p == null) return;
+        p.apply(action,value,0);
+        forget(p);
+    }
+
+    private static Progress create(Object route) {
+        reserve(PROGRESS,route);
+        Progress p = new Progress();
+        PROGRESS.put(route,p);
+        return p;
+    }
+
+    private static Progress entry(Object route) {
+        Progress p = PROGRESS.get(route);
+        return p != null ? p : create(route);
     }
 
     // Only used by callers that run the detail parser after its Handler explicitly refused it.
@@ -124,9 +133,15 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
         }
     }
 
-    static synchronized boolean maneuverFieldsIntact(Object maneuver) {
+    // One weak-map read under the same monitor as field snapshots and eviction.
+    static synchronized int stampEvidence(Object maneuver, Object token) {
         Object stored = MANEUVER_STAMP.get(maneuver);
-        return !(stored instanceof GuardedManeuver) || ((GuardedManeuver) stored).intact(maneuver);
+        Object stamp = ticketOf(stored);
+        boolean intact = !(stored instanceof GuardedManeuver) || ((GuardedManeuver)stored).intact(maneuver);
+        return WirelessPolicy.bits(stamp!=null, DanpungCpTurn.isRejectedSubscriptionStamp(stamp),
+                stamp!=null && intact, stamp!=null && sameToken(stamp,token),
+                stamp==null && maneuverStampOverflowScope!=null
+                        && isManeuverStampOverflowed(DanpungCpTurn.currentGuidanceScope()));
     }
 
     private static Object ticketOf(Object stored) {
@@ -137,12 +152,15 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
         if (maneuver == null || stamp == null) return;
         Object existing = MANEUVER_STAMP.get(maneuver);
         if (existing == stamp) return;
-        if (existing != null && DanpungCpTurn.isRejectedSubscriptionStamp(stamp)
-                && !DanpungCpTurn.isRejectedSubscriptionStamp(ticketOf(existing))) {
+        int flags = WirelessPolicy.bits(existing != null, DanpungCpTurn.isRejectedSubscriptionStamp(stamp),
+                existing != null && DanpungCpTurn.isRejectedSubscriptionStamp(ticketOf(existing)));
+        long plan = WirelessPolicy.evaluate(893,1,flags,0,null,MANEUVER_STAMP.size(),0);
+        if (plan <= 0) return;
+        if (plan == 2) {
             guardRejectedManeuver(maneuver);
             return;
         }
-        if (existing == null && MANEUVER_STAMP.size() >= MAX_MANEUVER_STAMP) {
+        if (plan == 3) {
             Object live = DanpungCpTurn.captureLiveSubscriptionStamp();
             boolean rejectedLive = DanpungCpTurn.isRejectedSubscriptionStamp(live);
             Object evict = null;
@@ -165,8 +183,9 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
     }
 
     static synchronized boolean isManeuverStampOverflowed(Object scope) {
-        return maneuverStampOverflowScope != null && (maneuverStampOverflowScope == scope
-                || scope == DanpungCpTurn.currentGuidanceScope());
+        int flags = WirelessPolicy.bits(maneuverStampOverflowScope != null, maneuverStampOverflowScope == scope,
+                maneuverStampOverflowScope != null && scope == DanpungCpTurn.currentGuidanceScope());
+        return WirelessPolicy.evaluate(893,2,flags,0,null,0,0) == 1;
     }
 
     static synchronized Object maneuverStamp(Object maneuver) {
@@ -183,10 +202,9 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
                                                                String savedBb, int savedBc) {
         Progress p = route == null ? null : PROGRESS.get(route);
         if (p == null) return false;
-        if (p.overrun()) return true;
-        if (p.trip < 0) return false;
-        if (stampMeters >= 0) return stampMeters > p.trip;
-        return savedBb != null && savedBc >= 0 && DanpungCpRoute.exceedsVerifiedUpperBound(p.trip, savedBb, savedBc);
+        int unit = savedBb == null ? -1 : savedBc;
+        long digits = stampMeters < 0 && unit >= 0 ? DanpungCpRoute.decimal(savedBb) : -1;
+        return WirelessPolicy.evaluate(65, STALE, stampMeters, unit, p.row, digits, 0) != 0;
     }
 
     /**
@@ -195,16 +213,14 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
      */
     static synchronized boolean isDerivedTripOverrun(Object route, int component, int index) {
         Progress p = route == null ? null : PROGRESS.get(route);
-        return p != null && p.overrun() && p.rounded() && p.component() == component && p.index() == index
-                && index >= 0;
+        return p != null && p.apply(BOUNDS,component,index) == 3;
     }
 
-    /** Only a verified rounded overrun permits a fresh pair to replace the derived leg. */
-    static synchronized boolean exceedsTripBound(Object route, long digits, int unit, boolean roundedOverrun) {
+    static synchronized void distanceBounds(Object route, int component, int index, int[] io) {
         Progress p = route == null ? null : PROGRESS.get(route);
-        if (p == null) return false;
-        if (p.overrun() && !roundedOverrun) return true;
-        return p.trip >= 0 && (DanpungCpRoute.displayFacts(p.trip, digits, unit) & DanpungCpRoute.OVER) != 0;
+        if (p == null) return;
+        io[23] = p.row[0];
+        io[24] = p.apply(BOUNDS,component,index);
     }
 
     static synchronized void clearAllProgress() {
@@ -218,48 +234,42 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
         LEGS.clear();
     }
 
+    static boolean retire(WeakReference<Object> ref, Object owner, boolean unbound) {
+        Object live = ref == null ? null : ref.get();
+        int facts = WirelessPolicy.bits(ref != null, live != null, live == owner, unbound);
+        return WirelessPolicy.evaluate(893,3,facts,0,null,0,0) == 1;
+    }
+
+    private static void purge(Map<?, ?> bindings, Object owner) {
+        for (Iterator<?> it = bindings.values().iterator(); it.hasNext();) {
+            Object item = it.next();
+            boolean progress = item instanceof Progress;
+            if (item == null || retire(progress ? ((Progress)item).ownerRef
+                    : ((Leg)item).ownerRef, owner, progress)) it.remove();
+        }
+    }
+
     static synchronized void clearOwnerProgress(Object owner) {
-        if (owner == null) {
-            clearAllProgress();
-            return;
-        }
-        if (!PROGRESS.isEmpty()) {
-            Iterator<Map.Entry<Object, Progress>> it = PROGRESS.entrySet().iterator();
-            while (it.hasNext()) {
-                Progress p = it.next().getValue();
-                Object o = p == null || p.ownerRef == null ? null : p.ownerRef.get();
-                if (o == null || o == owner) it.remove();
-            }
-        }
-        if (!LEGS.isEmpty()) {
-            try {
-                Object all = field(owner, "Am");
-                if (all instanceof Map) {
-                    for (Object compVal : ((Map<?, ?>) all).values()) {
-                        if (compVal instanceof Map) {
-                            for (Object maneuver : ((Map<?, ?>) compVal).values()) {
-                                LEGS.remove(maneuver);
-                            }
-                        }
-                    }
-                }
-            } catch (Throwable ignored) { }
-            Iterator<Map.Entry<Object, Leg>> legIt = LEGS.entrySet().iterator();
-            while (legIt.hasNext()) {
-                Leg leg = legIt.next().getValue();
-                if (leg == null) {
-                    legIt.remove();
-                } else if (leg.ownerRef != null) {
-                    Object o = leg.ownerRef.get();
-                    if (o == null || o == owner) legIt.remove();
+        if (owner == null) { clearAllProgress(); return; }
+        purge(PROGRESS, owner);
+        purge(LEGS, owner);
+        if (LEGS.isEmpty()) return;
+        try {
+            Object all = field(owner, "Am");
+            if (!(all instanceof Map)) return;
+            for (Object component : ((Map<?, ?>)all).values()) {
+                if (!(component instanceof Map)) continue;
+                for (Object maneuver : ((Map<?, ?>)component).values()) {
+                    Leg leg = LEGS.get(maneuver);
+                    if (leg != null && retire(leg.ownerRef, owner, true)) LEGS.remove(maneuver);
                 }
             }
-        }
+        } catch (Throwable unavailable) { }
     }
 
     static synchronized void clearTurnHandoff(Object route) {
         if (route == null) return;
-        clearHandoff(PROGRESS.get(route));
+        applyAndForget(PROGRESS.get(route),RESET,0);
     }
 
     static synchronized void clearRouteProgress(Object route) {
@@ -267,68 +277,44 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
         PROGRESS.remove(route);
     }
 
-    private static boolean contextMismatch(Progress p, Object owner, Object scope, Object token) {
-        if (p == null || scope == null) return false;
-        if (p.scope != null) {
-            return (p.ownerRef == null ? null : p.ownerRef.get()) != owner
-                    || p.scope != scope
-                    || !sameToken(p.token, token);
-        }
-        return p.component() != -1;
-    }
-
-    /** Bind (owner, scope, token) and optional explicit item 13 index before anchoring on 0x5201. */
-    static synchronized void bindRouteContext(Object owner, Object route, Object scope, Object token,
-                                              boolean explicitList, int routeIndex) {
-        if (owner == null || route == null) return;
+    private static Progress bind(Object owner, Object route, Object scope, Object token,
+                                 boolean explicitList, int index, boolean turn) {
         Progress p = PROGRESS.get(route);
-        if (contextMismatch(p, owner, scope, token)) {
-            int currentTrip = p.trip;
-            PROGRESS.remove(route);
-            if (currentTrip > 0) {
-                if (PROGRESS.size() >= MAX_TRACKED) PROGRESS.clear();
-                p = new Progress();
-                p.trip = currentTrip;
-                PROGRESS.put(route, p);
-            } else {
-                p = null;
-            }
-        }
         if (p == null) {
-            if (PROGRESS.size() >= MAX_TRACKED) PROGRESS.clear();
-            p = new Progress();
-            PROGRESS.put(route, p);
+            if (turn) return null;
+            p = create(route);
         }
+        int flags = WirelessPolicy.bits(scope != null, p.scope != null,
+                (p.ownerRef == null ? null : p.ownerRef.get()) == owner, p.scope == scope,
+                sameToken(p.token,token),turn,explicitList);
+        int plan = p.apply(BIND,index,flags);
+        if (plan <= 0) { PROGRESS.remove(route); return null; }
+        if (plan == 2) forget(p);
         if (scope != null) {
             p.ownerRef = new WeakReference<Object>(owner);
             p.scope = scope;
             p.token = token;
         }
-        if (explicitList && routeIndex >= 0) {
-            p.listObserved = true;
-            p.listIndex = routeIndex;
-        }
+        return p;
     }
 
-    /** Record explicit 0x5201 item 13 maneuver-list observation under (owner, scope, token). */
-    static synchronized void observeRouteList(Object owner, Object route,
-                                              Object scope, Object token, int index) {
-        if (owner == null || route == null || index < 0) return;
-        bindRouteContext(owner, route, scope, token, true, index);
+    static synchronized void bindRouteContext(Object owner, Object route, Object scope, Object token,
+                                              boolean explicitList, int routeIndex) {
+        if (owner != null && route != null)
+            bind(owner,route,scope,token,explicitList,routeIndex,false);
     }
 
     static synchronized boolean hasRouteBegin(Object route) {
         return route != null && Boolean.TRUE.equals(ROUTE_BEGIN_SEEN.get(route));
     }
 
-    static synchronized void preserveDisplayForHandoff(Object route) {
+    static synchronized void commitDisplay(Object route, int plan, int meters) {
         if (route == null) return;
-        Progress p = PROGRESS.get(route);
-        if (p != null) {
-            p.consistentDisplay = true;
-            p.stampOverrideMeters = -1;
-            if (p.handoffPending) p.handoffValue = -1;
-        }
+        if ((plan & 256) != 0) DISTANCE.remove(route);
+        int command = (plan >>> 4) & 7;
+        if (command == 0) return;
+        Progress p = command == 4 ? PROGRESS.get(route) : entry(route);
+        if (p != null) p.apply(STAMP, meters, plan);
     }
 
     static synchronized void clearExactDistance(Object route) {
@@ -336,30 +322,13 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
     }
 
     static synchronized void noteCurrentDisplayValidity(Object route, boolean validDisplay) {
-        if (route == null) return;
-        Progress p = PROGRESS.get(route);
-        if (p == null) {
-            if (PROGRESS.size() >= MAX_TRACKED) PROGRESS.clear();
-            p = new Progress();
-            PROGRESS.put(route, p);
-        }
-        p.consistentDisplay = validDisplay;
-        p.stampOverrideMeters = -1;
+        if (route != null) entry(route).apply(DISPLAY,-1,validDisplay ? 1 : 0);
     }
 
     static synchronized void noteStampDisplayOverride(Object route, int verifiedMeters) {
-        if (route == null) return;
-        Progress p = PROGRESS.get(route);
-        if (p == null) {
-            if (PROGRESS.size() >= MAX_TRACKED) PROGRESS.clear();
-            p = new Progress();
-            PROGRESS.put(route, p);
-        }
-        p.consistentDisplay = false;
-        p.stampOverrideMeters = verifiedMeters;
+        if (route != null) entry(route).apply(DISPLAY,verifiedMeters,0);
     }
 
-    /** A new route update must carry its own exact distance to drive a threshold. */
     public static synchronized void routeBegin(Object route) {
         if (!DanpungCpTurn.isCurrentDispatchLaneOnly()) clearRouteBeginState(route);
     }
@@ -367,14 +336,11 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
     private static void clearRouteBeginState(Object route) {
         try {
             if (route != null) {
-                if (!ROUTE_BEGIN_SEEN.containsKey(route) && ROUTE_BEGIN_SEEN.size() >= MAX_TRACKED) {
-                    ROUTE_BEGIN_SEEN.clear();
-                }
+                reserve(ROUTE_BEGIN_SEEN,route);
                 ROUTE_BEGIN_SEEN.put(route, Boolean.TRUE);
             }
             DISTANCE.remove(route);
-            Progress p = PROGRESS.get(route);
-            if (p != null) { p.trip = -1; p.estimate = -1; p.consistentDisplay = true; p.stampOverrideMeters = -1; clearHandoff(p); }
+            applyAndForget(PROGRESS.get(route),BEGIN,0);
         } catch (Throwable ignored) { }
     }
 
@@ -386,21 +352,14 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
     /** The 0x5201 trip total can measure progress within one selected leg. */
     public static synchronized void rawTrip(Object route, int meters) {
         if (route == null) return;
-        Progress p = PROGRESS.get(route);
-        if (p == null) {
-            if (PROGRESS.size() >= MAX_TRACKED) PROGRESS.clear();
-            p = new Progress();
-            PROGRESS.put(route, p);
-        }
-        p.trip = meters;
-        clearHandoff(p);
+        applyAndForget(entry(route),TRIP,meters);
     }
 
     // routeBegin clears this for every real update. A carried OEM field or a
     // previously derived leg cannot certify the last distance of an entire trip.
     static synchronized boolean tripMatches(Object route, int meters) {
         Progress p = PROGRESS.get(route);
-        return meters >= 0 && p != null && p.trip == meters;
+        return p != null && p.apply(MATCH,meters,0) == 1;
     }
 
     /** Raw per-maneuver distance, captured while parsing that maneuver's own 0x5202. */
@@ -409,13 +368,15 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
         Object stamp = stampParsedManeuver(maneuver);
         Object arrivalTok = stamp != null ? stamp : DanpungCpTurn.captureLiveSubscriptionStamp();
         if (DanpungCpTurn.isRejectedSubscriptionStamp(arrivalTok)) return;
-        for (Progress p : PROGRESS.values()) clearHandoff(p);
+        for (Progress p : PROGRESS.values()) applyAndForget(p,RESET,0);
         if (meters <= 0) { LEGS.remove(maneuver); return; }
-        if (!LEGS.containsKey(maneuver) && LEGS.size() >= MAX_TRACKED) LEGS.clear();
+        reserve(LEGS,maneuver);
         Leg leg = new Leg();
         leg.meters = meters;
         leg.at = SystemClock.elapsedRealtime();
-        leg.seq = nextLegSeq >= Long.MAX_VALUE - 1L ? 1L : ++nextLegSeq;
+        leg.seq = WirelessPolicy.evaluate(893,0,0,0,null,nextLegSeq,0);
+        if (leg.seq <= 0) { LEGS.remove(maneuver); return; }
+        nextLegSeq = leg.seq;
         leg.arrivalScope = DanpungCpTurn.currentGuidanceScope();
         leg.arrivalToken = arrivalTok;
         LEGS.put(maneuver, leg);
@@ -423,12 +384,15 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
 
     // 0x5202 DO is in metres even when its display uses kilometres. This
     // evidence may veto stale item 10, never synthesize a distance by itself.
-    static synchronized int freshLegMeters(Object maneuver, Object scope, Object token, int storedMeters) {
+    static synchronized int freshLegMeters(Object owner, Object maneuver, Object scope, Object token, int storedMeters) {
         Leg l = LEGS.get(maneuver);
-        if (l == null || l.meters != storedMeters || l.arrivalScope != scope
-                || (l.arrivalToken != null && !sameToken(l.arrivalToken, token))
-                || (l.boundScope != null && (l.boundScope != scope || !sameToken(l.boundToken, token)))) return -1;
-        return policy(92, 0, 0, 0, 0, SystemClock.elapsedRealtime() - l.at, 0) == 1 ? l.meters : -1;
+        if (l == null) return -1;
+        int identity = WirelessPolicy.bits(l.arrivalScope == scope, l.arrivalToken == null,
+                sameToken(l.arrivalToken,token), l.boundScope == null,
+                l.boundScope == scope, sameToken(l.boundToken,token),
+                l.ownerRef != null && l.ownerRef.get() != owner);
+        return policy(92, l.meters, storedMeters, identity, 0,
+                SystemClock.elapsedRealtime(), l.at) == 1 ? l.meters : -1;
     }
 
     static synchronized long legSeq(Object maneuver) {
@@ -437,63 +401,20 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
         return leg != null ? leg.seq : -1L;
     }
 
-    /** Turn-gate derived-leg evaluation (direct-caller overload assuming explicit item 13). */
-    static synchronized int resolveDistanceForTurn(Object owner, Object component, Object route,
-                                                   Object scope, Object token) {
-        return resolveDistanceForTurn(owner, component, route, scope, token, true);
-    }
-
     /** Turn-gate derived-leg evaluation; stores a one-shot handoff consumed by prepareDistance(). */
     static synchronized int resolveDistanceForTurn(Object owner, Object component, Object route,
                                                    Object scope, Object token, boolean explicitList) {
-        if (owner == null || !(component instanceof Integer) || route == null) return -1;
-        if (exactMeters(route) >= 0) return -1;
+        if (owner == null || !(component instanceof Integer) || route == null
+                || exactMeters(route) >= 0) return -1;
         int routeIndex = -1;
         try {
             Object bdObj = field(route, "bd");
             if (bdObj instanceof int[] && ((int[]) bdObj).length > 0) routeIndex = ((int[]) bdObj)[0];
         } catch (Throwable ignored) { }
-        Progress p = PROGRESS.get(route);
-        if (p != null) {
-            if (contextMismatch(p, owner, scope, token)) {
-                int currentTrip = p.trip;
-                PROGRESS.remove(route);
-                if (currentTrip > 0) {
-                    if (PROGRESS.size() >= MAX_TRACKED) PROGRESS.clear();
-                    p = new Progress();
-                    p.trip = currentTrip;
-                    p.ownerRef = new WeakReference<Object>(owner);
-                    p.scope = scope;
-                    p.token = token;
-                    PROGRESS.put(route, p);
-                } else {
-                    p = null;
-                }
-            } else {
-                clearHandoff(p);
-                if (scope != null) {
-                    p.ownerRef = new WeakReference<Object>(owner);
-                    p.scope = scope;
-                    p.token = token;
-                }
-            }
-        }
-        if (p != null && explicitList && routeIndex >= 0) {
-            p.listObserved = true;
-            p.listIndex = routeIndex;
-        }
+        Progress p = bind(owner,route,scope,token,explicitList,routeIndex,true);
         int result = computePrepareDistanceLocked(owner, component, route, true);
-        p = PROGRESS.get(route);
-        if (p != null) {
-            if (scope != null) {
-                p.ownerRef = new WeakReference<Object>(owner);
-                p.scope = scope;
-                p.token = token;
-            }
-            if (result >= 0) {
-                storeHandoffLocked(p, owner, component, route, result);
-            }
-        }
+        if (p != null && result >= 0 && PROGRESS.get(route) == p)
+            transfer(p,owner,component,route,STORE,result);
         return result;
     }
 
@@ -501,137 +422,100 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
                                                            Object scope, Object token) {
         if (route == null) return false;
         Progress p = PROGRESS.get(route);
-        if (p == null || p.estimate < 0) return false;
-        if (scope == null) return true;
-        return p.ownerRef != null && p.ownerRef.get() == owner
-                && p.scope == scope && sameToken(p.token, token);
+        if (p == null) return false;
+        int flags = WirelessPolicy.bits(scope != null, p.ownerRef != null && p.ownerRef.get() == owner,
+                p.scope == scope, sameToken(p.token, token));
+        return p.apply(VERIFIED, 0, flags) == 1;
     }
 
-    private static void storeHandoffLocked(Progress p, Object owner, Object component,
-                                           Object route, int value) {
+    private static boolean transfer(Progress p, Object owner, Object component, Object route,
+                                    int action, int value) {
         try {
-            int comp = ((Integer) component).intValue();
-            int[] bd = (int[]) field(route, "bd");
-            if (bd == null || bd.length == 0) return;
-            int state = integer(route, "aR");
-            int trip = integer(route, "aX");
-            int raw = exactMeters(route);
-            Object bbObj = field(route, "bb");
-            if (bbObj != null && !(bbObj instanceof String)) return;
-            p.handoffOwner = new WeakReference<Object>(owner);
-            p.handoffComp = comp;
-            p.handoffIndex = bd[0];
-            p.handoffState = state;
-            p.handoffTrip = trip;
-            p.handoffRaw = raw;
-            p.handoffDisplay = (String) bbObj;
-            p.handoffValue = value;
-            p.handoffPending = true;
-        } catch (Throwable ignored) {
-            clearHandoff(p);
-        }
+            int[] bd = (int[])field(route,"bd");
+            if (bd == null || bd.length == 0 || owner == null || !(component instanceof Integer)) return false;
+            String text = (String)field(route,"bb");
+            int[] v = p.row;
+            v[12] = ((Integer)component).intValue();
+            v[13] = bd[0]; v[14] = integer(route,"aR"); v[15] = integer(route,"aX");
+            v[16] = exactMeters(route);
+            int flags = WirelessPolicy.bits(p.handoffOwner != null && p.handoffOwner.get() == owner,
+                    sameToken(p.handoffDisplay,text));
+            if (p.apply(action,value,flags) != 1) return false;
+            if (action == STORE) {
+                p.handoffOwner = new WeakReference<Object>(owner);
+                p.handoffDisplay = text;
+            }
+            return true;
+        } catch (Throwable unavailable) { return false; }
     }
 
-    private static boolean matchesHandoffLocked(Progress p, Object owner, Object component, Object route) {
-        try {
-            if (owner == null || !(component instanceof Integer) || route == null) return false;
-            if (p.handoffOwner == null || p.handoffOwner.get() != owner) return false;
-            if (p.handoffComp != ((Integer) component).intValue()) return false;
-            Object bdObj = field(route, "bd");
-            if (!(bdObj instanceof int[]) || ((int[]) bdObj).length == 0) return false;
-            if (((int[]) bdObj)[0] != p.handoffIndex) return false;
-            if (integer(route, "aR") != p.handoffState) return false;
-            if (integer(route, "aX") != p.handoffTrip) return false;
-            if (exactMeters(route) != p.handoffRaw) return false;
-            Object bbObj = field(route, "bb");
-            if (bbObj != null && !(bbObj instanceof String)) return false;
-            return sameString(p.handoffDisplay, (String) bbObj);
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    /** Resolve once for the main write. A nonnegative result supplies a missing OEM display in metres. */
+    /** Only a matching write may consume this one-shot result, including a held display. */
     public static synchronized int prepareDistance(Object owner, Object component, Object route) {
         Progress p = route == null ? null : PROGRESS.get(route);
-        if (p != null && p.handoffPending) {
-            boolean matched = matchesHandoffLocked(p, owner, component, route);
-            int value = p.handoffValue;
-            clearHandoff(p);
-            if (matched) return value;
+        if (p != null && p.row[5] != 0) {
+            boolean matched = transfer(p,owner,component,route,TAKE,0);
+            if (matched) { forget(p); return p.row[17]; }
+            applyAndForget(p,RESET,0);
         }
-        return computePrepareDistanceLocked(owner, component, route, false);
+        return computePrepareDistanceLocked(owner,component,route,false);
+    }
+
+    private static int number(Object obj, String field) {
+        try { return integer(obj,field); }
+        catch (Exception unreadable) { return -1; }
     }
 
     private static int computePrepareDistanceLocked(Object owner, Object component, Object route, boolean allowWithDisplay) {
         int display = -1;
         try {
             Progress p = PROGRESS.get(route);
-            if (p != null) p.estimate = -1;
             int raw = exactMeters(route);
-            boolean missingOrInvalidDisplay = "".equals(field(route, "bb")) || (p != null && !p.consistentDisplay);
-            int fallbackMeters = raw >= 0 ? raw : (p != null ? p.stampOverrideMeters : -1);
-            display = missingOrInvalidDisplay ? fallbackMeters : -1;
-            if (integer(route, "aR") != 1) {
-                PROGRESS.remove(route);
-                return display;
-            }
-            if (raw < 0 && p != null && p.stampOverrideMeters >= 0) {
-                return display;
-            }
-            if (p == null || p.trip <= 0 || p.trip != integer(route, "aX")
-                    || (!allowWithDisplay && !missingOrInvalidDisplay && raw < 0))
-                return display;
+            int state = number(route,"aR");
+            int trip = number(route,"aX");
+            Object label;
+            try { label = field(route,"bb"); }
+            catch (Exception unreadable) { PROGRESS.remove(route); return -1; }
+            int flags = WirelessPolicy.bits("".equals(label),allowWithDisplay,p == null);
+            int[] row = p != null ? p.row : new int[Progress.WORDS];
+            int plan = (int)WirelessPolicy.evaluate(65,PREPARE,raw,flags,row,state,trip);
+            if (plan < 0) { PROGRESS.remove(route); return -1; }
+            display = row[17];
+            if (plan == 1) PROGRESS.remove(route);
+            if (p == null || plan != 2) return display;
             int[] indexes = (int[]) field(route, "bd");
             int index = indexes[0];
             Map<?, ?> components = (Map<?, ?>) field(owner, "Am");
             Map<?, ?> maneuvers = (Map<?, ?>) components.get(component);
             Object maneuver = maneuvers.get(Integer.valueOf(index));
             Leg leg = LEGS.get(maneuver);
-            if (leg == null || index < 0 || integer(maneuver, "DK") != index
-                    || integer(maneuver, "DO") != leg.meters || integer(maneuver, "DQ") != 2
-                    || !Integer.toString(leg.meters).equals(field(maneuver, "DP"))) return display;
-            boolean legScopeOk = p.scope == null
-                    || (leg.arrivalScope == p.scope
-                        && (p.token == DanpungCpTurn.standaloneToken()
-                            || leg.arrivalToken == null
-                            || sameToken(leg.arrivalToken, p.token))
-                        && (leg.boundScope == null
-                            || (leg.boundScope == p.scope && sameToken(leg.boundToken, p.token))));
-            int[] io = p.progress;
-            io[12] = p.trip;
-            io[13] = raw;
-            io[14] = (legScopeOk ? 1 : 0) | (p.scope == null || (p.listObserved && p.listIndex == index) ? 2 : 0);
-            io[15] = leg.meters;
-            long accepted = WirelessPolicy.evaluate(14, legScopeOk ? ((Integer) component).intValue() : -1,
-                    index, legScopeOk ? integer(maneuver, "DM") : -1, io, leg.seq, SystemClock.elapsedRealtime() - leg.at);
-            if (accepted < 0) {
-                PROGRESS.remove(route);
-                return display;
-            }
-            if (accepted == 0) return display;
-            if (p.scope != null && leg.boundScope == null) {
+            if (leg == null) return display;
+            int identity = WirelessPolicy.bits(p.scope != null, leg.arrivalScope == p.scope,
+                    p.token == DanpungCpTurn.standaloneToken(), leg.arrivalToken == null,
+                    sameToken(leg.arrivalToken,p.token), leg.boundScope == null,
+                    leg.boundScope == p.scope && sameToken(leg.boundToken,p.token),
+                    leg.ownerRef != null && leg.ownerRef.get() != owner,
+                    Integer.toString(leg.meters).equals(field(maneuver, "DP")));
+            row[33] = leg.meters;
+            row[34] = integer(maneuver, "DK");
+            row[35] = integer(maneuver, "DO");
+            row[36] = integer(maneuver, "DQ");
+            row[37] = ((Integer) component).intValue();
+            row[38] = integer(maneuver, "DM");
+            long action = WirelessPolicy.evaluate(65,LEG,index,identity,row,leg.seq,SystemClock.elapsedRealtime()-leg.at);
+            if (action < 0) { PROGRESS.remove(route); return display; }
+            if (action == 2) {
                 leg.boundScope = p.scope;
                 leg.boundToken = p.token;
                 leg.ownerRef = p.ownerRef;
             }
-            p.estimate = io[11];
-            return raw >= 0 ? display : p.estimate;
+            return row[17];
         } catch (Exception ignored) { return display; }
-    }
-
-    static boolean isCoarseTripStep(int priorTrip, int trip) {
-        return policy(75, priorTrip, trip, 0, 0, 0, 0) == 1;
-    }
-
-    static boolean finePassage(int initialTrip, int initialMeters, int trip) {
-        return policy(76, initialTrip, initialMeters, trip, 0, 0, 0) == 1;
     }
 
     static synchronized int guidanceMeters(Object route) {
         int raw = exactMeters(route);
         Progress p = PROGRESS.get(route);
-        return raw >= 0 || p == null ? raw : p.estimate;
+        return raw >= 0 || p == null ? raw : p.row[1];
     }
 
     /** Runs only after the parser actually stores item 10, including an explicit zero. */
@@ -641,12 +525,11 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
             // Never revive an old leg estimate after an explicit arrival or a new raw value.
             Progress p = PROGRESS.get(route);
             if (p != null) {
-                p.estimate = -1;
-                if (WirelessPolicy.evaluate(15, 0, 0, 0, p.progress, 0, 0) < 0) PROGRESS.remove(route);
-                clearHandoff(p);
+                if (p.apply(RAW,0,0) != 1) PROGRESS.remove(route);
+                forget(p);
             }
             if (meters < 0) { DISTANCE.remove(route); return; }
-            if (!DISTANCE.containsKey(route) && DISTANCE.size() >= MAX_TRACKED) DISTANCE.clear();
+            reserve(DISTANCE,route);
             DISTANCE.put(route, Integer.valueOf(meters));
         } catch (Throwable ignored) { }
     }
@@ -671,25 +554,17 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
         try {
             if (maneuver == null) return;
             if (DanpungCpTurn.isRejectedSubscriptionStamp(stampParsedManeuver(maneuver))) return;
-            if (!ANGLE.containsKey(maneuver) && ANGLE.size() >= MAX_TRACKED) ANGLE.clear();
+            reserve(ANGLE,maneuver);
             ANGLE.put(maneuver, Integer.valueOf(degrees));
         } catch (Throwable ignored) { }
     }
 
-    /** 0=not supplied, 1=observed current DU, -1=inconsistent/unreadable metadata. */
-    static synchronized int anglePresence(Object maneuver) {
-        try {
-            int current = integer(maneuver, "DU");
-            Integer observed = ANGLE.get(maneuver);
-            return observed == null ? 0 : observed.intValue() == current ? 1 : -1;
-        } catch (Throwable ignored) { return -1; }
+    /** 0=not supplied, 1=observed current DU, -1=inconsistent metadata. */
+    private static synchronized int observed(Object maneuver, int current) {
+        Integer value = ANGLE.get(maneuver);
+        return value == null ? 0 : value.intValue() == current ? 1 : -1;
     }
 
-    static synchronized boolean hasAngle(Object maneuver) {
-        return anglePresence(maneuver) == 1;
-    }
-
-    // Shared in-process JNI entry. No binder or hub call on the TBT path.
     static int policy(int op, int a, int b, int c, int d, long x, long y) {
         return WirelessPolicy.decide(op, a, b, c, d, x, y);
     }
@@ -698,77 +573,61 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
         return policy(70, 0, 0, 0, 0, 0, 0) == 180;
     }
 
-    static int signedAngle(int angle) {
-        int result = policy(70, angle, 0, 0, 0, 0, 0);
-        return result < 0 ? 0 : result - 180;
-    }
-
     static final int ANGLE_INVALID = 2;
-    static int angleSign(int angle, boolean present) {
-        int result = policy(71, angle, present ? 1 : 0, 0, 0, 0, 0);
-        return result < 0 ? ANGLE_INVALID : result - 1;
-    }
-
     /** Reliable exit-angle sign of a CarPlay maneuver object using ANGLE presence tracking and signed normalization. */
     static synchronized int maneuverAngleSign(Object maneuver) {
         if (maneuver == null) return 0;
-        int presence = anglePresence(maneuver);
-        if (presence == 0) return 0;
-        if (presence < 0) return ANGLE_INVALID;
         try {
-            return angleSign(integer(maneuver, "DU"), true);
-        } catch (Throwable ignored) {
-            return ANGLE_INVALID;
-        }
+            int angle = integer(maneuver, "DU");
+            int result = policy(71, angle, observed(maneuver, angle), 1, 0, 0, 0);
+            return result < 0 ? ANGLE_INVALID : result - 1;
+        } catch (Throwable ignored) { return ANGLE_INVALID; }
     }
 
     public static synchronized int projection(Object owner, Object component, Object route, int original) {
-        return projection(owner, component, route, original, false);
-    }
-
-    // Only DanpungCpTurn can authorize a missing icon on an unclassified turn.
-    static synchronized int projection(Object owner, Object component, Object route, int original, boolean approved) {
         if (original != 0) return original;
-        try {
-            int[] f = facts(owner, component, route);
-            if (f == null) return original;
-            int icon = policy(74, f[0], f[1], f[2], f[3], f[5], f[4] | (approved ? 2 : 0));
-            return icon > 0 ? icon : original;
-        } catch (Throwable ignored) { return original; }
+        try { return projection(facts(owner,component,route),original,false); }
+        catch (Throwable ignored) { return original; }
     }
 
-    static int roundProjection(int degrees) {
-        return Math.max(0, policy(72, degrees, 0, 0, 0, 0, 0));
+    static int projection(Facts f, int original, boolean approved) {
+        if (original != 0 || f == null) return original;
+        int icon = policy(74, f.type, f.driving, f.junction, f.angle, f.routeState, f.presence | (approved ? 2 : 0));
+        return icon > 0 ? icon : original;
+    }
+
+    // Both the direct callback and the DiPO distance repair use this last
+    // display step. The raw maneuver and HUD remain available unchanged.
+    static int[] display(int step, int shape, int heading, int icon, int degrees, int meters) {
+        if (shape == 32 && projectRound(shape, heading, icon)) {
+            shape = icon;
+            heading = 0;
+        }
+        return DanpungStandard.stockHeld(step, shape, heading, icon, degrees, meters);
+    }
+
+    private static boolean projectRound(int shape, int degrees, int icon) {
+        try {
+            java.nio.ByteBuffer result = WirelessPolicy.fields(711, shape, degrees, icon,
+                    android.os.SystemProperties.get("ro.build.product", ""),
+                    android.os.SystemProperties.get("ro.mobis.targetdir", ""),
+                    android.os.SystemProperties.get("ro.mobis.onebindir", ""));
+            return result != null && result.remaining() == 4 && result.getInt() == 1;
+        } catch (RuntimeException unavailable) { return false; }
     }
 
     public static synchronized int[] format(Object owner, Object component, Object route, int projectionIcon) {
-        return format(owner, component, route, projectionIcon, false);
+        try { return format(facts(owner,component,route),route,projectionIcon,false); }
+        catch (Throwable ignored) { return null; }
     }
 
-    static synchronized int[] format(Object owner, Object component, Object route, int projectionIcon, boolean approved) {
-        try {
-            int[] f = facts(owner, component, route);
-            if (f == null || f[5] == 0 || projectionIcon == 0) return null;
-            int packed = policy(73, f[0], f[1], f[2], f[3], f[5], f[4] | (approved ? 2 : 0));
-            if (packed < 0) return null;
-            int step = component instanceof Integer ? DanpungStandard.cpStep(((Integer) component).intValue(), f[7]) : 0;
-            return stockTurn(step, packed >>> 16, packed & 65535, projectionIcon, DanpungCpTurn.turnMeters(f[6]));
-        } catch (Throwable ignored) { return null; }
-    }
-
-    static boolean explicitArrival() {
-        try { return "1".equals(android.os.SystemProperties.get("persist.danpung.arrival", "")); }
-        catch (Throwable unavailable) { return false; }
-    }
-
-    // With the shared option enabled, a near destination is still a destination.
-    // Only the phone's Arrived state produces type 3. Keep this true on angle reuse too.
-    static int[] stockTurn(int step, int shape, int direction, int icon, int meters) {
-        if (shape >= 112 && shape <= 114 && explicitArrival()) {
-            DanpungStandard.releaseHold();
-            return new int[] {shape, 0, 0, 65535};
-        }
-        return DanpungStandard.stockHeld(step, shape, direction, icon, 0, meters);
+    static int[] format(Facts f, Object route, int icon, boolean approved) {
+        if (f == null || f.routeState == 0 || icon == 0) return null;
+        int packed = policy(73, f.type, f.driving, f.junction, f.angle, f.routeState, f.presence | (approved ? 2 : 0));
+        if (packed < 0) return null;
+        int step = DanpungStandard.cpStep(f.component, f.index);
+        return display(step, packed >>> 16, packed & 65535, icon, 0,
+                DanpungCpTurn.turnMeters(guidanceMeters(route)));
     }
 
     static int[] nativeTurn(int type, int driving, int junction, int angle, boolean present, int state) {
@@ -776,24 +635,47 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
         return packed < 0 ? null : new int[] { packed >>> 16, packed & 65535 };
     }
 
-    private static int[] facts(Object owner, Object component, Object route) throws Exception {
-        if (owner == null || component == null || route == null) return null;
-        Object all = field(owner, "Am");
+    // One raw sample per decision. An approval belongs to that maneuver
+    // and its observed angle, never to a second lookup in the same table.
+    static final class Facts {
+        Facts() { }
+
+        Object maneuver;
+        boolean lastStep;
+        int component, index, type, driving, junction, routeState, angle, presence;
+    }
+
+    static Facts facts(Object value, Object component, Object route) throws Exception {
+        if (value == null || !(component instanceof Integer) || route == null) return null;
+        int componentId = ((Integer) component).intValue();
+        if (componentId < 0) return null;
+        Object all = field(value, "Am");
         if (!(all instanceof Map)) return null;
         Object maneuvers = ((Map<?, ?>) all).get(component);
         if (!(maneuvers instanceof Map)) return null;
-        Object listValue = field(route, "bd");
-        if (!(listValue instanceof int[])) return null;
-        int[] list = (int[]) listValue;
-        if (list.length == 0 || list[0] < 0) return null;
-        Object maneuver = ((Map<?, ?>) maneuvers).get(Integer.valueOf(list[0]));
+        Object listObject = field(route, "bd");
+        if (!(listObject instanceof int[])) return null;
+        int[] list = (int[]) listObject;
+        if (list.length == 0) return null;
+        int index = list[0];
+        if (index < 0) return null;
+        Object maneuver = ((Map<?, ?>) maneuvers).get(Integer.valueOf(index));
         if (maneuver == null) return null;
-        int rawAngle = integer(maneuver, "DU");
-        Integer a = ANGLE.get(maneuver);
-        if (a != null && a.intValue() != rawAngle) return null;
-        int meters = guidanceMeters(route);
-        return new int[] {integer(maneuver, "DM"), integer(maneuver, "DR"), integer(maneuver, "DS"),
-                rawAngle, a != null && a.intValue() == rawAngle ? 1 : 0, integer(route, "aR"), meters, list[0]};
+        Facts facts = maneuverFacts(maneuver);
+        facts.component = componentId; facts.index = index;
+        facts.lastStep = list.length == 1;
+        facts.routeState = integer(route, "aR");
+        return facts.presence < 0 ? null : facts;
+    }
+
+    // Current turn and both previews read the same four generation-specific fields.
+    static Facts maneuverFacts(Object maneuver) throws Exception {
+        Facts facts = new Facts();
+        facts.maneuver = maneuver;
+        facts.type = integer(maneuver, "DM"); facts.driving = integer(maneuver, "DR");
+        facts.junction = integer(maneuver, "DS"); facts.angle = integer(maneuver, "DU");
+        facts.presence = observed(maneuver, facts.angle);
+        return facts;
     }
 
     // Only declarations are shared. Always read the current OEM object's value.
@@ -814,19 +696,21 @@ public final class DanpungCpStandard implements DanpungGuide.CpDistance {
     }
 
     static Object field(Object object, String name) throws Exception {
+        if (object == null) throw new IllegalArgumentException("missing object");
         return declared(object.getClass(), name).get(object);
     }
 
+    static int safeIntField(Object object, String name, int fallback) {
+        try { return integer(object,name); }
+        catch (Throwable ignored) { return fallback; }
+    }
+
     static int integer(Object object, String name) throws Exception {
+        if (object == null) throw new IllegalArgumentException("missing object");
         Field f = declared(object.getClass(), name);
         if (f.getType() == Integer.TYPE) return f.getInt(object);
         Object value = f.get(object);
         if (!(value instanceof Integer)) throw new IllegalArgumentException("unexpected numeric field");
         return ((Integer) value).intValue();
-    }
-
-    static synchronized void resetForTest() {
-        DISTANCE.clear(); ANGLE.clear(); clearAllProgress(); ROUTE_BEGIN_SEEN.clear();
-        DanpungStandard.resetHold();
     }
 }

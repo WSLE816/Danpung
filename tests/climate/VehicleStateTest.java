@@ -2,6 +2,8 @@
 // Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
 package kr.danpung.cpc;
 
+import kr.danpung.test.RuntimeFixture;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -27,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import kr.danpung.dnative.HostDCarPlayBridgeTest;
+import kr.danpung.dnative.DCarPlayBridge;
 
 /**
  * Comprehensive host JVM verification for Danpung 0.9.7-r4 CarPlay VehicleState,
@@ -186,6 +189,18 @@ public final class VehicleStateTest {
             check("5Seater".equals(chars.get(770L).get("initialValue")), "770 standard 5Seater");
             check(!chars.containsKey(771L) && !chars.containsKey(772L), "771/772 absent without variant");
 
+            VehicleState plain = new VehicleState(QUIET, false, true, CpClimateCatalog.ALL, 511, 33);
+            List<Map<Object, Object>> style = configAccessories(plain);
+            check(plain.demo == null && style.size() == 1 && "1.0".equals(style.get(0).get("version")),
+                    "bare theme is read-only regardless of vehicle controls");
+            check(plain.values.size() == 1 && "5Seater".equals(plain.values.get(770L)),
+                    "S1 starts with only the original interior value");
+            VehicleState.variant = "Custom";
+            VehicleState custom = new VehicleState(QUIET, false, true, 0, 0);
+            check(collectCharacteristics(configAccessories(custom)).size() == 3
+                    && custom.values.size() == 3 && "Custom".equals(custom.values.get(771L)),
+                    "a supplied model keeps its own values but receives no controls");
+
             // DBX variant on full and themeOnly VehicleState
             VehicleState.variant = "DBX";
             VehicleState dbxFull = new VehicleState(QUIET, false, false, CpClimateCatalog.ALL, 127);
@@ -205,6 +220,11 @@ public final class VehicleStateTest {
                     && "DBX".equals(themeOnlyChars.get(771L).get("initialValue"))
                     && "DBX".equals(themeOnlyChars.get(772L).get("initialValue")),
                     "themeOnly DBX characteristics");
+            check(dbxThemeOnly.values.size() == 3 && dbxThemeOnly.demo == null
+                    && "1.1".equals(themeOnlyAcc.get(0).get("version")), "S1 carries only three signed style fields");
+            for (Map<Object,Object> row : themeOnlyChars.values())
+                check(Boolean.FALSE.equals(row.get("mutable")) && Boolean.FALSE.equals(row.get("writable")),
+                        "no S1 writes");
         } finally {
             VehicleState.variant = savedVariant;
         }
@@ -307,7 +327,7 @@ public final class VehicleStateTest {
 
     @SuppressWarnings("unchecked")
     static void testHonestNoValueForUnmeasuredSensors() {
-        CpVehicleTelemetry.resetForTest();
+        RuntimeFixture.resetTelemetry();
         List<Long> unmeasured = Arrays.asList(521L, 535L, 1308L, 1538L, 1541L, 1794L, 2050L, 2306L, 2317L);
 
         for (boolean live : new boolean[] { false, true }) {
@@ -418,18 +438,114 @@ public final class VehicleStateTest {
                         "EMPTY source reverts iid " + iid + " to NO_VALUE");
             }
         } finally {
-            CpVehicleTelemetry.resetForTest();
+            RuntimeFixture.resetTelemetry();
             android.os.SystemProperties.set("persist.danpung.cp.vehicle", savedProp);
         }
     }
 
+    static void testDisplaySequence() throws Exception {
+        final List<String> rows = Collections.synchronizedList(new ArrayList<String>());
+        CpLayoutDiag.reset();
+        CpLayoutDiag.dispSink = new CpLayoutDiag.Sink() {
+            public void line(String text) {
+                rows.add(text);
+                if (rows.size() == 1) CpLayoutDiag.cpDispStage5(2, 3, 4, 5, 6);
+            }
+            public void prop(String name, String value) { rows.add("unexpected property"); }
+        };
+        try {
+            int[] frame = {1,2,3,4,5,6,7,8,9};
+            CpLayoutDiag.frame(frame, 42);
+            CpLayoutDiag.frame(frame, 42);
+            check(rows.size() == 2 && rows.get(0).equals(
+                    "cpdisp v=1 seq=1 stage=1 src=1 mode=2 ch=5 rf=9 v4=6 v6=7 bytes=8 id=42"),
+                    "one sequence per distinct frame");
+            check(rows.get(1).equals("cpdisp v=1 seq=2 stage=5 ev=2 ssn=3 rx=4 tx=5 pref=6"),
+                    "a nested diagnostic owns its own snapshot");
+            Thread[] writers = new Thread[4];
+            for (int i = 0; i < writers.length; i++) {
+                final int lane = i;
+                writers[i] = new Thread(new Runnable() {
+                    public void run() {
+                        for (int j=0; j<128; j++) CpLayoutDiag.cpDispStage4(lane, j, 2, 1, 1, lane*1000+j);
+                    }
+                });
+                writers[i].start();
+            }
+            for (Thread writer : writers) writer.join();
+            check(rows.size() == 514, "every diagnostic published");
+            java.util.Set<String> unique = new java.util.HashSet<String>();
+            for (int i=2; i<rows.size(); i++) {
+                String prefix = "cpdisp v=1 seq=" + (i+1) + " ";
+                check(rows.get(i).startsWith(prefix), "serialized diagnostic sequence");
+                unique.add(rows.get(i).substring(prefix.length()));
+            }
+            for (int lane=0; lane<4; lane++) for (int j=0; j<128; j++) {
+                check(unique.remove("stage=4 lane="+lane+" op="+j+" iids=2 ok=1 miss=1 bytes="+(lane*1000+j)),
+                        "one payload per producer callback");
+            }
+            check(unique.isEmpty(), "no foreign diagnostic");
+        } finally {
+            CpLayoutDiag.dispSink = null;
+            CpLayoutDiag.reset();
+        }
+    }
+
     static void testOpackBackReferenceBombDefense() {
+        // The transfer header is local to Android. Never put unused capacity
+        // on the wire or consume an incomplete declaration as raw OPACK.
+        int[] prefix = {0x44500003, 1, 6, 0, 1, -1, -1, -1};
+        byte[] pool = {65, -1, -1, -1};
+        check(Arrays.equals(new byte[]{0x41,65}, DCarPlayBridge.opackEncode(prefix, pool)),
+                "ignore all slack after the declared OPACK transfer");
+        check(Arrays.equals(new byte[]{34,65,34}, DCarPlayBridge.opackView(0,prefix,pool)),
+                "do not render unused bytes");
+        check(Arrays.equals(new byte[]{0x41,65}, DCarPlayBridge.opackEncode(
+                new int[]{6,0,1}, new byte[]{65})), "exact-size OPACK transfer");
+        for (int[] bad : new int[][] {
+                {0x44500003,0,6,0,1}, {0x44500003,-1,6,0,1}, {0x44500003,5,6,0,1},
+                {0x44500006,1,6,0,1}, {0x44500002,1,6,0,1}, {0x44500003,1,6,1,1},
+                {0x44500003,1}, {0x44500000,1,6,0,1}, {0x44540003,1,6,0,1}}) {
+            check(DCarPlayBridge.opackEncode(bad, pool) == null, "invalid packed word or pool length");
+            check(DCarPlayBridge.opackView(0,bad, pool) == null, "invalid view prefix or field span");
+        }
+        byte[] original = {0x41, 'Q'};
+        OpackCodec.Raw raw = new OpackCodec.Raw(original);
+        byte[] response = OpackCodec.reply(1, 7L, raw, null);
+        check(Arrays.equals(OpackCodec.encode(Arrays.asList(raw,"second")),
+                OpackCodec.encode(Arrays.asList("Q","second"))), "catalog followed by another field");
+        check(Arrays.equals(original,new byte[]{0x41,'Q'}) &&
+                Arrays.equals(response,OpackCodec.reply(1, 7L, raw, null)), "raw catalog never mutated");
         List<?> alias = (List<?>) OpackCodec.decode(new byte[]{
                 (byte) 0xd3, 0x71, 7, (byte) 0xa0, (byte) 0xc1, 0});
         check(alias.get(0) == alias.get(1) && alias.get(0) == alias.get(2),
                 "short and extended references use the original data object");
         check("[opacktrue, <2 bytes fa0b>]".equals(Opack.show(Arrays.asList(new byte[]{1}, new byte[]{-6, 11}))),
                 "embedded OPACK and opaque data have distinct diagnostics");
+        Map<Object,Object> ordered = VehicleState.dict("first", Arrays.asList(1L,new byte[]{2}), "n", -0.0);
+        Map<Object,Object> again = VehicleState.dict("first", Arrays.asList(1L,new byte[]{2}), "n", -0.0);
+        check(VehicleState.same(ordered,again),"same nested bytes by content");
+        check(!VehicleState.same(ordered,VehicleState.dict("n",-0.0,"first",ordered.get("first"))),"entry order");
+        again.put("first", Arrays.asList(1,new byte[]{2}));
+        check(!VehicleState.same(ordered,again),"Integer is not an OPACK Long");
+        check(!VehicleState.same(new byte[]{1,2},new byte[]{2,1}),"ordered data");
+        byte[] big = new byte[OpackCodec.MAX_OUTPUT_BYTES / 2 + 1];
+        check(VehicleState.same(big,big.clone()),"separate comparison budgets for each data value");
+        List<Integer> repeated = java.util.Collections.nCopies(OpackCodec.MAX_VISITS - 1, Integer.valueOf(23));
+        check(VehicleState.same(repeated,new ArrayList<Integer>(repeated)),"separate OPACK visit budgets");
+        check(!VehicleState.same(repeated,repeated.subList(1,repeated.size())),"different list lengths");
+        check(!VehicleState.same(new byte[0],new byte[]{0}),"empty data starts at zero");
+        check(!VehicleState.same(Arrays.asList("FB"), Arrays.asList("Ea")), "Java hash collision");
+        check("{\"first\": [1, opackfalse], \"n\": -0.0}".equals(Opack.show(ordered)), "nested numeric render");
+        List<Object> edges = Arrays.<Object>asList(Long.MIN_VALUE, Long.MAX_VALUE, -0.0, Double.NaN,
+                Double.NEGATIVE_INFINITY, -2L, 17.375, 1.0e-44, 0L);
+        check(edges.toString().equals(Opack.show(edges)), "integer extremes and Dalvik decimal spelling");
+        check(Opack.text(new byte[]{-1,4,0}) == null, "short decimal marker");
+        check("5 items".equals(VehicleState.shown(Arrays.asList(1,2,3,4,5)))
+                && "1 B".equals(VehicleState.shown(new byte[]{1})), "bounded status summaries");
+        List<Object> cycle = new ArrayList<Object>();
+        cycle.add(cycle);
+        check(Opack.show(cycle)==null && !VehicleState.same(cycle,again),"cyclic value is rejected");
         for (byte[] malformed : new byte[][] {
                 {(byte) 0xe1, 4}, {0x41, (byte) 0xff}, {(byte) 0xc1, 0}, {4, 1}}) {
             try {
@@ -439,8 +555,6 @@ public final class VehicleStateTest {
                 check(true, "invalid structure or UTF-8, foreign reference or trailing bytes");
             }
         }
-        List<Object> cycle = new ArrayList<Object>();
-        cycle.add(cycle);
         try {
             OpackCodec.encode(cycle);
             throw new AssertionError("cyclic list must be rejected before serialization");
@@ -623,7 +737,6 @@ public final class VehicleStateTest {
                 "temp fixtures created");
 
         File savedProcNet = VsChannel.procNetDir;
-        boolean savedHostKeys = VsChannel.hostKeyFiles;
         File savedClimateDir = DanpungClimate.dir;
         File savedClimateFlag = DanpungClimate.activeClimateFlag;
         File savedThemeFlag = DanpungClimate.activeThemeFlag;
@@ -643,7 +756,6 @@ public final class VehicleStateTest {
         try {
             CpStreamBridgeFixture.install();
             VsChannel.procNetDir = procNet;
-            VsChannel.hostKeyFiles = false;
             VsChannel.clearSessionPeer();
 
             DanpungClimate.dir = filesDir;
@@ -715,7 +827,7 @@ public final class VehicleStateTest {
             InetAddress expectedPeer = InetAddress.getByName("192.168.43.20");
             InetAddress foreignPeer = InetAddress.getByName("192.168.43.99");
             InetAddress publicPeer = InetAddress.getByName("8.8.8.8");
-            VsChannel.setExpectedPeerForTest(expectedPeer);
+            RuntimeFixture.pinPeer(expectedPeer);
 
             Socket foreignSocket = new Socket() {
                 @Override
@@ -981,11 +1093,10 @@ public final class VehicleStateTest {
             }
             if (keyRing != null) keyRing.close();
             CpStreamBridgeFixture.uninstall();
-            CpVehicleTelemetry.resetForTest();
-            VsChannel.setExpectedPeerForTest(null);
+            RuntimeFixture.resetTelemetry();
+            RuntimeFixture.pinPeer(null);
             VsChannel.clearSessionPeer();
             VsChannel.procNetDir = savedProcNet;
-            VsChannel.hostKeyFiles = savedHostKeys;
             StartSession.testExternalLease = null;
             StartSession.testExternalOwned = false;
             StartSession.testBuiltInAddresses = null;
@@ -993,13 +1104,13 @@ public final class VehicleStateTest {
             CpLayoutDiag.sink = null;
             CpLayoutDiag.testWanted = -1;
             CpLayoutDiag.reset();
-            CarPlayPolicy.resetForTest();
+            RuntimeFixture.resetPolicy();
             DanpungClimate.dir = savedClimateDir;
             DanpungClimate.activeClimateFlag = savedClimateFlag;
             DanpungClimate.activeThemeFlag = savedThemeFlag;
             DanpungClimate.carplayOverride = savedCarplayOverride;
             DanpungClimate.rail = savedRail;
-            DanpungClimate.resetStdGuardForTest();
+            RuntimeFixture.resetClimate();
             android.os.SystemProperties.set(DanpungClimate.PROP_ON, savedClimateProp);
             android.os.SystemProperties.set(DanpungClimate.PROP_THEME, savedThemeProp);
             deleteTree(tempRoot);
@@ -1066,7 +1177,7 @@ public final class VehicleStateTest {
             sendOp(s,"registerRequest", Arrays.asList(1284L, 1286L, 1316L, 1324L, 1332L));
             sendOp(s, "writeRequest", VehicleState.dict(1316L, 1L));
             check(s.demo.advance(true).isEmpty(), "cannot animate without resources");
-            check(s.demo.summary().endsWith(" 1") && String.valueOf(s.values.get(1284L)).contains("3D View"),
+            check(s.demo.summary()[2] == 1 && String.valueOf(s.values.get(1284L)).contains("3D View"),
                     "separate missing archive from a missing subscription");
             check(VehicleState.map(sendOp(s, "controlRequest", VehicleState.dict(778L, 1L))
                     .get("errors")).containsKey(778L), "image request has no parameters");
@@ -1093,11 +1204,11 @@ public final class VehicleStateTest {
                     VehicleState.dict("punchThroughIdentifier", "secret")))))).isEmpty(), "named hint is read only");
             check(trace.contains("cpvehicle v=1 ev=5 lane=1 kind=0 flags=6"),
                     "unknown presentation metadata is not an accepted action");
-            String[] masks = s.demo.summary().trim().split(" ");
-            check(masks.length == 3 && (Integer.parseInt(masks[0]) & (1 << 11)) != 0
-                    && (Integer.parseInt(masks[0]) & (1 << 16)) != 0
-                    && Integer.parseInt(masks[1]) == ((72 | 6) << 8)
-                    && "1".equals(masks[2]), "session records local 3D and named hints on separate lanes");
+            int[] masks = s.demo.summary();
+            check(masks.length == 3 && (masks[0] & (1 << 11)) != 0
+                    && (masks[0] & (1 << 16)) != 0
+                    && masks[1] == ((72 | 6) << 8)
+                    && masks[2]==1, "session records local 3D and named hints on separate lanes");
             for (String line : trace) check(line.matches("cpvehicle v=1 ev=[1-8] lane=[01] kind=[0-7] flags=[0-9]{1,3}"),
                     "never log remote content");
             check(VehicleState.map(sendOp(s, "controlRequest", VehicleState.dict(778L, null))
@@ -1203,20 +1314,18 @@ public final class VehicleStateTest {
             slots.nativeSession = grant;
             slots.demoGrant = grant;
             slots.legacyVs = true;
-            byte[] legacy = lanes[0].readKeys();
-            check(legacy.length == 76 && slots.takes(0) == 1, "old bridge consumes once, grants no demo");
+            byte[] key=new byte[64];
+            int[] meta=new int[3];
+            check(lanes[0].readKeys(key,meta) && slots.takes(0)==1 && meta[0]==layout
+                    && meta[1]==0 && meta[2]==0,"old bridge consumes once, grants no demo");
             slots.legacyVs = false;
             VehicleState first = null;
             for (int i = 0; i < 2; ++i) {
                 slots.rearmLane(i);
-                byte[] record = lanes[i].readKeys();
-                check(record.length == 84 && VsChannel.be32(record, 76) == grant
-                        && VsChannel.be32(record, 80) == grant, "native generation preserved");
-                check(Arrays.equals(Arrays.copyOfRange(record, 8, 72), slots.laneKey(i)),
-                        "the optional grant leaves VS key bytes intact");
-                check(record[72] == -1 && record[73] == -1 && record[74] == -1 && record[75] == 127,
-                        "all layout bits and unsigned layout+1 preserved");
-                VehicleState current = lanes[i].openSession(null, layout, VsChannel.be32(record, 76), VsChannel.be32(record, 80));
+                check(lanes[i].readKeys(key,meta) && meta[1]==grant && meta[2]==grant,"native generation preserved");
+                check(Arrays.equals(key,slots.laneKey(i)), "the optional grant leaves VS key bytes intact");
+                check(meta[0]==Integer.MAX_VALUE,"all layout bits and unsigned layout+1 preserved");
+                VehicleState current = lanes[i].openSession(null,meta[0],meta[1],meta[2]);
                 check(current.demo != null && (i == 0 || current == first), "same session shares the demo");
                 first = current;
             }
@@ -1224,18 +1333,27 @@ public final class VehicleStateTest {
             check(first != next && next.demo != null, "next phone receives independent demo");
             slots.demoGrant = 0;
             slots.rearmLane(1);
-            byte[] regular = lanes[1].readKeys();
-            check(regular.length == 84 && VsChannel.be32(regular, 76) == 0 && VsChannel.be32(regular, 80) == grant,
+            check(lanes[1].readKeys(key,meta)&&meta[1]==0&&meta[2]==grant,
                     "no demo grant still identifies the volume session");
             VehicleState downgraded = lanes[1].openSession(null, layout, 0, grant);
             check(downgraded != next && downgraded.demo == null,
                     "an unapproved lane never joins an older demo even with identical layout");
             VehicleState foreign = lanes[0].openSession(null, layout, 0, grant + 2);
             check(foreign != downgraded && foreign.nativeSession == grant + 2, "fixed layout never joins another phone");
+            int savedGeneration=VsChannel.sessionGen;
+            try {
+                VsChannel.sessionGen=Integer.MAX_VALUE;
+                VehicleState after = lanes[0].openSession(null, layout, 0, grant + 3);
+                check(after != foreign && after.sessionGen==1, "VS generation rolls to first valid owner");
+                check(lanes[1].openSession(null, layout, 0, grant + 3)==after && after.boundLanes==3,
+                        "fresh generation joins exactly one other stream");
+                VsChannel.endSession(shared,lanes);
+                check(shared[0]==null && VsChannel.sessionGen==2, "end also advances positive receipt");
+            } finally { VsChannel.sessionGen=savedGeneration; }
             slots.demoGrant = grant + 1;
             slots.rearmLane(0);
-            byte[] wrong = lanes[0].readKeys();
-            check(VsChannel.be32(wrong, 76) == 0 && VsChannel.be32(wrong, 80) == grant, "mixed session rejected");
+            check(lanes[0].readKeys(key,meta)&&meta[1]==0&&meta[2]==grant,"mixed session rejected");
+            Arrays.fill(key,(byte)0);
             VsChannel.endSession(shared, lanes);
         }
     }
@@ -1356,7 +1474,6 @@ public final class VehicleStateTest {
         VehicleState.Clock savedClock = VehicleState.clock;
         VehicleState.Car savedCar = VsChannel.car;
         File savedProcNet = VsChannel.procNetDir;
-        boolean savedHostKeys = VsChannel.hostKeyFiles;
         File savedClimateDir = DanpungClimate.dir;
         File savedClimateFlag = DanpungClimate.activeClimateFlag;
         File savedThemeFlag = DanpungClimate.activeThemeFlag;
@@ -1394,7 +1511,6 @@ public final class VehicleStateTest {
             };
             CpStreamBridgeFixture.install();
             VsChannel.procNetDir = procNet;
-            VsChannel.hostKeyFiles = false;
             VsChannel.clearSessionPeer();
 
             DanpungClimate.dir = filesDir;
@@ -1567,14 +1683,13 @@ public final class VehicleStateTest {
             }
             if (keyRing != null) keyRing.close();
             CpStreamBridgeFixture.uninstall();
-            CpVehicleTelemetry.resetForTest();
+            RuntimeFixture.resetTelemetry();
             VehicleState.clock = savedClock;
             VsChannel.car = savedCar;
-            VsChannel.setExpectedPeerForTest(null);
+            RuntimeFixture.pinPeer(null);
             VsChannel.clearSessionPeer();
             VsChannel.procNetDir = savedProcNet;
-            VsChannel.hostKeyFiles = savedHostKeys;
-            CarPlayPolicy.resetForTest();
+            RuntimeFixture.resetPolicy();
             DanpungClimate.dir = savedClimateDir;
             DanpungClimate.activeClimateFlag = savedClimateFlag;
             DanpungClimate.activeThemeFlag = savedThemeFlag;
@@ -1583,7 +1698,7 @@ public final class VehicleStateTest {
             DanpungClimate.carplayOverride = savedCarplayOverride;
             DanpungClimate.climateOverride = savedClimateOverride;
             DanpungClimate.rail = savedRail;
-            DanpungClimate.resetStdGuardForTest();
+            RuntimeFixture.resetClimate();
             android.os.SystemProperties.set(DanpungClimate.PROP_ON, savedClimateProp);
             android.os.SystemProperties.set(DanpungClimate.PROP_THEME, savedThemeProp);
             android.os.SystemProperties.set("persist.danpung.cp.vehicle", savedVehicleProp);
@@ -1690,10 +1805,8 @@ public final class VehicleStateTest {
 
     static void testVsTemperatureLayoutKeys() throws Exception {
         File root = Files.createTempDirectory("vs-temperature-").toFile();
-        boolean files = VsChannel.hostKeyFiles;
         VsChannel.KeyReads previous = VsChannel.keys;
         try {
-            VsChannel.hostKeyFiles = false;
             VsChannel.keys = new VsChannel.KeyReads();
             // KeyRingHandle returns the same layout+1 jint as the native selectors.
             for (int mask : new int[] {0, 0x1fffffff, 0x20000008, 0x40000010, 0x60000018,
@@ -1704,22 +1817,23 @@ public final class VehicleStateTest {
                     VsChannel[] lanes = new VsChannel[2];
                     for (int lane = 0; lane < 2; lane++) {
                         lanes[lane] = new VsChannel(lane, root, QUIET, shared, lanes);
-                        byte[] key = lanes[lane].readKeys();
-                        check(slots.takes(lane) == 1 && lanes[lane].readKeys() == null, "one-shot layout");
+                        byte[] key=new byte[64];
+                        int[] meta=new int[3];
+                        boolean accepted=lanes[lane].readKeys(key,meta);
+                        check(slots.takes(lane)==1&&!lanes[lane].readKeys(new byte[64],new int[3]),"one-shot layout");
                         if (mask == 0x20000000 || mask == 0x60000001 || mask < 0) {
-                            check(key == null, "reject range without temperature group or negative result");
+                            check(!accepted && Arrays.equals(key,new byte[64]),"reject invalid range without copying");
                             continue;
                         }
-                        check(key != null && key.length == 76, "read session layout " + mask);
-                        int actual = (key[72] & 255) | ((key[73] & 255) << 8)
-                                | ((key[74] & 255) << 16) | (key[75] << 24);
+                        check(accepted&&Arrays.equals(key,slots.laneKey(lane))&&meta[1]==0&&meta[2]==0,
+                                "read session layout "+mask);
+                        int actual=meta[0];
                         check(actual == mask, "native VS layout preserved on both lanes");
                     }
                 }
             }
         } finally {
             VsChannel.keys = previous;
-            VsChannel.hostKeyFiles = files;
             deleteTree(root);
         }
     }
@@ -1768,16 +1882,58 @@ public final class VehicleStateTest {
                     "a missing source never fabricates a zero volume");
         } finally {
             DanpungClimate.application = previous;
-            CpVehicleTelemetry.resetForTest();
+            RuntimeFixture.resetTelemetry();
             CpVehicleTelemetry.testSource = previousSource;
         }
     }
 
     private static byte[] expectedImages;
 
+    private static void responseShapes() {
+        String[] command = {"", "configResponse", "registerResponse", "readResponse",
+                "writeResponse", "controlResponse", "updateNotify"};
+        Object tx = Arrays.asList("id", Long.MAX_VALUE, new byte[] {-1, 2});
+        for (int op = 1; op <= 6; op++) for (int flags = 0; flags < 4; flags++) {
+            Map<Object,Object> v = VehicleState.dict(), errors = VehicleState.dict();
+            if ((flags & 1) != 0) v.put(1L, Arrays.asList(Boolean.FALSE, 19.5, null));
+            if ((flags & 2) != 0) errors.put(77L, -6727L);
+            Object raw = new OpackCodec.Raw(OpackCodec.encode(Arrays.asList(v)));
+            Map<Object,Object> expected = VehicleState.dict("command", command[op]);
+            if (op != 6) expected.put("transactionID", tx);
+            if (op == 1) expected.put("values", VehicleState.dict("accessories", raw));
+            else if (op != 4 && (op == 2 || op == 6 || !v.isEmpty())) expected.put("values", v);
+            if (op == 4 || (op != 1 && op != 6 && !errors.isEmpty())) expected.put("errors", errors);
+            byte[] encoded = OpackCodec.reply(op, op == 6 ? null : tx,
+                    op == 1 ? raw : op == 4 ? null : v, op == 1 || op == 6 ? null : errors);
+            check(Arrays.equals(encoded, VehicleState.wrap(expected)), "wire envelope " + op + "/" + flags);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         System.load(args[0]);
+        responseShapes();
+        byte[] nested = VehicleState.wrap(VehicleState.dict("command","readRequest",
+                "transactionID", Arrays.asList(new byte[]{1,2}, "계기판", -1L),
+                "values", Arrays.asList(12345L, 1026L)));
+        VehicleState vs = new VehicleState(QUIET);
+        byte[] inbox = new byte[OpackCodec.MAX_OUTPUT_BYTES + 1024];
+        int start = inbox.length - nested.length - 33;
+        System.arraycopy(nested, 0, inbox, start, nested.length);
+        check(Arrays.equals(vs.handle(0, nested).get(0).message,
+                vs.handle(0, inbox, start, nested.length).get(0).message), "exact window in coalesced inbox");
+        for (int[] interval : new int[][]{{-1,1}, {0,-1}, {start, nested.length-1},
+                {start, nested.length+1}, {Integer.MAX_VALUE,4}, {inbox.length-1,33}})
+            check(vs.handle(0,inbox,interval[0],interval[1]).isEmpty(), "invalid stream window");
         expectedImages = Files.readAllBytes(new File(args[1]).toPath());
+        // Compare the single-call VehicleState writer with two independent
+        // OPACK calls, including every length-header boundary.
+        for (int n : new int[]{0, 1, 31, 32, 33, 253, 254, 255, 256, 65532, 65533, 65535, 65536, 81919}) {
+            byte[] body = new byte[n];
+            if (n > 0) body[n - 1] = 42;
+            byte[] previous = OpackCodec.encode(VehicleState.dict("pluginID", 0L,
+                    "pluginData", OpackCodec.encode(body)));
+            check(java.util.Arrays.equals(previous, VehicleState.wrap(body)), "one-pass OPACK envelope " + n);
+        }
         check(CpDemoData.archive(0) == null, "no session cannot request images");
         check(!kr.danpung.dnative.DCarPlayBridge.demoArchive(1, new byte[3]), "short archive output");
         check(!kr.danpung.dnative.DCarPlayBridge.demoArchive(1, new byte[32768]), "oversized archive output");
@@ -1806,6 +1962,7 @@ public final class VehicleStateTest {
         testHonestNoValueForUnmeasuredSensors();
         testCpVehicleTelemetry();
         testOpackBackReferenceBombDefense();
+        testDisplaySequence();
         testVsChannelThemeChannelsAndProactiveDiagnostics();
         testPeriodicTelemetryViaDCoreDeliver();
         VolumeFollowTest.main(new String[0]);

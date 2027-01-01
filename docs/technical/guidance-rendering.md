@@ -75,7 +75,7 @@ flowchart TD
 
     subgraph NAVI["HKMC_Navi_ExSL (순정 내비게이션 · 자체 uid)"]
         N1["e.a.sendClusterData · NativeCall.sendClusterParser (navi-sendCluster*)"] --> N2["DanpungLane.naviDataGate · naviParserGate"]
-        N3["message.a.b 0x17e4..0x17ec (navi-hud-msg)"] --> N4["DanpungJunction.stockKeep(0x17e4)"]
+        N3["message.a.b 0x17e4..0x17ec (navi-hud-msg)"] --> N4["DanpungStockJunction.keep(0x17e4)"]
         N5["TRAPBAR 브로드캐스트 수신 (navi-trapbar-attach · navi-hud-trap-*)"] --> N6["DanpungTrapBar (22-int 인덱스 11 임대 · 순정 경고 양보)"]
     end
 
@@ -92,7 +92,7 @@ flowchart TD
 |---|---|---|
 | `updateTBTInfo(9 args)` | GPM, DiPO, Navi | AA/CP의 근접 회전(AR) 타입·각도·막대는 원래 회전과 정확한 미터값으로 계산한다. 메트릭 거리 `1,000 m` 이상은 주 TBT와 HUD 모두 `dist_round`와 관계없이 `0.1 km` 단위(`unit=1`)로 표시해 HUD의 `4,095 m` 포화를 피한다. `1,000 m` 미만의 `dist_round=on` 반올림은 주 TBT에만 적용한다. HUD는 이 구간과 마일·피트 단위에서 순정 분할을 유지한다. [거리 변환 규칙](system-lifecycle.md#35-주-tbt와-hud의-거리-표시) |
 | `updateLaneInfo(byte[81])` | GPM, DiPO, Navi | 81바이트 `0xF1` 차선 프레임 전달. 프로젝션 중 순정 내비 `0x17ef` 덮어쓰기를 `naviDataGate`/`naviParserGate`로 차단한다. [패킷·프레임 명세](packet-analysis.md) |
-| `updateCluDataNew_14(5 ints)` | DiPO, Navi | CarPlay 고속도로 분기 그림 `(A, B, 65535, 0, 0)` 전송. 프로젝션 중 순정 내비의 `0x17e4` 분기 그림이 폰 안내 위에 끼어들지 않도록 `DanpungJunction.stockKeep()`으로 차단한다. |
+| `updateCluDataNew_14(5 ints)` | DiPO, Navi | CarPlay 고속도로 분기 그림 `(A, B, 65535, 0, 0)` 전송. 프로젝션 중 순정 내비의 `0x17e4` 분기 그림이 폰 안내 위에 끼어들지 않도록 `DanpungStockJunction.keep()`으로 차단한다. |
 | `updateRemainDis(4 ints)` | GPM, DiPO, Navi | 차선 띠 옆 거리 라벨. CarPlay는 추천 차선 방향과 주 안내 방향이 일치하고 거리가 신선할 때만 표시하며, 끄기 시 순정 무효값 `(0xFFFF, 15, 15, 0)`을 쓴다. |
 | `updateTBTTrapInfoNew(22 ints)` | Navi (`DanpungTrapBar`) | 근접 안내 세로 거리 막대를 22-int 레코드 인덱스 11에 임대 표시하되, 활성 순정 경고에 자체 막대가 있거나 1km 이하의 거리가 표시되면 양보한다. 카메라 거리만 있고 막대가 비어 있으면 1km 이하에서 막대를 계산한다. 거리가 없는 경고에서는 회전 막대를 유지한다. [AR 막대·양보 생명주기](system-lifecycle.md) |
 | 유선 텍스트 96B 경계 | `libautoreceiver_infobank.so` | `danpung_utf8_prefix`가 유선 AA 도로명·안내 문자열을 최대 96바이트 안에서 UTF-8 문자 경계로 안전하게 절단한다. [UTF-8 경계 코드](../../src/kr-wired/utf8_prefix.S) |
@@ -175,6 +175,20 @@ CarPlay `HKMC_DiPO`의 `e/v` 회전 객체는 iAP2 `0x5202`의 원시 필드 4�
 | `DS == 1` 또는 `DM ∈ {6, 7}` | 회전교차로 (`1,2,6,7,19,28..46`) | `roundProjection(deg)` (무각도 `6/7`은 `65`) | `(32, deg)` (RHT) / `(33, deg)` (LHT) | 아래 `3.2 로터리 각도 정규화 및 `65` vs `96` 규칙 참조 |
 | `0, 9..11, 15..17, 27, 51, 99` | 미증명/페리/진입램프 등 | `original` 유지 | `null` (OEM 폴백) | 미확인 유형은 임의 추측 없이 순정 출력 보존 |
 
+#### 다음 회전 목록과 HUD 미리보기
+
+[상류의 회전표와 예시](https://github.com/xwtk/projection.turn-by-turn/blob/465fd88a3b675726f3af7b43ceba1ec389d87c4f/tests/check_turn_map.py#L96-L116)를 국내 DiPO와 대조했다. 단풍에 포함된 이전 단계의 `aheadIcon(IIII)I`는 1~4 외의 유형에 기본값 64를 반환한다. `sendHud`와 `sendAhead`가 이 함수를 부른 직후 [회전 객체와 구독 확인](../../src/kr-lanes/DanpungCpTurn.java)을 거쳐 [Rust 미리보기 판정](../../src/d-native/crates/d-wireless/src/tbt_turn.rs)을 적용한다.
+
+| 입력 | 다음 회전의 표시 |
+|---|---|
+| 도로 유지(5), 진입(9), 방향 없는 고속도로 변경(51) | 65, 86, 86 |
+| 방향 있는 고속도로 변경(52·53) | 71·66. 계기판 주 안내의 174·173과 HUD 현재 회전의 개발 설정은 별개다. |
+| 진출(8·22·23), 유턴(4·18·26), 좌우·급·완만한 회전 | 현재 회전과 같은 각도·통행측 검사를 거쳐 투영 아이콘을 선택한다. |
+| 회전교차로 | 명시한 진출 각도가 있으면 우측통행 96 계열, 좌측통행 192 계열을 사용한다. 회전교차로를 일반 좌우 회전으로 줄인 경우에도 적용한다. 19는 각도 누락 시 반회전으로 처리한다. |
+| 승인되지 않은 회전, 종료된 구독, 각도 불일치, 미지원 조합 | 원래 결과를 보존한다. |
+
+주 안내에서 원래 아이콘이 비어 있는 회전교차로에도 통행측에 맞는 계열을 적용한다. 아래 표는 우측통행 기준이다. 좌측통행인 경우 투영 아이콘에 96을 더하고 근접 형상은 33을 쓴다. 원래 진출 각도는 보존한다. AA의 회전교차로는 GPM 전용 번호 체계를 유지한다.
+
 ### 3.2 회전교차로 각도 정규화(`0..359°`), `roundProjection`, 그리고 `0°` vs 각도 누락 (`96` vs `65`)
 
 회전교차로(`DS == 1` 또는 `DM == 6/7`)의 출구 각도는 `normalize(angle) = ((angle % 360) + 360) % 360`으로 `0..359°` 범위에 정규화한다. 예를 들어 `-45°`는 `315°`가 되어 우측통행(`DR=0`)에서 계기판 `(type=32, dir=315°)`로 전달된다. 프로젝션 아이콘은 한국 순정 `HKMC_DiPO` `e/u` 매핑과 대조·검증된 `0.9.3` 8방위 테이블 `roundProjection(deg)`를 사용한다.
@@ -194,6 +208,8 @@ return icons[((normalize(degrees) + 22) / 45) % 8];
 | `203° .. 247°` | `225°` | **`104`** | `(32, deg)` | `0.9.3` 한국 순정 대조 검증 (`225° -> 104`) |
 | `248° .. 292°` | `270°` (`-90°`) | `105` | `(32, deg)` | 좌측 9시 출구 |
 | `293° .. 337°` | `315°` (`-45°`) | **`107`** | `(32, deg)` | `0.9.3` 한국 순정 대조 검증 (`315° -> 107`) |
+
+**니로 DEPEHEV 국내형 V040의 CarPlay 주 안내**에서 1.0.5-r5는 비스듬한 출구의 원 안에 방향이 빠지는 현상을 보정한다. 각도가 45°의 배수가 아니고 반시계 형상 32의 출구와 순정 또는 파생 아이콘이 일치할 때만, 근접 구간에서도 그 아이콘을 유지한다. 예를 들어 330°는 107, 120°는 100이다. 96으로 뭉개질 각도에는 적용하지 않는다. 차종 정보가 서로 다르거나 출구 각도를 받지 못했을 때, 시계 방향, 다른 펌웨어, AA, HUD는 기존 방식을 유지한다. 원각과 거리, 막대는 보존한다. 차량이 해당 아이콘을 실제로 어떻게 그리는지는 실차 확인이 필요하다.
 
 **핵심 대조 — `0°` 명시 수신(`96`) vs 각도 누락(`65`):**
 국내 일부 내비 앱(예: 카카오내비)은 회전교차로 진입(`6`)·진출(`7`)에서 `junction == 0` 또는 `1`로 보내면서 출구 각도 항목 11 자체를 생략한다(`presence == 0`).
@@ -267,6 +283,13 @@ flowchart TD
 
 ---
 
+### 개발 모드의 HUD 갈림길 시험
+
+관리 앱의 **시나리오 → HUD 갈림길**에서 연결 전에 단순 화살표를 선택한다. 기본값은 꺼짐이다. 개발 모드를 끄거나 다시 부팅하면 해제된다. 계기판의 주 안내와 후속 아이콘, 분기 그림, 차선, HUD 거리는 유지한다. 해당 HUD에 화살표가 실제로 나타나는지는 실차에서 확인해야 한다.
+
+- AA는 현재 사건이 9이고 방향과 아이콘이 일치할 때만 HUD의 우측 173을 66으로, 좌측 174를 71로 바꾼다. 같은 아이콘을 쓰는 진입 램프에는 적용하지 않는다.
+- CarPlay는 현재 세션에서 주 안내를 보낸 객체와 경로 단계가 일치하고 고속도로 분기 52·53의 모양이 25일 때만 변환한다. 좌우 유지 13·14와 불확실한 방향은 원래 아이콘을 사용한다. 같은 목록을 생략하는 순정 검사 전에 변환하며, 송신한 목록을 그대로 재전송한다.
+
 ## 5. 고속도로 분기 그림 선택기 (`DanpungJunction.java`)
 
 작은 차선 띠(`0xF1`)는 각 차로가 갈 수 있는 방향을 나열할 뿐이지만, 고속도로 분기 그림(`updateCluDataNew_14`, PE14 메시지 `0x17e4`, 2-정수 쌍 `(A, B)`)은 도로 전체가 어느 쪽으로 갈라지고 본선과 진출로가 몇 차로인지까지 단정한다. 따라서 `DanpungJunction`은 차선 띠보다 훨씬 엄격한 구조·추천·거리·인덱스 증거가 모두 맞을 때만 그림을 띄운다. [분기 그림 선택기](../../src/kr-lanes/DanpungJunction.java)
@@ -294,11 +317,13 @@ flowchart TD
 
 ### 5.3 거리·연결·수명 가드(`decide()`)와 미선택 사유 코드
 
-실제 런타임 `DanpungJunction.decide()`는 `select()` 앞단에 아래 가드를 둔다.
+[Rust 선택기](../../src/d-native/crates/d-lanes/src/lanes/cp_exits.rs)의 `junction`이 표시·유지·소거와 사유를 정하고 `receipt`가 같은 입력에서 다음 판정에 쓸 회전 정보와 기록할 차로 수·번호를 만든다. `DanpungJunction`은 순정 객체를 읽고 해당 결과로 바인더를 호출한다.
+
+- **연결 교체와 소거** 시에는 직전 차로와 분기 그림을 새 경로에 쓰지 않는다. 같은 인덱스와 계기판 객체를 쓰더라도 현재 DiPO 안내 인스턴스가 받은 차로인지 확인한다. 먼저 그림을 지운 뒤 교체하는 도중에 다른 안내가 들어오면 앞선 그림 전송을 취소한다. 경로를 지운 뒤 도착한 `0x5204`만으로 그림을 다시 열 수 없다. [호스트 재현 시험](../../tests/lanes/HostCpStandardTest.java)
 - **활성 경로·거리 창**: `state == 1`이어야 하며, 새 분기 그림은 **`MIN_START_M (30 m) <= meters <= DanpungStandard.window(false)`** 구간에서만 시작한다. 30 m 미만에서 새 그림을 열지 않는 이유는 교차로 통과 직전 휴대전화가 이미 다음 분기의 차선 세트를 연결할 수 있기 때문이다.
 - **명시적 차선 링크 검증**: 현재 회전 객체의 `DV`(`LinkedLaneGuidanceInfoIndex`)가 `0`보다 크면 현재 표시 중인 차선 세트 인덱스(`setIndex`)와 반드시 일치해야 한다(`W_LINK=13`).
 - **동일 회전 래치 및 `>= 30 m` 재평가·경합 정리**: 이미 같은 회전(`shownKey`)에 그림이 떠 있을 때 `shown && key == shownKey && !ownChanged && !setChanged && (!nextChanged || near)`이면 기존 그림을 유지하고 재전송하지 않는다. 반대로 **`meters >= 30 m`(`!near`) 구간에서 차선 기하·세트(`setChanged`)나 후속 분기(`nextChanged`)가 갱신되면 동일 `shownKey`에 대해서도 분기 그림을 재평가·갱신**한다. 다음 회전으로 넘어갔는데 같은 `(A, B)` 그림이면 `EV_KEEP`으로 유지한다. 바인더 호출 도중 `blank()`/`reset()`/`sessionEnd()`가 `clearEpoch`를 증가시키면 전송 직후 즉시 `(65535, 65535)`로 재정리해 잔류 그림을 남기지 않는다.
-- **순정 내비 PE14 차단**: `HKMC_Navi_ExSL`의 `message/a.b` 진입 훅(`navi-hud-msg.smali.inc`)은 `DanpungJunction.stockKeep(type, values)`를 호출해 프로젝션 안내 중 순정 `0x17e4` 그림이 폰 분기 그림을 덮어쓰는 것을 막고(`EV_STOCK_BLOCK=7`), 순정 지우기(`65535`)만 통과시킨다.
+- **순정 내비 PE14 차단**: `HKMC_Navi_ExSL`의 `message/a.b` 진입 훅(`navi-hud-msg.smali.inc`)은 `DanpungStockJunction.keep(cluster, type, values)`를 호출해 프로젝션 안내 중 순정 `0x17e4` 그림이 폰 분기 그림을 덮어쓰는 것을 막고(`EV_STOCK_BLOCK=7`), 순정 지우기(`65535`)만 통과시킨다.
 
 | 미선택 사유 (`why`) | 상수명 | 의미 |
 |---:|---|---|
@@ -317,7 +342,7 @@ flowchart TD
 
 ## 6. 정차 계기판 능력 프로브 (`src/kr-cluster-pattern-r2`)
 
-계기판에 원하는 모양이 나오지 않을 때 **“계기판 하드웨어가 그 바이트를 못 그린다”**와 **“휴대전화가 그 바이트를 보내지 않았다”**를 혼동하면 디버깅이 완전히 어긋난다. `src/kr-cluster-pattern-r2`는 휴대전화 프로젝션을 완전히 배제한 상태에서 `app_process`가 순정 `NavigationCluster` 바인더에 검증된 패턴을 직접 전송해 **계기판 하드웨어의 표현 능력만 독립적으로 측정**하는 정차 진단 도구다. [패턴 케이스](../../src/kr-cluster-pattern-r2/kr/danpung/clupat2/Cases.java) · [사전 안전 게이트](../../src/kr-cluster-pattern-r2/kr/danpung/clupat2/Gate.java) · [실행기 본체](../../src/kr-cluster-pattern-r2/kr/danpung/clupat2/Main.java)
+계기판에 원하는 모양이 나오지 않을 때 **“계기판 하드웨어가 그 바이트를 못 그린다”**와 **“휴대전화가 그 바이트를 보내지 않았다”**를 혼동하면 디버깅이 완전히 어긋난다. `src/kr-cluster-pattern-r2`는 휴대전화 프로젝션을 완전히 배제한 상태에서 `app_process`가 순정 `NavigationCluster` 바인더에 검증된 패턴을 직접 전송해 **계기판 하드웨어의 표현 능력만 독립적으로 측정**하는 정차 진단 도구다. [패턴 수신부](../../src/kr-cluster-pattern-r2/kr/danpung/clupat2/Cases.java) · [사전 안전 게이트](../../src/kr-cluster-pattern-r2/kr/danpung/clupat2/Gate.java) · [실행기 본체](../../src/kr-cluster-pattern-r2/kr/danpung/clupat2/Main.java)
 
 ### 6.1 `Gate.java` 4중 Fail-Closed 사전 안전 검사
 
@@ -330,7 +355,17 @@ flowchart TD
 | CarPlay 비활성 | `dipo` · `IDiPOManager.getDiPOConnectStatus()` & `getCurrentDiPOStat()` | `dipo ∉ [2..4]` (`INITIALIZED..ACTIVATED`) AND `cps <= 0` | `CP_ACTIVE = 3` |
 | 바인더 읽기 건전성 | 4개 호출 전체 | 예외·null 인터페이스 없음 | `UNREADABLE = 4` |
 
-### 6.2 `Cases.java` 12개 계기판 능력 검증 케이스 (`ORDER = "abcdfghijkle"`)
+### 6.2 계기판 능력 검증 12개 패턴과 99단계
+
+[순서와 전송 대상](../../src/d-native/crates/d-core/src/ctl/pattern/catalog.rs)과 [각 단계의 전송 인수](../../src/d-native/crates/d-core/src/ctl/pattern/program.rs)를 Rust에서 정의한다. `pattern.jar`는 내부 표 `cases.bin`만 읽는다. 외부에서 프레임을 입력받지 않는다. DCore가 원본과 임시 복사본 지문을 대조하고, Java는 각 단계와 재전송 직전에 P단과 프로젝션 상태를 읽는다. K는 2화살표 10개와 세 차로 색상 1개, 모두 11단계다. 종료 시 K가 사용하지 않은 분기 그림은 지우지 않는다.
+
+표를 바꾸면 저장소 루트에서 다음을 실행한다. 시험은 Rust 인코더와 배포 표가 동일하고 모든 단계가 선언한 전송 대상과 일치하는지 확인한다. JAR를 다시 조립하고 `ctl/pattern.rs`의 실행 전 파일 검사 값도 확인한다.
+
+```sh
+rustc --edition=2021 tools/build-pattern-data.rs -o /tmp/build-pattern-data
+/tmp/build-pattern-data src/d-native/crates/d-core/src/ctl/pattern/catalog.hex
+cargo test --offline --locked --manifest-path src/d-native/Cargo.toml -p d-core closed_table
+```
 
 `Main.java`는 `ClusterService`가 10 ms 이내 동일 타입 호출을 병합하는 특성을 피해 호출 간 `GAP_MS = 25 ms`를 두고, 각 스텝 유지 시간(`stepMs = 3000 ms`) 동안 `REFRESH_MS = 2500 ms` 주기로 재전송한 뒤 최초 확보한 `IBinder`에 `pingBinder()`를 호출해 `ClusterService`가 죽지 않고 살아 있음을 확인한다. 실험적 성격의 `CluDataNew_14`(`e`)는 의도적으로 전체 순서 맨 마지막에 배치된다.
 

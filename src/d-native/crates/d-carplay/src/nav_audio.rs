@@ -10,7 +10,10 @@ use core::{
     ptr::{self, NonNull},
     sync::atomic::{AtomicU32, Ordering},
 };
+use d_common::voice::LEAD_MS;
 use d_kitkat_rt::abi_generated::{D_CP_DNAV_MAGIC, D_CP_NAV_TAIL_BYTES};
+
+pub(crate) mod guidance;
 
 const NODE: usize = 1504;
 const LIMIT: u32 = 999_999;
@@ -29,7 +32,12 @@ const GRACES: usize = 10;
 const SAVED_WAKES: usize = 11;
 const ORIG_TARGET_MS: usize = 12;
 const INIT_MS: usize = 13;
-const TARGET_RESTORED: usize = 14;
+// Same 72-byte tail as before. One queue-local word encodes the restored
+// target, this refill's lead-in, the last length and the count of starts.
+const START: usize = 14;
+const RESTORED: u32 = 1;
+const LEAD: u32 = 2;
+const _: () = assert!(LEAD_MS > 0 && LEAD_MS < 128);
 const SHORT_PART: usize = 15;
 const SHORT_FULL: usize = 16;
 const _: () = assert!(core::mem::size_of::<Tail>() == D_CP_NAV_TAIL_BYTES as usize);
@@ -46,6 +54,10 @@ pub fn attenuate_pcm16_le(pcm: &mut [u8], nav_db_code: u8) {
     let Some(&gain) = Q15_GAINS.get(usize::from(nav_db_code)) else {
         return;
     };
+    scale_pcm(pcm, gain);
+}
+
+fn scale_pcm(pcm: &mut [u8], gain: i32) {
     let (samples, _) = pcm.as_chunks_mut::<2>();
     for pair in samples {
         let sample = i32::from(i16::from_le_bytes(*pair));
@@ -129,8 +141,18 @@ impl Tail {
             self.set(i, v.saturating_add(1));
         }
     }
+    pub fn leads(&self) -> [u32; 2] {
+        let s = self.get(START);
+        [(s >> 2) & 127, s >> 9]
+    }
+    fn rearm(&self) {
+        let state = self.get(START);
+        if state & LEAD != 0 {
+            self.set(START, state & !LEAD);
+        }
+    }
     pub fn policy(&self) -> u32 {
-        self.fields[POLICY].load(Ordering::Acquire)
+        self.fields[POLICY].load(Ordering::Acquire) & 3
     }
     /// 진단 요약: policy, codec, hz, channels, rebuffers, graces, saved_wakes, short_part, short_full, init_ms.
     pub fn summary(&self) -> [u32; 10] {
@@ -146,7 +168,7 @@ impl Tail {
             SHORT_FULL,
             INIT_MS,
         ]
-        .map(|i| self.get(i))
+        .map(|i| if i == POLICY { self.policy() } else { self.get(i) })
     }
 }
 
@@ -194,14 +216,17 @@ pub unsafe fn initialized(stream: *mut u8) {
     t.set(HZ, hz);
     t.set(CHANNELS, channels);
     t.set(ORIG_TARGET_MS, target);
-    t.set(TARGET_RESTORED, u32::from(policy != 2));
+    t.set(START, u32::from(policy != 2));
     if policy == 2 {
         init = init.max(180);
         // SAFETY: the initializer still owns the OEM target field.
         unsafe { ptr::write_unaligned(q.wrapping_add(164).cast::<u32>(), init) };
     }
     t.set(INIT_MS, init);
-    t.fields[POLICY].store(policy, Ordering::Release);
+    // Preserve the fixed 72-byte tail. Bits 0..1 remain the jitter policy.
+    // Remember the generation that owned this PCM16 stream at creation.
+    let owner = if sample_bytes == 2 { guidance::LEVEL.generation() } else { 0 };
+    t.fields[POLICY].store(policy | (owner << 2), Ordering::Release);
     t.magic.store(D_CP_DNAV_MAGIC, Ordering::Release);
 }
 
@@ -247,20 +272,95 @@ pub unsafe fn wait(q: *const u8, wait: impl FnOnce() -> i32) -> i32 {
 }
 
 /// # Safety
-/// [`Tail::of`]와 같다.
+/// The queue stays locked for this entire read. The caller without a live
+/// OEM tick source may still exercise the original jitter policy.
 pub unsafe fn begin(q: *mut u8, bytes: u32) {
+    // SAFETY: forward the caller's locked queue without a clock override.
+    unsafe { begin_at(q, bytes, || None) }
+}
+
+/// Apply silence using RTPJitterBufferRead's existing zero-fill path.
+/// No decoded bytes or timestamps are discarded. A late first consumer
+/// receives the same lead-in as one that called before the jitter deadline.
+///
+/// # Safety
+/// [`Tail::of`] applies. The callback must use this receiver's UpTicks clock.
+pub unsafe fn begin_at(q: *mut u8, bytes: u32, clock: impl FnOnce() -> Option<u64>) {
     // SAFETY: the caller keeps q and its tail valid and locked.
     let Some(t) = (unsafe { Tail::of(q) }) else {
         return;
     };
-    if t.policy() != 2 {
+    let policy = t.policy();
+    if policy == 0 {
         return;
     }
-    // SAFETY: the queue lock protects the OEM playout state and target at +164.
-    if t.get(TARGET_RESTORED) == 0 && unsafe { word(q, 176) != 0 || word(q, 180) != 0 } {
-        // SAFETY: write the same field read at initialization, under the queue lock.
+    // SAFETY: q is the live jitter buffer under its semaphore. +176 is a
+    // 64-bit tick deadline. +185 is the stock refill flag, not a timer.
+    let (deadline, refill) = unsafe {
+        (
+            ptr::read_unaligned(q.wrapping_add(176).cast::<u64>()),
+            *q.wrapping_add(185),
+        )
+    };
+    let mut state = t.get(START);
+    if policy == 2 && state & RESTORED == 0 && deadline != 0 {
+        // SAFETY: restore exactly the target sampled at initialization.
         unsafe { ptr::write_unaligned(q.wrapping_add(164).cast::<u32>(), t.get(ORIG_TARGET_MS)) };
-        t.set(TARGET_RESTORED, 1);
+        state |= RESTORED;
+        t.set(START, state);
+    }
+    if refill == 0 || deadline == 0 {
+        t.rearm();
+    } else if refill == 1 && bytes > 0 {
+        // SAFETY: the locked queue owns both counters, byte width and list
+        // heads. Do not follow either head or read any audio samples.
+        let (nodes, active, width, queued) = unsafe {
+            (
+                word(q, 60),
+                word(q, 64),
+                word(q, 124),
+                word(q, 44) != 0 || word(q, 52) != 0,
+            )
+        };
+        let pcm = matches!((t.get(CHANNELS), width), (1, 2) | (2, 4))
+            && matches!(t.get(HZ), 16000 | 24000 | 44100 | 48000)
+            && bytes & width.saturating_sub(1) == 0;
+        // PutBusyNode starts discarding the oldest data at count-3.
+        // Remove only our added time, once, before reaching that threshold.
+        if nodes.saturating_sub(active) <= 5 {
+            let ms = u64::from((state >> 2) & 127);
+            if state & LEAD != 0 && ms > 0 {
+                let original = deadline.saturating_sub(ms * 1_000_000).max(1);
+                // SAFETY: the deadline is protected by the same semaphore.
+                unsafe { ptr::write_unaligned(q.wrapping_add(176).cast::<u64>(), original) };
+            }
+            t.set(START, (state & !(127 << 2)) | LEAD);
+        } else if state & LEAD == 0 && pcm && queued {
+            if let Some(now) = clock().filter(|&ticks| ticks != 0) {
+                let mut count = state >> 9;
+                let mut added = 0;
+                // Both CoreUtils implementations use 1,000,000 ticks per
+                // millisecond. Keep the stock deadline on overflow or a
+                // corrupt timer. Never extend this refill twice.
+                if let Some(target) = deadline
+                    .max(now)
+                    .checked_add(u64::from(LEAD_MS) * 1_000_000)
+                    .filter(|_| deadline.saturating_sub(now) <= 2_000_000_000)
+                {
+                    // SAFETY: the same locked 64-bit OEM deadline.
+                    unsafe { ptr::write_unaligned(q.wrapping_add(176).cast::<u64>(), target) };
+                    count = count.saturating_add(1).min(LIMIT);
+                    added = LEAD_MS;
+                }
+                t.set(
+                    START,
+                    (count << 9) | (added << 2) | LEAD | (state & RESTORED),
+                );
+            }
+        }
+    }
+    if policy != 2 {
+        return;
     }
     // SAFETY: read the OEM sample cursor under its lock.
     let cursor = unsafe { word(q, 168) };
@@ -282,7 +382,7 @@ pub unsafe fn begin(q: *mut u8, bytes: u32) {
 /// # Safety
 /// [`Tail::of`]와 같고, copy는 원래 memcpy 호출이다.
 pub unsafe fn copy(q: *const u8, bytes: u32, copy: impl FnOnce() -> *mut u8) -> *mut u8 {
-    // SAFETY: identical callback contract, with attenuation disabled.
+    // SAFETY: identical callback contract, with the default saved ceiling.
     unsafe { copy_with_gain(q, bytes, 0, copy) }
 }
 
@@ -304,7 +404,9 @@ pub unsafe fn copy_with_gain(
         }
     }
     let dst = copy();
-    if nav_db_code != 0
+    let owner = tail.map_or(0, |t| t.get(POLICY) >> 2);
+    let gain = guidance::LEVEL.gain(nav_db_code, owner);
+    if gain != Q15_GAINS[0]
         && !dst.is_null()
         && bytes >= 2
         && bytes <= i32::MAX as u32
@@ -313,7 +415,7 @@ pub unsafe fn copy_with_gain(
         // SAFETY: memcpy returned exclusive initialized PCM storage for the
         // requested byte count. It is distinct from the jitter metadata.
         let pcm = unsafe { core::slice::from_raw_parts_mut(dst, bytes as usize) };
-        attenuate_pcm16_le(pcm, nav_db_code);
+        scale_pcm(pcm, gain);
     }
     dst
 }
@@ -355,6 +457,10 @@ pub unsafe fn short(q: *const u8, missing: u32, first_missing: u32) -> i32 {
             return 1;
         }
     }
+    // A full or short underrun that reaches the OEM refill path arms a
+    // fresh burst, including alerts shorter than one output block. The
+    // grace path above still has audio in flight and must not rearm.
+    t.rearm();
     t.bump(REBUFFERS);
     0
 }
@@ -446,6 +552,126 @@ mod tests {
             ptr::write_unaligned(pending.add(12).cast::<u32>(), 128);
             assert_eq!(short(q, 128, 128), 1);
             assert_eq!(short(q, 128, 128), 0);
+        }
+    }
+
+    #[test]
+    fn only_a_real_voice_refill_gets_one_lead_in() {
+        for (codec, rate) in [(0x6f70_7573, 48000), (0x6c70_636d, 16000)] {
+            let mut f = Fixture::new(50);
+            let q = f.q();
+            let bytes = 256;
+            // SAFETY: f owns q and its tail. The fake head is never followed.
+            unsafe {
+                let d = q.add(176).cast::<u64>();
+                let ready = q.add(44).cast::<u32>();
+                let refill = q.add(185);
+                ptr::write_unaligned(q.add(72).cast::<u32>(), codec);
+                ptr::write_unaligned(q.add(68).cast::<u32>(), rate);
+                initialized(f.stream.as_mut_ptr());
+                let t = Tail::of(q).unwrap();
+                *refill = 1;
+                begin_at(q, bytes, || None);
+                ptr::write_unaligned(d, 100_000_000);
+                begin_at(q, bytes, || Some(90_000_000));
+                assert_eq!(ptr::read_unaligned(d), 100_000_000);
+                ptr::write_unaligned(ready, 1);
+                let mut clocks = 0;
+                for _ in 0..40 {
+                    begin_at(q, bytes, || {
+                        clocks += 1;
+                        Some(95_000_000)
+                    });
+                }
+                assert_eq!(clocks, 1);
+                assert_eq!(ptr::read_unaligned(d), 200_000_000);
+                assert_eq!(t.leads(), [100, 1]);
+                assert_eq!(word(q, 164), 100);
+                // Reset advances the RTP cursor without draining this burst.
+                reset(q);
+                begin_at(q, bytes, || Some(97_000_000));
+                assert_eq!(ptr::read_unaligned(d), 200_000_000);
+                assert_eq!(t.leads(), [100, 1]);
+                *refill = 0;
+                for _ in 0..20 {
+                    begin_at(q, bytes, || Some(130_000_000));
+                }
+                assert_eq!(ptr::read_unaligned(d), 200_000_000);
+                assert_eq!(short(q, 128, 0), 0);
+                // The first read after a drain may be late.
+                *refill = 1;
+                ptr::write_unaligned(d, 200_000_000);
+                begin_at(q, bytes, || Some(210_000_000));
+                assert_eq!(ptr::read_unaligned(d), 310_000_000);
+                // A short alert starts and drains in a single OEM read.
+                assert_eq!(short(q, 64, 64), 0);
+                ptr::write_unaligned(d, 300_000_000);
+                begin_at(q, bytes, || Some(295_000_000));
+                assert_eq!(t.leads(), [100, 3]);
+                assert_eq!(ptr::read_unaligned(d), 400_000_000);
+                assert_eq!(word(q, 168), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn stereo_alt_audio_gives_up_only_the_added_delay_under_queue_pressure() {
+        let mut f = Fixture::new(50);
+        let q = f.q();
+        // SAFETY: only this fixture accesses the queue and its pool.
+        unsafe {
+            for (at, x) in [(72, 0x6c70_636d), (124, 4), (92, 2), (44, 1), (64, 2)] {
+                ptr::write_unaligned(q.add(at).cast::<u32>(), x);
+            }
+            initialized(f.stream.as_mut_ptr());
+            *q.add(185) = 1;
+            let d = q.add(176).cast::<u64>();
+            ptr::write_unaligned(d, 400_000_000);
+            begin_at(q, 512, || Some(310_000_000));
+            assert_eq!(ptr::read_unaligned(d), 500_000_000);
+            ptr::write_unaligned(q.add(64).cast::<u32>(), 45);
+            for _ in 0..4 {
+                begin_at(q, 512, || Some(360_000_000));
+                assert_eq!(ptr::read_unaligned(d), 400_000_000);
+            }
+            assert_eq!(Tail::of(q).unwrap().leads(), [0, 1]);
+        }
+    }
+
+    #[test]
+    fn no_extra_deadline_for_media_or_unconfirmed_format_or_clock() {
+        for (kind, codec, width, channels, deadline, clock) in [
+            (100, 0x6f70_7573, 2, 1, 70, Some(90)),
+            (101, 0x6f70_7573, 4, 1, 70, Some(90)),
+            (101, 0x6f70_7573, 2, 2, 70, Some(90)),
+            (101, 0, 2, 1, 70, Some(90)),
+            (101, 0x6f70_7573, 2, 1, 70, None),
+            (101, 0x6f70_7573, 2, 1, 70, Some(0)),
+            (101, 0x6f70_7573, 2, 1, 2_000_000_002, Some(1)),
+            (
+                101,
+                0x6f70_7573,
+                2,
+                1,
+                u64::MAX - 5,
+                Some(u64::MAX - 100),
+            ),
+        ] {
+            let mut f = Fixture::new(50);
+            let q = f.q();
+            // SAFETY: all fields are inside the local initialized fixture.
+            unsafe {
+                ptr::write_unaligned(f.stream.as_mut_ptr().add(4).cast::<u32>(), kind);
+                for (at, x) in [(72, codec), (124, width), (92, channels), (44, 1)] {
+                    ptr::write_unaligned(q.add(at).cast::<u32>(), x);
+                }
+                initialized(f.stream.as_mut_ptr());
+                *q.add(185) = 1;
+                let d = q.add(176).cast::<u64>();
+                ptr::write_unaligned(d, deadline);
+                begin_at(q, 256, || clock);
+                assert_eq!(ptr::read_unaligned(d), deadline);
+            }
         }
     }
 

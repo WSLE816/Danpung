@@ -48,14 +48,6 @@ fn description(
         )?;
     }
     let entry = writer.finish()?;
-    if operation == discovery::ENDPOINT {
-        let mut hex = [0; MAX_ENTRY * 2];
-        let name = hex.get_mut(..entry.len().checked_mul(2)?)?;
-        for (dst, &byte) in name.as_chunks_mut::<2>().0.iter_mut().zip(entry) {
-            *dst = crate::hex_byte(byte);
-        }
-        return frame.return_bytes(name).ok();
-    }
     frame.return_bytes(entry).ok()
 }
 
@@ -200,23 +192,6 @@ pub(crate) unsafe extern "system" fn native_control_event(
     encode().unwrap_or(ptr::null_mut())
 }
 
-pub(crate) unsafe extern "system" fn native_control_match(
-    env: JniEnv,
-    _: *mut c_void,
-    spec: *mut c_void,
-    id: i32,
-    area: i32,
-    bits: i32,
-    mixed: i32,
-    write: u8,
-) -> i32 {
-    // SAFETY: spec is the incoming layout int[] for this JNI entry.
-    let Ok((_guard, input)) = (unsafe { JniLocalFrameGuard::with_words(&env, spec) }) else {
-        return 0;
-    };
-    read_layout(&input).map_or(0, |l| l.match_mask(id, area, bits, mixed, write != 0))
-}
-
 /// Both SET and LISTEN operate on a packet and a layout, with the
 /// command or subscription plan returned in a caller-owned int[].
 struct Request<'a> {
@@ -268,16 +243,25 @@ fn subscriptions<const N: usize, const R: usize>(
     let mut words = [0; selection::WORDS];
     let mut buf = [0; R];
     let mut w = Writer::new(&mut buf);
-    let n = selection::subscribe(packet, layout, &mut words, &mut w)?;
-    output.write(0, words.get(..n)?).ok()?;
-    if words.first().is_some_and(|count| *count < 0) {
+    let mut n = selection::subscribe(packet, layout, &mut words, &mut w)?;
+    if words[0] < 0 {
+        output.write(0, words.get(..n)?).ok()?;
         return None;
     }
     // Only the receiver requests the per-slot delivery order after the raw rows.
-    if output.length() as usize == selection::WORDS + selection::LISTENER_PLAN {
-        let plan = selection::listeners(words.get(..n)?)?;
-        output.write(selection::WORDS as i32, &plan).ok()?;
+    let plan_end = selection::WORDS + selection::LISTENER_PLAN;
+    if matches!(output.length() as usize, size if size == plan_end || size == plan_end + selection::HISTORY) {
+        let current = words.get(..n)?;
+        output.write(selection::WORDS as i32, &selection::listeners(current)?).ok()?;
+        if output.length() as usize > plan_end {
+            let mut history = [MaybeUninit::uninit(); selection::HISTORY];
+            let rows = output.read(plan_end as i32, &mut history).ok()?;
+            selection::remember(current, packet.len(), rows)?;
+            output.write(plan_end as i32, rows).ok()?;
+            n = selection::current_trace(&mut words, packet.len())?;
+        }
     }
+    output.write(0, words.get(..n)?).ok()?;
     frame.return_bytes(w.finish()?).ok()
 }
 
@@ -338,6 +322,13 @@ pub(crate) unsafe extern "system" fn native_control_set(
     u8::from(decode().is_some())
 }
 
+// Settings files may contain one final LF or CRLF. The phone parser and
+// the editor's direct text API remain strict about trailing bytes.
+fn from_file(bytes: &[u8]) -> Option<aa_layout::Spec> {
+    let text = bytes.strip_suffix(b"\r\n").or_else(|| bytes.strip_suffix(b"\n")).unwrap_or(bytes);
+    aa_layout::Spec::parse_bytes(text)
+}
+
 pub(crate) unsafe extern "system" fn native_control_layout(
     env: JniEnv,
     _: *mut c_void,
@@ -350,13 +341,15 @@ pub(crate) unsafe extern "system" fn native_control_layout(
         let spec = if input.is_null() {
             aa_layout::Spec::preset(u8::try_from(length_or_id).ok()?)?
         } else {
-            let mut data = [MaybeUninit::uninit(); aa_layout::MAX_BYTES];
+            let mut data = [MaybeUninit::uninit(); aa_layout::MAX_BYTES + 2];
             // SAFETY: input is the provided custom-layout byte[].
             let source = unsafe { ByteArray::open(&env, input) }.ok()?;
-            let raw = source
-                .read(0, data.get_mut(..length_or_id as usize)?)
-                .ok()?;
-            aa_layout::Spec::parse_bytes(raw)?
+            if length_or_id == -1 {
+                from_file(source.read_all(&mut data).ok()?)?
+            } else {
+                let raw = source.read(0, data.get_mut(..length_or_id as usize)?).ok()?;
+                aa_layout::Spec::parse_bytes(raw)?
+            }
         };
         frame.return_words(spec.words()).ok()
     };
@@ -423,4 +416,18 @@ pub(crate) unsafe extern "system" fn native_control_info(
         frame.return_words(layout_info(spec, &mut out)?).ok()
     };
     info().unwrap_or(ptr::null_mut())
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::from_file;
+    #[test]
+    fn exact_file_end_only() {
+        for raw in [&b"1"[..],b"1\n",b"1\r\n"] {
+            assert_eq!(from_file(raw).unwrap().words()[0], 1);
+        }
+        for raw in [&b"\n"[..], b"1\n\n",b"1\r",b"1 \n", b"1\0",b"1\r\n\n",b"1\nx"] {
+            assert!(from_file(raw).is_none());
+        }
+    }
 }

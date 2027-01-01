@@ -43,4 +43,4 @@ adb shell am force-stop com.google.android.projection.gearhead
 
 **단풍 → 진단 → 이번 연결의 적용 결과**에서 영상 크기와 공조 채널 상태를 확인하세요. 와이드 분할 중 휴대전화가 낮은 해상도를 선택하면 공조 요청을 켜도 레일이 보이지 않을 수 있습니다. **Android Auto → 공조 상태**에서 현재 연결을 확인하세요. 왼쪽 메뉴에 **공조 꺼짐**이 표시되면 공통 공조 설정을 확인하고, **공조 일시 중지**가 표시되면 보호 상태와 안내 문구를 확인하세요. 정차한 상태에서 다시 연결해 보세요. 스마트폰 ADB 명령을 반복할 필요는 없습니다.
 
-[설치 조건](../README.md#지원-차량)과 [앱의 Android Auto 설정](USER_GUIDE_KO.md#android-auto)을 다시 확인하세요. 연결 자체가 안 되는 경우와 연결 후 공조 레일만 보이지 않는 경우를 구분해 [문제 제보 안내](ISSUE_REPORT_KO.md)를 따라 주세요. 휴대전화 기종, Android·Android Auto 버전, 차량의 펌웨어, 단풍 버전과 설치 파일명(예시 `Danpung_1.0.4-r6_Native_Install.zip`), Android Auto 공조 설정을 적으면 도움이 됩니다. [문제가 발생한 구간의 로그](ISSUE_REPORT_KO.md#logs)를 함께 보내 주세요. `adb devices`에 나온 기기 식별자 등은 가려 주세요.
+[설치 조건](../README.md#지원-차량)과 [앱의 Android Auto 설정](USER_GUIDE_KO.md#android-auto)을 다시 확인하세요. 연결 자체가 안 되는 경우와 연결 후 공조 레일만 보이지 않는 경우를 구분해 [문제 제보 안내](ISSUE_REPORT_KO.md)를 따라 주세요. 휴대전화 기종, Android·Android Auto 버전, 차량의 펌웨어, 단풍 버전과 설치 파일명(예시 `Danpung_1.0.5-r9_Native_Install.zip`), Android Auto 공조 설정을 적으면 도움이 됩니다. [문제가 발생한 구간의 로그](ISSUE_REPORT_KO.md#logs)를 함께 보내 주세요. `adb devices`에 나온 기기 식별자 등은 가려 주세요.

@@ -48,11 +48,12 @@ class Candidate:
             prefix = "kr/danpung/"
             roots = ["dnative/DLanes", "dnative/NativeFiles"]
             if app == "HKMC_DiPO":
-                roots += ["cpc/", "dnative/DCarPlayBridge", "DanpungAaClimateClient"]
+                # DiPO reads its attach width and rail through this class even before DCL1 starts.
+                roots += ["cpc/", "dnative/DCarPlayBridge", "DanpungAaClimateClient", "usbexisting/WirelessPolicy"]
             elif app == "HKMC_GPM":
                 roots += ["dnative/DAaBridge", "DanpungNav", "DanpungAaClimateClient"]
             elif app == "Iap2ServerApp":
-                roots += ["dnative/DIap2Bridge", "DanpungThemeGate", "DanpungLog", "usbexisting/WirelessPolicy"]
+                roots += ["dnative/DIap2Bridge", "DanpungThemeGate", "DanpungIapMetric", "usbexisting/WirelessPolicy"]
             jars = {}
             for i, (label, data) in enumerate(rail.archive_dex(self.archive, self.members, app)):
                 jar = self.work / f"{app}-{i}.jar"
@@ -99,7 +100,7 @@ def host_sources():
     # tools/check.py host_tests()와 같은 입력: Android 장치 없이 실행하는 kr-lanes와 그 호스트 시험.
     inputs = build.lane_host_sources()
     inputs.extend((TESTS / "wifi").glob("*.java"))
-    inputs.extend([TESTS / "climate/CpStreamBridgeFixture.java", TESTS / "core/CoreFormatsTest.java"])
+    inputs.extend([TESTS / "climate/CpStreamBridgeFixture.java", TESTS / "climate/HostDCarPlayBridgeTest.java", TESTS / "core/CoreFormatsTest.java"])
     return inputs
 
 
@@ -114,14 +115,14 @@ class Cp36BridgeFiles(unittest.TestCase):
         cls.lanes = cls.work / "lanes"
         build.compile_java(host_sources(), cls.lanes)
         cls.iap2 = cls.work / "iap2"
-        build.compile_java([SRC / "kr-lanes/NativeFiles.java", SRC / "kr-lanes/DIap2Bridge.java", TESTS / "climate/HostDIap2BridgeTest.java"], cls.iap2)
+        build.compile_java([TESTS / "lanes/RuntimeFixture.java", SRC / "kr-lanes/NativeFiles.java", SRC / "kr-lanes/DIap2Bridge.java", TESTS / "climate/HostDIap2BridgeTest.java"], cls.iap2)
         cls.carplay = cls.work / "carplay"
-        build.compile_java([SRC / "kr-lanes/NativeFiles.java",
+        build.compile_java([TESTS / "lanes/RuntimeFixture.java", SRC / "kr-lanes/NativeFiles.java",
                             SRC / "kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java",
                             TESTS / "climate/HostDCarPlayBridgeTest.java"], cls.carplay)
         # 후보를 시험하는 실행 경로에서는 제품 소스로 컴파일한 API 디렉터리를 모두 뺀다.
         cls.fixtures = cls.work / "fixtures"
-        build.compile_java([TESTS / "lanes/HostDAaTest.java", TESTS / "lanes/HostDLanesFuseTest.java",
+        build.compile_java([TESTS / "lanes/RuntimeFixture.java", TESTS / "lanes/HostDAaTest.java", TESTS / "lanes/HostDLanesFuseTest.java",
                             TESTS / "climate/HostDIap2BridgeTest.java", TESTS / "climate/HostDCarPlayBridgeTest.java"],
                            cls.fixtures, [cls.lanes, cls.iap2, cls.carplay])
 
@@ -178,7 +179,11 @@ THEME_STUBS = {
     "android/os/SystemProperties.java": """package android.os;
 public class SystemProperties {
     public static final java.util.Map<String, String> VALUES = new java.util.HashMap<String, String>();
-    public static String get(String key) { String v = VALUES.get(key); return v == null ? "" : v; }
+    static public Runnable onRail;
+    public static String get(String key) {
+        if (key.equals("sys.danpung.d.carplay") && onRail!=null) onRail.run();
+        String v=VALUES.get(key); return v==null?"":v;
+    }
     public static String get(String key, String fallback) { String v = get(key); return v.isEmpty() ? fallback : v; }
     public static int getInt(String key, int fallback) {
         try { return Integer.parseInt(get(key)); } catch (NumberFormatException e) { return fallback; }
@@ -191,7 +196,12 @@ public class SystemProperties {
     "android/os/SystemClock.java": """package android.os;
 public class SystemClock {
     public static long elapsedRealtime() { return 4321L; }
-    public static long uptimeMillis() { return 4321L; }
+    public static Runnable beforeGate;
+    public static long uptimeMillis() {
+        Runnable hook=beforeGate; beforeGate=null;
+        if (hook!=null) hook.run();
+        return 4321L;
+    }
 }
 """,
     "android/util/Log.java": """package android.util;
@@ -247,8 +257,19 @@ public final class Cp36ThemeGate {
         String metric = android.util.Log.last;
         check(metric.startsWith("DanpungCpLanes themegate v=2 ") && metric.contains(" ok=0 why=1 "),
                 "a refused theme emits its numeric diagnostic while ordinary logging is off");
-        DanpungLog.i("DanpungCpLanes", "free form");
-        check(metric.equals(android.util.Log.last), "recent diagnostics must not enable free text");
+        // The iAP2 rail no longer contains the lane file writer. Only typed
+        // observations may cross its metric API while logging is off.
+        check(DanpungIapMetric.enabled(true) && !DanpungIapMetric.enabled(false),
+                "recent diagnostics must not enable free text");
+        for (java.lang.reflect.Method m : DanpungIapMetric.class.getDeclaredMethods()) {
+            if (java.lang.reflect.Modifier.isPrivate(m.getModifiers())) continue;
+            for (Class<?> type : m.getParameterTypes())
+                check(type.isPrimitive() || type == int[].class, "unexpected free-text path " + m);
+        }
+        SystemProperties.set("sys.danpung.recent", "0");
+        DanpungIapMetric.observe(1, 1, 1, 1, 1, 1, 1);
+        check(metric.equals(android.util.Log.last), "no diagnostics after recent mode ends");
+        SystemProperties.set("sys.danpung.recent", "1");
         SystemProperties.set("sys.danpung.d.carplay", "");
         check(!DanpungThemeGate.supported(flag, dir, proc, false), "unknown rail, unbound refuses");
         check(note().startsWith("v1;2;") && note().split(";")[4].equals("1"), "an unset rail is not S0: " + note());
@@ -292,6 +313,51 @@ public final class Cp36ThemeGate {
         Files.write(reply.toPath(), themed);
         check(DanpungThemeGate.supported(flag, dir, proc, true), "S2 admits");
         check(new String(Files.readAllBytes(gate.toPath()), "US-ASCII").startsWith("1 1 0 "), "S2 gate");
+        for (final File withdrawn : new File[]{ready,reply,new File(pid,"cmdline")}) {
+            byte[] prior=Files.readAllBytes(withdrawn.toPath());
+            android.os.SystemClock.beforeGate=new Runnable() { public void run() {
+                check(withdrawn.delete(),"withdraw before publication");
+            }};
+            check(!DanpungThemeGate.supported(flag,dir,proc,true),"withdrawn before gate: "+withdrawn.getName());
+            check(!gate.exists() || !new String(Files.readAllBytes(gate.toPath()),"US-ASCII").startsWith("1 1 0 "),
+                    "stale approval on disk");
+            Files.write(withdrawn.toPath(),prior);
+            check(DanpungThemeGate.supported(flag,dir,proc,true),"retry with live publisher");
+        }
+        // Lose DiPO immediately after tmp->gate, during the last Android property read.
+        final File gateFile=gate, marker=ready;
+        final byte[] priorGate=Files.readAllBytes(gate.toPath());
+        SystemProperties.onRail=new Runnable(){ public void run(){
+            try {
+                if (gateFile.isFile() && !java.util.Arrays.equals(Files.readAllBytes(gateFile.toPath()),priorGate)) {
+                    SystemProperties.onRail=null;
+                    check(marker.delete(),"retire after rename");
+                }
+            } catch(java.io.IOException e) {throw new AssertionError(e);}
+        }};
+        boolean stale=DanpungThemeGate.supported(flag,dir,proc,true);
+        check(SystemProperties.onRail==null,"late callback was exercised");
+        check(!stale && !gate.exists(),"late withdrawal must retire installed gate");
+        Files.write(ready.toPath(),"42\\n".getBytes("US-ASCII"));
+        File cmd=new File(pid,"cmdline");
+        for (String invalid : new String[]{"com.daudio.app.dipo","com.daudio.app.dipo:other\\0","com.daudio.app.dip\\0"}) {
+            Files.write(cmd.toPath(),invalid.getBytes("US-ASCII"));
+            check(!DanpungThemeGate.supported(flag,dir,proc,true),"foreign publisher");
+        }
+        Files.write(cmd.toPath(),"com.daudio.app.dipo\\0extra".getBytes("US-ASCII"));
+        check(DanpungThemeGate.supported(flag,dir,proc,true),"restored publisher");
+        // The replacement publisher is valid on its own but does not own this offer.
+        File replacement=new File(proc,"43");
+        check(replacement.mkdirs(),"replacement pid");
+        Files.write(new File(replacement,"cmdline").toPath(),"com.daudio.app.dipo\\0".getBytes("US-ASCII"));
+        final File changed=ready;
+        android.os.SystemClock.beforeGate=new Runnable() { public void run() {
+            try {Files.write(changed.toPath(),"43\\n".getBytes("US-ASCII"));}
+            catch(java.io.IOException e) {throw new AssertionError(e);}
+        }};
+        check(!DanpungThemeGate.supported(flag,dir,proc,true) && !gate.exists(),"owner changed during offer");
+        check(DanpungThemeGate.supported(flag,dir,proc,true),"new owner on the next offer");
+        Files.write(ready.toPath(),"42\\n".getBytes("US-ASCII"));
         SystemProperties.set("sys.danpung.cptheme.guard", "1");
         check(!DanpungThemeGate.supported(flag, dir, proc, true), "guarded S2 refuses");
         check(flag.delete(), "theme off");
@@ -329,7 +395,7 @@ class Cp36ThemeGate(unittest.TestCase):
             build.compile_java([*sources, SRC / "kr-lanes/NativeFiles.java",
                                 SRC / "kr-lanes/DanpungThemeGate.java", SRC / "kr-lanes/DIap2Bridge.java",
                                 SRC / "kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java",
-                                SRC / "kr-lanes/DanpungLog.java"], api)
+                                SRC / "kr-lanes/DanpungIapMetric.java"], api)
             build.compile_java(sources, classes, [api])
             cases = {"host": [api]}
             if candidate:

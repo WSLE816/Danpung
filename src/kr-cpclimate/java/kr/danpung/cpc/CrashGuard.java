@@ -3,13 +3,11 @@
 // GUARD_MS 10 min, HEALTHY_MS 60 s), rewritten so that a clock this unit sets back (boot clock 2015) fails toward off.
 package kr.danpung.cpc;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileReader;
 import java.io.IOException;
 import java.io.RandomAccessFile;
-import java.util.ArrayList;
-import java.util.List;
+import java.nio.ByteBuffer;
+import kr.danpung.usbexisting.WirelessPolicy;
 
 /**
  * The starts DiPO made with the climate patch live, one wall-clock stamp per line, in DiPO's files folder (it survives
@@ -19,14 +17,10 @@ import java.util.List;
  * so the host test runs it as is.
  */
 final class CrashGuard {
-    static final int STARTS = 2;
-    static final long WINDOW_MS = 10 * 60 * 1000L;
-    static final long HEALTHY_MS = 60 * 1000L;
     final File file;
     private final File lockFile;
     private long revision, admittedAt;
-    private String recorded;
-    private int keepBytes;
+    private byte[] recorded;
     private long watchedRevision;
     private byte[] watched;
 
@@ -35,34 +29,18 @@ final class CrashGuard {
         lockFile = new File(file.getPath() + ".lock");
     }
 
-    /** the stamps that still count at now; null when the file exists but cannot be read as stamps */
-    List<Long> recent(long now) {
-        List<Long> out = new ArrayList<Long>();
-        if (!file.exists()) return out;
-        try {
-            BufferedReader in = new BufferedReader(new FileReader(file));
-            try {
-                String line;
-                int lines = 0;
-                while ((line = in.readLine()) != null) {
-                    if (++lines > 64) return null;
-                    line = line.trim();
-                    if (line.length() == 0) continue;
-                    long t = Long.parseLong(line);
-                    if (t < 0) return null;
-                    if (t > now || now - t < WINDOW_MS) out.add(t);
-                }
-            } finally {
-                in.close();
-            }
-        } catch (Exception e) {
-            return null;
-        }
-        return out;
+    // The same bounded bytes feed watch, admission and diagnostics. Never
+    // re-open a history between checking it and recording a healthy receipt.
+    private static ByteBuffer inspect(byte[] bytes, long now) throws IOException {
+        byte[] result=WirelessPolicy.packet(730,(int)(now>>32),(int)now,0,bytes);
+        if(result==null || result.length<8)throw new IOException();
+        return ByteBuffer.wrap(result);
     }
 
-    // All writers hold the same lock, including the healthy-session clear. The
-    // sidecar distinguishes two writers even if they wrote the same wall time.
+    static boolean belowLimit(int count) {
+        return WirelessPolicy.decide(731,count)==1;
+    }
+
     private RandomAccessFile lock() throws IOException {
         RandomAccessFile f = new RandomAccessFile(lockFile, "rw");
         try {
@@ -74,137 +52,86 @@ final class CrashGuard {
         }
     }
 
-    private static long generation(RandomAccessFile lock) throws IOException {
-        if (lock.length() == 0) return 0;
-        if (lock.length() != 8) throw new IOException();
-        long value = lock.readLong();
-        if (value <= 0 || value == Long.MAX_VALUE) throw new IOException();
-        return value;
-    }
+    private static final int ADMIT=1, RELEASE=2, WATCH=3, CLEAR=4;
 
-    private static void advance(RandomAccessFile lock, long next) throws IOException {
-        lock.seek(0L);
-        lock.writeLong(next);
-    }
+    boolean admit(long now) { return apply(ADMIT, now); }
+    boolean release(long now) { return apply(RELEASE, now); }
+    boolean watch() { return apply(WATCH, 0); }
+    boolean clear() { return apply(CLEAR, 0); }
 
-    /** A fresh guard object belongs to just one service instance. */
-    boolean admit(long now) {
-        if (now < 0) return false;
+    // Keep file and lease handles in the VM. Rust checks both revisions,
+    // the complete observed bytes, admission times and release length.
+    private boolean apply(int action, long now) {
         synchronized (CrashGuard.class) {
-            recorded = null;
+            byte[] claim = action == RELEASE ? recorded : action == CLEAR ? watched : new byte[0];
+            if (action == ADMIT || action == RELEASE) recorded = null;
+            else watched = null;
+            if (claim == null) return false;
             try {
+                if (action == RELEASE && (!file.isFile() || !lockFile.isFile())) return false;
                 RandomAccessFile lease = lock();
                 try {
-                    long next = generation(lease) + 1L;
-                    List<Long> starts = recent(now);
-                    if (starts == null || starts.size() >= STARTS) return false;
-                    String prior = starts.isEmpty() ? "" : starts.get(0) + "\n";
-                    String history = prior + now + "\n";
-                    advance(lease, next);
-                    RandomAccessFile out = new RandomAccessFile(file, "rw");
+                    long n = lease.length();
+                    int length = n == 0 || n == 8 ? (int)n : -1;
+                    long live = length == 8 ? lease.readLong() : 0;
+                    RandomAccessFile history = action == RELEASE ? new RandomAccessFile(file, "rw") : null;
                     try {
-                        out.writeBytes(history);
-                        out.setLength(history.length());
-                    } finally {
-                        out.close();
-                    }
-                    // Equal stamps and clock rollback still count. Neither permits early removal.
-                    if (starts.isEmpty() || starts.get(0).longValue() < now) {
-                        recorded = history;
-                        keepBytes = prior.length();
-                        admittedAt = now;
-                        revision = next;
-                    }
-                    return true;
-                } finally {
-                    lease.close();
-                }
-            } catch (Exception e) { return false; }
-        }
-    }
-
-    /** Remove precisely this service's last admission, at most once. */
-    boolean release(long now) {
-        synchronized (CrashGuard.class) {
-            String expected = recorded;
-            recorded = null;
-            if (expected == null || now < admittedAt || !file.isFile() || !lockFile.isFile()) return false;
-            try {
-                RandomAccessFile lease = lock();
-                try {
-                    if (generation(lease) != revision) return false;
-                    RandomAccessFile history = new RandomAccessFile(file, "rw");
-                    try {
-                        if (history.length() != expected.length()) return false;
-                        for (int i = 0; i < expected.length(); i++)
-                            if (history.read() != expected.charAt(i)) return false;
-                        advance(lease, revision + 1L);
-                        history.setLength(keepBytes);
+                        byte[] raw = history == null ? snapshot() : read(history);
+                        byte[] input = ByteBuffer.allocate(32 + raw.length + claim.length)
+                                .putLong(live).putLong(action == RELEASE ? revision : watchedRevision)
+                                .putLong(now).putLong(admittedAt).put(raw).put(claim).array();
+                        byte[] result = WirelessPolicy.packet(732, action, length, raw.length, input);
+                        if (result == null) return false;
+                        ByteBuffer reply = ByteBuffer.wrap(result);
+                        long next = reply.getLong();
+                        if (action == WATCH) {
+                            watchedRevision = next;
+                            watched = raw;
+                        } else {
+                            lease.seek(0);
+                            lease.writeLong(next);
+                            if (action == CLEAR) {
+                                recorded = null;
+                                return file.delete() || !file.exists();
+                            }
+                            if (action == RELEASE) history.setLength(reply.getInt());
+                            else {
+                                byte[] bytes = new byte[reply.remaining()];
+                                reply.get(bytes);
+                                RandomAccessFile dest = new RandomAccessFile(file, "rw");
+                                try { dest.write(bytes); dest.setLength(bytes.length); }
+                                finally { dest.close(); }
+                                recorded = bytes;
+                                admittedAt = now;
+                                revision = next;
+                            }
+                        }
                         return true;
-                    } finally {
-                        history.close();
-                    }
-                } finally {
-                    lease.close();
-                }
+                    } finally { if (history != null) history.close(); }
+                } finally { lease.close(); }
             } catch (Exception e) { return false; }
         }
     }
 
     /** how many stamps still count at now, for the diagnostic line; -1 when the file reads as tripped */
     int count(long now) {
-        List<Long> starts = recent(now);
-        return starts == null ? -1 : starts.size();
+        try { return inspect(snapshot(),now).getInt(); }
+        catch (Exception unreadable) { return -1; }
     }
 
     private byte[] snapshot() throws IOException {
         if (!file.exists()) return new byte[0];
         RandomAccessFile input = new RandomAccessFile(file, "r");
-        try {
-            if (input.length() > 2048) throw new IOException();
-            byte[] bytes = new byte[(int) input.length()];
-            input.readFully(bytes);
-            return bytes;
-        } finally {
-            input.close();
-        }
+        try { return read(input); }
+        finally { input.close(); }
     }
 
-    /** Bind the delayed check to the history seen at session start, even when blocked. */
-    boolean watch() {
-        synchronized (CrashGuard.class) {
-            watched = null;
-            try {
-                RandomAccessFile lease = lock();
-                try {
-                    watchedRevision = generation(lease);
-                    if (recent(0L) == null) return false;
-                    watched = snapshot();
-                    return true;
-                } finally {
-                    lease.close();
-                }
-            } catch (Exception e) { return false; }
-        }
-    }
-
-    /** A CarPlay session ran HEALTHY_MS. Invalidate any outstanding short-session receipt. */
-    boolean clear() {
-        synchronized (CrashGuard.class) {
-            byte[] expected = watched;
-            watched = null;
-            if (expected == null) return false;
-            try {
-                RandomAccessFile lease = lock();
-                try {
-                    if (generation(lease) != watchedRevision || !java.util.Arrays.equals(expected, snapshot())) return false;
-                    recorded = null;
-                    advance(lease, watchedRevision + 1L);
-                    return file.delete() || !file.exists();
-                } finally {
-                    lease.close();
-                }
-            } catch (Exception e) { return false; }
-        }
+    private static byte[] read(RandomAccessFile input) throws IOException {
+        long n = input.length();
+        if (n > 2048) throw new IOException();
+        byte[] bytes = new byte[(int)n];
+        input.readFully(bytes);
+        if (input.length() != n) throw new IOException();
+        return bytes;
     }
 }

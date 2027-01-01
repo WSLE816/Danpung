@@ -146,8 +146,27 @@ def verify_phone(data: bytes, layout=40) -> int:
         raise ValueError("V040의 private 인스턴스 dg()Z 선언 불일치")
     signature = ("Lkr/danpung/usbexisting/DanpungPendingSwitch;", "ppName",
                  "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;")
-    classifier = helper.methods["ppLayoutOf", "(Ljava/lang/ClassLoader;)I"]
-    dg_pc, = [offset for value, offset, _ in _strings(image, classifier) if value == "dg"]
+    desc = "(Ljava/lang/ClassLoader;)I"
+    selector = (signature[0], "ppPlan", desc)
+    classifier = helper.methods.get(selector[1:])
+    if classifier is None:
+        raise ValueError("PhoneProjection 선언 수집기 누락")
+    def role_calls(key):
+        method = helper.methods.get(key)
+        if method is None:
+            raise ValueError(f"PhoneProjection 메서드 누락 {key}")
+        return [ref for _, _, ref in _iter_method_ops(image, method.code_off)[1]]
+    for key in (("ppLayoutOf", desc), ("ppLayout", "(Ljava/lang/Object;)I"),
+                ("ppEvidence", "(Ljava/lang/ClassLoader;I)I")):
+        if role_calls(key).count(selector) != 1:
+            raise ValueError(f"PhoneProjection 선언 수집기 연결 오류 {key}")
+    policy = ("Lkr/danpung/usbexisting/WirelessPolicy;", "decide", "(IIIIIJJ)I")
+    if role_calls(selector[1:]).count(policy) != 1 or role_calls(("column", "(I)I")).count(policy) != 1:
+        raise ValueError("PhoneProjection 역할 판정 또는 읽기 열의 네이티브 연결 오류")
+    offsets = [offset for value, offset, _ in _strings(image, classifier) if value == "dg"]
+    if len(offsets) != 1:
+        raise ValueError(f"PhoneProjection dg() 선언 조회 개수 오류 {len(offsets)}")
+    dg_pc = offsets[0]
     # _strings counts bytes from the start of the DEX to the string operand;
     # Dalvik instruction PCs count 16-bit words from the first instruction.
     dg_pc = (dg_pc - classifier.code_off - 18) // 2

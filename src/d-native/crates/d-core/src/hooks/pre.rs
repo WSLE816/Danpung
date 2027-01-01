@@ -198,7 +198,7 @@ fn admits(
         .flatten()
         .all(|set| set.split(',').any(|s| glob(s, active)))
 }
-fn vehicle(pkg: &Path, product: &str) -> Option<porter::Layout> {
+fn vehicle(pkg: &Path, product: &str) -> Option<(porter::Layout, bool)> {
     let restriction = match std::env::var("DANPUNG_ALLOWED_MODELS") {
         Ok(v) => Some(v),
         Err(std::env::VarError::NotPresent) => None,
@@ -209,7 +209,7 @@ fn vehicle(pkg: &Path, product: &str) -> Option<porter::Layout> {
     let layout = porter::layout(&data, models);
     let (model, tier) = crate::ctl::install_vehicle(product, layout == porter::Layout::Native);
     admits(product, &model, tier, os, models, restriction.as_deref())
-        .then_some(layout)
+        .then_some((layout, crate::ctl::ev::vehicle(product, &model)))
 }
 pub(super) const SYMBOLS: &[&[u8]] = &[
     b"updateTBTInfo",
@@ -346,6 +346,24 @@ fn utils(exe: &Path, pkg: &Path) -> i32 {
         provider(exe, "fdk-bt", "libbt-codec_aac_dec.so")
     }
 }
+// NEMESIS invokes pre before copying the stage. Rollback may invoke it
+// again on an already filtered package. Never follow a link or delete a
+// common binder. An absent optional module stays disabled at runtime.
+fn select_ev_module(pkg: &Path, electric: bool) -> io::Result<()> {
+    let manager = match Dir::open(&pkg.join("dp-manager")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    let jar = manager.child(crate::ctl::ev::JAR);
+    match fs::symlink_metadata(&jar) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(m) if !m.is_file() || m.nlink() != 1 || m.len() == 0 => Err(invalid()),
+        Ok(_) if electric => Ok(()),
+        Ok(_) => unlink(&jar),
+    }
+}
+
 pub(super) fn run() -> io::Result<()> {
     if !nemesis_supported() {
         return Err(refuse(&format!(
@@ -366,7 +384,7 @@ pub(super) fn run() -> io::Result<()> {
     let pkg = std::env::current_dir()?;
     // Use the same firmware value for admission and selection, even across the audio audit.
     let product = prop::get("ro.build.product").unwrap_or_default();
-    let Some(layout) = vehicle(&pkg, &product) else {
+    let Some((layout, electric)) = vehicle(&pkg, &product) else {
         return Err(refuse("펌웨어 버전을 확인해주세요"));
     };
     if !cluster_ok() {
@@ -410,6 +428,9 @@ pub(super) fn run() -> io::Result<()> {
     porter::activate(&pkg, &product, layout).inspect_err(|_| {
         let _ = refuse("단풍 앱 지문 팩을 확인할 수 없어 설치를 중단했습니다.");
     })?;
+    select_ev_module(&pkg, electric).inspect_err(|_| {
+        let _ = refuse("전기차 모듈의 설치 대상을 확인하지 못했습니다.");
+    })?;
     dalvik_clean(true, false, false);
     Ok(())
 }
@@ -417,6 +438,33 @@ pub(super) fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_ev_jar_is_filtered_without_touching_the_common_binder() {
+        use std::os::unix::fs::symlink;
+        let stage = std::env::temp_dir().join(format!("dp-module-test-{}", std::process::id()));
+        fs::create_dir(&stage).unwrap();
+        let manager = stage.join("dp-manager");
+        fs::create_dir(&manager).unwrap();
+        let common = manager.join("DClimateBinder.jar");
+        let ev = manager.join(crate::ctl::ev::JAR);
+        fs::write(&common, b"hvac").unwrap();
+        fs::write(&ev, b"ev").unwrap();
+        select_ev_module(&stage, true).unwrap();
+        assert_eq!(fs::read(&ev).unwrap(), b"ev");
+        select_ev_module(&stage, false).unwrap();
+        select_ev_module(&stage, false).unwrap();
+        assert!(!ev.exists());
+        symlink(&common, &ev).unwrap();
+        for electric in [true, false] {
+            assert!(select_ev_module(&stage, electric).is_err());
+        }
+        assert_eq!(fs::read(&common).unwrap(), b"hvac");
+        fs::remove_file(&ev).unwrap();
+        fs::remove_file(&common).unwrap();
+        fs::remove_dir(&manager).unwrap();
+        fs::remove_dir(&stage).unwrap();
+    }
 
     #[test]
     fn cluster_scan_matches_full_read_across_boundaries_and_short_reads() {

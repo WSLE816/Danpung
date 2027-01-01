@@ -60,7 +60,7 @@ public final class HostTunnelTest {
 
     private static void expect(int state, long time) {
         long now = SystemClock.T;
-        check(DanpungTunnel.state(now) == state, "expected state " + state + " at " + now);
+        check(DanpungTunnel.projectionState(now) == state, "expected state " + state + " at " + now);
         check(DanpungTunnel.changedAt(now) == time, "expected original transition " + time);
         if (state != 0) check(DanpungTunnel.exitedAt(now) == -1, "no exit grace without an exit");
     }
@@ -132,7 +132,7 @@ public final class HostTunnelTest {
                 "a fresh transport can carry an older transition");
         phone.deliver(replay);
         expect(1, 12000L);
-        check(DanpungTunnel.state(11999L) == -1 && DanpungTunnel.changedAt(11999L) == -1L, "future state");
+        check(DanpungTunnel.projectionState(11999L) == -1 && DanpungTunnel.changedAt(11999L) == -1L, "future state");
         phone.deliver(replay);
         phone.deliver(new Intent(SAMPLE));
         phone.deliver(sample(side, 10000L, 2, 0, 13000L, 27000L).putExtra("gen", 6));

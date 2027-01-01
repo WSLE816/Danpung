@@ -34,8 +34,10 @@ class BuiltInApTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             classes = Path(temp) / "classes"
             sources = list((ROOT / "src/kr-usbwifi-existing").rglob("*.java"))
-            sources.append(ROOT / "src/kr-cptheme/java/kr/danpung/cpc/StartSession.java")
+            sources.extend([ROOT / "src/kr-cptheme/java/kr/danpung/cpc/StartSession.java",
+                            ROOT / "src/kr-lanes/NativeFiles.java"])
             sources.extend((ROOT / "tests/wifi/builtin").rglob("*.java"))
+            sources.append(ROOT / "docs/technical/examples/connection/Message.java")
             sources.append(ROOT / "tests/wifi/android/ApFixture.java")
             sources.append(ROOT / "tests/wifi/android/BuiltInApTest.java")
             # 대역 소스가 android.jar의 같은 이름 클래스보다 먼저 컴파일·적재된다.

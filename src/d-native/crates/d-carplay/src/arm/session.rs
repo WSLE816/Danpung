@@ -50,6 +50,8 @@ struct Session {
     job: u32,
     held: usize,
     queued: [u32; 4],
+    // One developer map step pending on this generation. No replay or HID fallback.
+    zoom: Option<(u32, u8)>,
     age: u8,
     dropped: u8,
 }
@@ -73,6 +75,7 @@ const EMPTY: Session = Session {
     job: 0,
     held: 0,
     queued: [0; 4],
+    zoom: None,
     age: 0,
     dropped: 0,
 };
@@ -142,11 +145,14 @@ impl Session {
     fn restrict(&mut self) -> bool {
         let was_s2 = self.latch.mode() == Mode::S2;
         self.latch.restrict(self.policy.as_ref());
-        was_s2 && self.latch.mode() != Mode::S2 && self.panel.ready()
+        let downgraded = was_s2 && self.latch.mode() != Mode::S2;
+        if downgraded { crate::nav_audio::guidance::LEVEL.retire(self.generation); }
+        downgraded && self.panel.ready()
     }
 
     fn reset(&mut self, key: usize) -> Retired {
         if self.generation != 0 {
+            crate::nav_audio::guidance::LEVEL.retire(self.generation);
             KEYS.clear_session(self.generation);
             // 끝난 세션의 센터 DDP 목표·프로필과 7135 재시도를 즉시 취소한다. 세대 번호는 게시소에 남아 이 세션의
             // 늦은 게시를 막고, 새 세대만 다시 게시한다.
@@ -166,6 +172,7 @@ impl Session {
         if key != 0 {
             self.generation = GENERATION.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                 .map_or(0, |prior| prior.wrapping_add(1));
+            crate::nav_audio::guidance::LEVEL.start(self.generation);
         }
         refs
     }
@@ -372,9 +379,12 @@ unsafe fn merge(c: &CoreCtx, src: Cf, dst: Cf, patch: Cf) -> bool {
 }
 
 fn catalog<'a>(c: &'a CoreCtx, catalog: Catalog, policy: &Policy) -> Result<super::cf::Owned<'a>, Stage> {
-    let mut vspi = FallibleVec::<u8>::try_with_capacity(catalog.bytes().len()).map_err(|_| Stage::VspiCf)?;
-    vspi.try_extend_from_slice(catalog.bytes()).map_err(|_| Stage::VspiCf)?;
-    let n = catalog.write_filtered(policy.caps_mask, vspi.as_mut_slice()).map_err(|_| Stage::VspiCf)?;
+    let mut vspi = FallibleVec::try_zeroed(catalog.wire_len()).map_err(|_| Stage::VspiCf)?;
+    let n = {
+        // Drop the expansion buffer before the OEM parser allocates its object graph.
+        let mut scratch = FallibleVec::try_zeroed(catalog.scratch_len()).map_err(|_| Stage::VspiCf)?;
+        catalog.write_compact(policy.caps_mask, &mut vspi, &mut scratch).map_err(|_| Stage::VspiCf)?
+    };
     c.api.parse(vspi.as_slice().get(..n).ok_or(Stage::VspiCf)?).ok_or(Stage::VspiCf)
 }
 
@@ -443,9 +453,15 @@ fn complete(key: usize, generation: u32, part: Part, ticket: u32, committed: boo
             return None;
         }
         // A repeated offer can update diagnostics without changing authority.
-        Some(if before == s.panel.ready() { panel::LAYOUT } else { panel::LAYOUT | panel::CHANGE })
+        let bits = if before == s.panel.ready() { panel::LAYOUT } else { panel::LAYOUT | panel::CHANGE };
+        Some((bits, !before && s.panel.ready() && s.wireless && s.latch.mode() == Mode::S2))
     });
-    if let Some(bits) = event { panel::notify(bits); }
+    if let Some((bits, restore)) = event {
+        if restore {
+            crate::nav_audio::guidance::bring_back(generation);
+        }
+        panel::notify(bits);
+    }
 }
 
 /// Match the generation consumed from the VS slot, never a process-wide "latest" flag.
@@ -886,7 +902,10 @@ pub fn appearance_end(session: usize) {
 pub(super) fn unbind_keys() {
     SESSIONS.with(|t| {
         KEYS.clear();
-        for s in &mut t.slots { s.panel.invalidate(); }
+        for s in &mut t.slots {
+            crate::nav_audio::guidance::LEVEL.retire(s.generation);
+            s.panel.invalidate();
+        }
     });
     panel::notify(panel::CHANGE);
 }
@@ -924,6 +943,32 @@ pub unsafe extern "C" fn appearance_changed(ctx: *const DCarPlayCtxV2, session: 
     }
 }
 
+const ZOOM_TTL_MS: u32 = 480;
+
+fn zoom_enabled() -> bool {
+    let mut buf = [0; 92];
+    super::value(c"sys.danpung.diag", &mut buf) == Some(&b"1"[..])
+        && super::value(c"sys.danpung.lab", &mut buf) == Some(&b"10"[..])
+}
+
+/// API 139. No pointer crosses JNI. Only the existing OEM timer can retain
+/// the live session and submit the command on its own event queue.
+pub(crate) fn map_zoom(step: i32) -> i32 {
+    let screen = super::link::ready_screen();
+    let now = sys::now_ms();
+    if screen == 0 || now == 0 || !zoom_enabled() { return 0; }
+    SESSIONS.with(|t| {
+        let Some(s) = t.find(screen) else { return 0 };
+        if !s.wireless || s.generation == 0 || s.dropped >= JOB_DROPS ||
+            (!s.published_center && s.main_uuid == 0 && s.uuid_loan == 0) { return 0; }
+        if s.zoom.is_some_and(|(at, _)| now.wrapping_sub(at) <= ZOOM_TTL_MS) { return 2; }
+        // The protocol uses 0 for in, 1 for out. The main display is
+        // experimental. This does not advertise a second display.
+        s.zoom = Some((now, u8::from(step < 0)));
+        1
+    })
+}
+
 #[repr(C)]
 struct CommandJob {
     session: *const c_void,
@@ -950,11 +995,19 @@ unsafe fn send(c: &CoreCtx, session: *const c_void, ticket: u32, completion_toke
     // The pinned adapter consumes job synchronously. Only the numeric token
     // and completion function can outlive this stack frame.
     unsafe {
-        (api.set)(d, k.kind, if index & 1 != 0 { k.map_update } else { k.ui_update });
         (api.set)(d, k.params, params);
-        (api.set)(params, k.uuid, if index < 2 { main_uuid } else { k.cluster });
-        (api.set_int)(params, k.appearance_mode, i64::from((ticket >> 2) & 1));
-        (api.set_int)(params, k.appearance_setting, i64::from((ticket >> 3) & 3));
+        // Appearance tokens start at 64, reserving 2 and 3 for zoom replies.
+        if matches!(completion_token, 2 | 3) {
+            (api.set)(d, k.kind, k.zoom);
+            (api.set)(params, k.uuid, main_uuid);
+            let status = (api.set_int)(params, k.direction, i64::from(completion_token & 1));
+            if status != 0 { return status; }
+        } else {
+            (api.set)(d, k.kind, if index & 1 != 0 { k.map_update } else { k.ui_update });
+            (api.set)(params, k.uuid, if index < 2 { main_uuid } else { k.cluster });
+            (api.set_int)(params, k.appearance_mode, i64::from((ticket >> 2) & 1));
+            (api.set_int)(params, k.appearance_setting, i64::from((ticket >> 3) & 3));
+        }
         let submit: unsafe extern "C" fn(*mut CommandJob) =
             core::mem::transmute::<usize, _>(super::cf::target(c.table, super::cf::row::COMMAND_ON_QUEUE));
         submit(&mut job);
@@ -998,9 +1051,23 @@ unsafe extern "C" fn dispatch(context: *mut c_void) {
         } else {
             ptr::null()
         };
-        Some((slot, held, tickets, target, s.uuid_loan == id))
+        let zoom = s.zoom.take().filter(|_| foreground && s.wireless);
+        Some((slot, held, tickets, target, s.uuid_loan == id, s.generation, zoom))
     });
-    let Some((slot, session, tickets, target, borrowed)) = found else { return };
+    let Some((slot, session, tickets, target, borrowed, generation, zoom)) = found else { return };
+    if let Some((at, direction)) = zoom {
+        let now = sys::now_ms();
+        let live = !target.is_null() && now != 0 && now.wrapping_sub(at) <= ZOOM_TTL_MS
+            && zoom_enabled() && super::link::ready_screen() == session
+            && SESSIONS.with(|t| t.find(session).is_some_and(|s| {
+                s.generation == generation && s.wireless && (!borrowed || s.uuid_loan == id)
+            }));
+        let rc = if live {
+            // SAFETY: the same retained session and borrowed UUID as for appearance.
+            unsafe { send(c, session as *const c_void, 0, 2 | u32::from(direction), target) }
+        } else { -6709 };
+        super::diag::log_zoom(c, 1, u32::from(direction), rc, 0);
+    }
     for ticket in tickets.into_iter().filter(|t| *t != 0 && !target.is_null()) {
         let token = (ticket << 1) | slot as u32;
         // SAFETY: dispatch holds both the live session and its display target.
@@ -1057,6 +1124,7 @@ pub unsafe extern "C" fn appearance_tick(ctx: *const DCarPlayCtxV2, session: *co
             return (None, core::mem::take(&mut s.held));
         }
         if s.dropped >= JOB_DROPS || !active {
+            s.zoom = None;
             return (None, 0);
         }
         // 설정이 바뀌어도 직전 정책에서 보낼 티켓이 없으면 dispatch는 호출되지 않는다.
@@ -1071,7 +1139,7 @@ pub unsafe extern "C" fn appearance_tick(ctx: *const DCarPlayCtxV2, session: *co
         s.published = cached_appearance(false);
         update_appearance(s, bench_released);
         let tickets = s.appearance.tick(active);
-        if tickets.iter().all(|t| *t == 0) {
+        if tickets.iter().all(|t| *t == 0) && s.zoom.is_none() {
             return (None, 0);
         }
         // 예약만 표시한다. 참조는 CFRetain 뒤 같은 예약이 남아 있을 때만 작업 소유로 넘긴다.
@@ -1088,6 +1156,7 @@ pub unsafe extern "C" fn appearance_tick(ctx: *const DCarPlayCtxV2, session: *co
         if let Some(s) = t.find(key).filter(|s| s.job == id) {
             s.job = 0;
             s.queued = [0; 4];
+            s.zoom = None;
         }
     };
     if queue.is_null() {
@@ -1132,6 +1201,10 @@ pub unsafe extern "C" fn display_complete(
 }
 
 fn complete_token(c: &CoreCtx, token: u32, status: i32, http: u32) {
+    if matches!(token, 2 | 3) {
+        super::diag::log_zoom(c, 2, token & 1, status, http);
+        return;
+    }
     let ticket = token >> 1;
     let logged = SESSIONS.with(|t| {
         let s = t.slots.get_mut((token & 1) as usize).filter(|s| s.key != 0)?;

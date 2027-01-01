@@ -1,6 +1,7 @@
 package kr.danpung.clupat2;
 
 import android.content.Context;
+import kr.danpung.usbexisting.WirelessPolicy;
 import android.os.IBinder;
 
 import com.hkmc.cluster.NavigationCluster;
@@ -10,12 +11,11 @@ import java.io.PrintStream;
 
 public final class Main {
     static final String CLUSTER_SERVICE = "com.hkmc.micom.cluster";
-    static final int REFRESH_MS = 2500;
-    /** The service merges same-type calls closer than 10 ms. */
-    static final int GAP_MS = 25;
-    /** Host tests shorten these two. */
-    static int stepMs = 3000;
-    static int clearSettleMs = 1000;
+    private static int interval(int which) {
+        int ms=WirelessPolicy.decide(702,which,0,0,0,0,0);
+        if(ms<=0)throw new IllegalStateException("pattern timing");
+        return ms;
+    }
 
     static final int LANE = 1;
     static final int TBT = 2;
@@ -24,14 +24,6 @@ public final class Main {
     static final int REMAIN = 5;
     static final int SUB2C = 6;
     static final int TRAP = 7;
-
-    static final int T_LANE = 1;
-    static final int T_TBT = 2;
-    static final int T_CLU = 4;
-    static final int T_REM = 8;
-    static final int T_SUB = 16;
-    static final int T_TRAP = 32;
-    static final String[] TYPE_NAMES = {"lane", "tbt", "clunew", "remain", "sub", "trap"};
 
     static final class Call {
         final int kind;
@@ -54,10 +46,7 @@ public final class Main {
         int ok;
         int fail;
         int sends;
-
-        String summary() {
-            return "calls=" + calls + " ok=" + ok + " fail=" + fail;
-        }
+        Gate refused;
     }
 
     private Main() {
@@ -89,142 +78,48 @@ public final class Main {
         }
     }
 
-    static String pid() {
-        try {
-            return new File("/proc/self").getCanonicalFile().getName();
-        } catch (Throwable t) {
-            return "0";
-        }
-    }
-
-    static int typeBit(int kind) {
-        switch (kind) {
-            case LANE: return T_LANE;
-            case TBT: return T_TBT;
-            case CLUNEW: case CLUNEW_OR_14: return T_CLU;
-            case REMAIN: return T_REM;
-            case SUB2C: return T_SUB;
-            case TRAP: return T_TRAP;
-            default: return 0;
-        }
-    }
-
-    static int caseTypes(Call[][] steps) {
-        int mask = 0;
-        for (int i = 0; i < steps.length; i++) {
-            for (int j = 0; j < steps[i].length; j++) {
-                mask |= typeBit(steps[i][j].kind);
-            }
-        }
-        return mask;
-    }
-
-    static String typeNames(int mask) {
-        StringBuilder b = new StringBuilder();
-        for (int i = 0; i < TYPE_NAMES.length; i++) {
-            if ((mask & (1 << i)) != 0) {
-                b.append(b.length() == 0 ? "" : ",").append(TYPE_NAMES[i]);
-            }
-        }
-        return b.toString();
-    }
-
-    /** csv of type names to a mask with lane set; -1 for an unknown or empty name. */
-    static int parseTypes(String csv) {
-        int mask = T_LANE;
-        String[] parts = csv.split(",", -1);
-        for (int i = 0; i < parts.length; i++) {
-            int bit = 0;
-            for (int j = 0; j < TYPE_NAMES.length; j++) {
-                if (TYPE_NAMES[j].equals(parts[i])) {
-                    bit = 1 << j;
-                }
-            }
-            if (bit == 0) {
-                return -1;
-            }
-            mask |= bit;
-        }
-        return mask;
+    private static int pid() {
+        try { return Integer.parseInt(new File("/proc/self").getCanonicalFile().getName()); }
+        catch (Throwable t) { return 0; }
     }
 
     static int run(String[] args, PrintStream out) {
-        String verb = args.length > 0 ? args[0] : "";
-        if ("list".equals(verb) && args.length == 1) {
-            out.println("LIST " + Cases.ORDER.length());
-            for (int i = 0; i < Cases.ORDER.length(); i++) {
-                char c = Cases.ORDER.charAt(i);
-                Call[][] steps = Cases.steps(c);
-                out.println(c + " " + (c - 'a' + 1) + " " + steps.length + " " + typeNames(caseTypes(steps) | T_LANE));
-            }
+        java.nio.ByteBuffer request = WirelessPolicy.fields(705, 0, 0, 0, args);
+        int verb = request == null ? 0 : request.getInt();
+        if (verb == 1) {
+            out.print(Cases.listText());
             return 0;
         }
-        if ("gate".equals(verb) && args.length == 1) {
-            Gate g = Gate.read();
-            int reason = g.reason();
-            out.println("GATE " + (reason == Gate.OK ? "ok" : "REFUSED") + " reason=" + reason + " " + g.values());
-            return reason == Gate.OK ? 0 : 4;
+        int key = request == null ? 0 : request.getInt();
+        int step = request == null ? 0 : request.getInt();
+        Call[] calls = verb == 3 ? Cases.step((char)key, step) : null;
+        if (verb == 3 && calls == null) verb = 5;
+        Stats s = new Stats();
+        long elapsed = 0;
+        if (verb == 2 || verb == 3) {
+            Gate gate = Gate.read();
+            if (verb == 2 || gate.reason() != Gate.OK) s.refused = gate;
         }
-        if ("step".equals(verb) && args.length == 3) {
-            return step(args[1], args[2], out);
-        }
-        if ("clear".equals(verb) && args.length == 2) {
-            int mask = parseTypes(args[1]);
-            if (mask < 0) {
-                out.println("CLEAR FAIL bad-types");
-                return 2;
-            }
+        if (s.refused == null && (verb == 3 || verb == 4)) {
             IBinder binder = binder();
             NavigationCluster nc = create();
-            if (nc == null) {
-                out.println("CLEAR FAIL pid=" + pid() + " calls=0 ok=0 fail=1");
-                return 1;
+            if (nc == null) s.fail++;
+            else {
+                long start = now();
+                if (verb == 3) play(nc, calls, interval(0), s);
+                else clear(nc, s, key);
+                if (s.refused == null) confirm(binder, s);
+                elapsed = now() - start;
             }
-            Stats s = new Stats();
-            clear(nc, s, mask);
-            confirm(binder, s);
-            out.println("CLEAR " + (s.fail == 0 ? "ok" : "FAIL") + " pid=" + pid() + " " + s.summary());
-            return s.fail == 0 ? 0 : 1;
         }
-        out.println("FAIL usage: list | gate | step C I | clear TYPES");
-        return 2;
-    }
-
-    static int step(String letter, String index, PrintStream out) {
-        Call[][] steps = letter.length() == 1 ? Cases.steps(letter.charAt(0)) : null;
-        int i = number(index);
-        if (steps == null || i < 1 || i > steps.length) {
-            out.println("STEP FAIL bad-arguments");
-            return 2;
-        }
-        String head = "STEP " + letter + " " + i + " ";
-        Gate g = Gate.read();
-        int reason = g.reason();
-        if (reason != Gate.OK) {
-            out.println(head + "REFUSED reason=" + reason + " " + g.values());
-            return 4;
-        }
-        IBinder binder = binder();
-        NavigationCluster nc = create();
-        if (nc == null) {
-            out.println(head + "FAIL pid=" + pid() + " calls=0 ok=0 fail=1 sends=0 ms=0");
-            return 1;
-        }
-        Stats s = new Stats();
-        long start = now();
-        play(nc, steps[i - 1], stepMs, s);
-        confirm(binder, s);
-        out.println(head + (s.fail == 0 ? "ok" : "FAIL") + " pid=" + pid() + " " + s.summary() + " sends=" + s.sends
-                + " ms=" + (now() - start));
-        return s.fail == 0 ? 0 : 1;
-    }
-
-    static int number(String s) {
-        try {
-            return Integer.parseInt(s);
-        } catch (Throwable t) {
-            return -1;
-        }
+        Gate g = s.refused;
+        int[] record = java.util.Arrays.copyOf(new int[] {g == null ? 0 : 1,
+                g == null ? 0 : g.gear, g == null ? 0 : g.gpm, g == null ? 0 : g.dipo,
+                g == null ? 0 : g.cps, s.calls, s.ok, s.fail, s.sends}, 192);
+        int response = (int)WirelessPolicy.evaluate(921, verb, key, step, record, pid(), elapsed);
+        if (response <= 0 || (response >>> 3) > record.length) return 3;
+        out.println(new String(record, 0, response >>> 3));
+        return response & 7;
     }
 
     static NavigationCluster create() {
@@ -259,30 +154,29 @@ public final class Main {
         s.fail++;
     }
 
-    /** Sends the calls now, re-sends them every REFRESH_MS, returns after hold. */
+    /** Each native refresh instruction requires a new Binder snapshot. */
     static void play(NavigationCluster nc, Call[] calls, int hold, Stats s) {
         long end = now() + hold;
-        sendAll(nc, calls, s);
-        long last = now();
-        while (true) {
-            long t = now();
-            if (t >= end) {
-                return;
+        for (;;) {
+            // Service discovery and individual Binder calls can block. Re-read
+            // the vehicle state even on the first call of the first batch.
+            for (Call call : calls) {
+                if (Thread.currentThread().isInterrupted()) { s.fail++; return; }
+                Gate gate = Gate.read();
+                if (gate.reason() != Gate.OK) { s.refused = gate; return; }
+                send(nc, call, s);
             }
-            if (t - last >= REFRESH_MS && end - t > 300) {
-                sendAll(nc, calls, s);
-                last = now();
-                continue;
+            s.sends++;
+            long last = now();
+            for (;;) {
+                long t = now();
+                int wait = WirelessPolicy.decide(701, 0, 0, 0, 0, end - t, t - last);
+                if (wait == 0) return;
+                if (wait == -2) break;
+                if (wait < 0 || Thread.currentThread().isInterrupted()) { s.fail++; return; }
+                sleep(wait);
             }
-            sleep(Math.max(1L, Math.min(end - t, last + REFRESH_MS - t)));
         }
-    }
-
-    static void sendAll(NavigationCluster nc, Call[] calls, Stats s) {
-        for (int i = 0; i < calls.length; i++) {
-            send(nc, calls[i], s);
-        }
-        s.sends++;
     }
 
     /** The 22 fields in NaviTbtTrapInfo order (the case l record). */
@@ -318,8 +212,8 @@ public final class Main {
         for (int i = 0; i < calls.length; i++) {
             send(nc, calls[i], s);
         }
-        sleep(clearSettleMs);
-        send(nc, Cases.laneClear(), s);
+        sleep(interval(1));
+        send(nc, calls[0], s);
     }
 
     static void send(NavigationCluster nc, Call c, Stats s) {
@@ -359,6 +253,6 @@ public final class Main {
         } catch (Throwable t) {
             s.fail++;
         }
-        sleep(GAP_MS);
+        sleep(interval(2));
     }
 }

@@ -247,11 +247,24 @@ class NativePackageTest(unittest.TestCase):
             voice = "ak" if key == "neev040" else "aj"
             for name in ("onVuiStart()V", "onVuiEnd()V"):
                 self.assertNotIn(("Lcom/daudio/app/dipo/service/" + voice + ";", name), methods["HKMC_DiPO"])
+            aa_input = "Lcom/google/android/projection/protocol/InputSource;"
+            for name in ("registerKeyCodes([I)V", "shutdown()V"):
+                self.assertIn((aa_input, name), methods["HKMC_GPM"], key)
+            cp = "Lcom/daudio/app/dipo/telechips/CarPlay"
+            create = ("createCarPlay(" + "Ljava/lang/String;" * 10 + "ZLjava/lang/String;ZZZZZZ"
+                      + cp + "TouchFidelity;Z" + cp + "PhoneConfig;ZZZ" + cp + "PlaybackConfig;ZZZZZZ"
+                      + cp + "PrimaryDevice;" + cp + "Screen;IIIIIIIIIIIZ" + cp + "Screen;IIIZZDJZIZI)"
+                      + cp + "Return;")
+            self.assertIn((cp + "Service;", create), methods["HKMC_DiPO"], key)
+            # This synthetic accessor and the direct call must observe the same
+            # registration when the queued connection timeout is cancelled.
+            pp = "Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;"
+            self.assertIn((pp, f"a({pp}Ljava/lang/String;IIZI)V"), methods["PhoneProjection"], key)
             self.assertEqual({name: len(rows) for name, rows in methods.items()}, {
                 "Bluetooth": 7, "HKMC_BtSettings": 2,
-                "HKMC_DiPO": 89,
-                "HKMC_GPM": 83,  # 분할 화면 배치 aF()V, aG()V와 이름 함수 둘 포함
-                "HKMC_Navi_ExSL": 11, "Iap2ServerApp": 11, "PhoneProjection": 24,
+                "HKMC_DiPO": 90,
+                "HKMC_GPM": 85,  # 분할 화면 배치 aF()V, aG()V와 이름 함수 둘 포함
+                "HKMC_Navi_ExSL": 11, "Iap2ServerApp": 11, "PhoneProjection": 25,
             })
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "example.delta"

@@ -122,6 +122,7 @@ final class ClimateLayoutSpec {
         final int aaH;
         final int mode;
         final boolean compactHero;
+        private boolean literalCompactDpi;
 
         DisplayProfile(int physicalW, int physicalH, int aaW, int aaH, int mode, boolean compactHero) {
             this.physicalW = physicalW;
@@ -165,6 +166,11 @@ final class ClimateLayoutSpec {
             return new DisplayProfile(w, h, w, h, MODE_HOST_FALLBACK, isCompactHeroDisplay(w));
         }
 
+        DisplayProfile withCompactDpi(boolean enabled) {
+            literalCompactDpi = enabled && mode == MODE_COMPACT_HERO;
+            return this;
+        }
+
         private static int effectiveDpi(int dpi) {
             return dpi > 0 ? dpi : 216;
         }
@@ -172,12 +178,14 @@ final class ClimateLayoutSpec {
         /** The density the head unit actually declares to the phone for the selected aa_dpi. */
         int declaredDpi(int dpi) {
             int d = effectiveDpi(dpi);
+            if (literalCompactDpi) return 240;
             return mode == MODE_COMPACT_HERO ? compactHeroDpi(d) : d;
         }
 
         /** Selected aa_dpi, plus the declared density when the compact Hero rescales it. */
         private String dpiLabel(int dpi) {
             int d = effectiveDpi(dpi);
+            if (literalCompactDpi) return t("시험 240 DPI", "Test 240 DPI");
             return mode == MODE_COMPACT_HERO ? d + t(" DPI (AA 선언 ", " DPI (AA reports ") + compactHeroDpi(d) + ")" : d + " DPI";
         }
 
@@ -574,9 +582,45 @@ final class ClimateLayoutSpec {
         return out;
     }
 
+    // AA expands a single signed seat-temperature property into two adjacent
+    // buttons. Expand only in the editor. Stored layouts and their fingerprints
+    // must still reflect the exact bytes acknowledged by the service.
+    private static final String[][] SEAT_BUTTONS = {
+        {"HEAT_DRV", "VENT_DRV"}, {"VENT_PASS", "HEAT_PASS"}
+    };
+
+    static String partner(String id) {
+        for (String[] pair : SEAT_BUTTONS) {
+            if (pair[0].equals(id)) return pair[1];
+            if (pair[1].equals(id)) return pair[0];
+        }
+        return null;
+    }
+
+    ClimateLayoutSpec forEditor() {
+        for (String[] pair : SEAT_BUTTONS) {
+            if (!contains(pair[0]) || !contains(pair[1])) continue;
+            // The first occurrence (left rail first) owns the slot in the AA layout.
+            List<String> rail = left.contains(pair[0]) || left.contains(pair[1]) ? left : right;
+            int at = 0;
+            while (!pair[0].equals(rail.get(at)) && !pair[1].equals(rail.get(at))) at++;
+            for (String id : pair) {
+                left.remove(id);
+                right.remove(id);
+                rail.add(at++, id);
+            }
+        }
+        return this;
+    }
+
+    boolean canJoin(boolean driverLeft, String id) {
+        return !(driverLeft ? right : left).contains(partner(id));
+    }
+
     boolean addToRail(boolean driverLeft, String id) {
-        if (conflictReason(id) != null) return false;
+        if (conflictReason(id) != null || !canJoin(driverLeft, id)) return false;
         (driverLeft ? left : right).add(id);
+        forEditor();
         return true;
     }
 
@@ -602,27 +646,38 @@ final class ClimateLayoutSpec {
         return null;
     }
 
-    boolean moveUp(boolean driverLeft, int index) {
+    private static int edge(List<String> rail, int i, int step) {
+        int j = i + step;
+        return j >= 0 && j < rail.size() && rail.get(j).equals(partner(rail.get(i))) ? j : i;
+    }
+
+    boolean canMove(boolean driverLeft, int index, boolean up) {
         List<String> rail = driverLeft ? left : right;
-        if (index <= 0 || index >= rail.size()) return false;
-        String item = rail.remove(index);
-        rail.add(index - 1, item);
+        if (index < 0 || index >= rail.size()) return false;
+        return up ? edge(rail, index, -1) > 0 : edge(rail, index, 1) < rail.size() - 1;
+    }
+
+    boolean moveUp(boolean driverLeft, int index) {
+        if (!canMove(driverLeft, index, true)) return false;
+        List<String> rail = driverLeft ? left : right;
+        int start = edge(rail, index, -1), end = edge(rail, index, 1) + 1;
+        Collections.rotate(rail.subList(edge(rail, start - 1, -1), end), end - start);
         return true;
     }
 
     boolean moveDown(boolean driverLeft, int index) {
+        if (!canMove(driverLeft, index, false)) return false;
         List<String> rail = driverLeft ? left : right;
-        if (index < 0 || index >= rail.size() - 1) return false;
-        String item = rail.remove(index);
-        rail.add(index + 1, item);
-        return true;
+        return moveUp(driverLeft, edge(rail, index, 1) + 1);
     }
 
     boolean swapRail(boolean driverLeft, int index) {
         List<String> from = driverLeft ? left : right;
         List<String> to = driverLeft ? right : left;
         if (index < 0 || index >= from.size()) return false;
-        to.add(from.remove(index));
+        List<String> group = from.subList(edge(from, index, -1), edge(from, index, 1) + 1);
+        to.addAll(group);
+        group.clear();
         return true;
     }
 
@@ -811,6 +866,8 @@ final class ClimateLayoutSpec {
             for (int i = 0; i < movable.size(); i++) if ((bits & (1 << i)) != 0) move.add(movable.get(i));
             ClimateLayoutSpec candidate = redistribute(move, false);
             if (!restorePins(candidate.left, left, pins) || !restorePins(candidate.right, right, pins)) continue;
+            // A pin restored between the buttons would split one physical control.
+            if (!adjacentSeats(candidate.left) || !adjacentSeats(candidate.right)) continue;
             int over = candidate.overflowDp(dpi, profile);
             if (over < bestOver || (over == bestOver && moves < bestMoves)) {
                 best = candidate;
@@ -819,6 +876,14 @@ final class ClimateLayoutSpec {
             }
         }
         return best;
+    }
+
+    private static boolean adjacentSeats(List<String> rail) {
+        for (String[] pair : SEAT_BUTTONS) {
+            int a = rail.indexOf(pair[0]), b = rail.indexOf(pair[1]);
+            if (a >= 0 && b >= 0 && Math.abs(a - b) != 1) return false;
+        }
+        return true;
     }
 
     private static boolean restorePins(List<String> dst, List<String> original, Set<String> pins) {

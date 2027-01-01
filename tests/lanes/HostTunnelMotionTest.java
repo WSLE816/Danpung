@@ -93,7 +93,7 @@ public final class HostTunnelMotionTest {
         for (String policy : new String[]{"", P1, P2}) {
             Manager m = live(policy, 650, 72);
             String receipt = DanpungMainOwner.activeToken(1);
-            long lastPhone = DanpungGuide.AA.lastTbt;
+            long lastPhone = DanpungGuide.time(DanpungGuide.AA.wire,8);
             until(10000, 72);
             require(last(m) == 450 && hud(m) == 450, "200 m travelled, got " + last(m));
             until(20000, 36);
@@ -107,7 +107,7 @@ public final class HostTunnelMotionTest {
             until(45000, 54);
             require(last(m) == 125 && hud(m) == 125, "resume without duplicate travel " + last(m));
             require(active(m) && m.sent == 1 && DanpungTurn.emittedMeters == 650
-                    && DanpungGuide.AA.lastTbt == lastPhone && receipt.equals(DanpungMainOwner.activeToken(1)),
+                    && DanpungGuide.time(DanpungGuide.AA.wire,8) == lastPhone && receipt.equals(DanpungMainOwner.activeToken(1)),
                     "display only");
             require(queued() == 1, "active after ordinary gap");
             until(55000, 54);
@@ -872,6 +872,67 @@ public final class HostTunnelMotionTest {
         require(last(m) == 0 && android.util.Log.LINES.isEmpty(), "records off");
     }
 
+    private static final class Handoff extends DanpungTunnelDrive {
+        boolean successor, declined;
+        Manager replacement;
+        boolean submitted;
+        int cleared;
+        Handoff() { super(1, DanpungLane.class); }
+        boolean owns(Object receiver,Object cluster) { return true; }
+        int[] format(int meters) { return new int[]{13,90,2,0}; }
+        int submit(Object cluster,int[] turn,float d,int unit,int error) {
+            if (replacement!=null && !submitted) {
+                submitted=true;
+                try {
+                    preview(replacement,false,480,SystemClock.T,0,SystemClock.T);
+                    sent(replacement,cluster,480,SystemClock.T,SystemClock.T);
+                } catch(Exception e) {throw new AssertionError(e);}
+            }
+            return 0;
+        }
+        boolean replaced() { successor=true; return true; }
+        void passage(Object receiver,Object cluster,int[] done) { cleared++; }
+        void forget() { }
+    }
+
+    private static void reentrantPhoneReceipt() throws Exception {
+        Manager m=live(P2,140,36);
+        ((DanpungTunnelDrive)DanpungTunnel.listener).cancel();
+        Handoff trial=new Handoff();
+        trial.replacement=m;
+        try {
+            int hudBefore=m.mClusterService.hudDistances.size();
+            trial.preview(m,false,140,SystemClock.T,0,SystemClock.T);
+            trial.sent(m,m.mClusterService,140,SystemClock.T,SystemClock.T);
+            for(int ms=250;ms<=5000 && !trial.submitted;ms+=250) tick(ms,36);
+            int hudAfter=m.mClusterService.hudDistances.size();
+            int kept=trial.override(SystemClock.T);
+            require(trial.submitted && kept==480 && hudBefore==hudAfter && queued()==1,
+                    "reentrant position must win, kept="+kept+" stale HUD writes="+(hudAfter-hudBefore));
+        } finally { trial.cancel(); }
+    }
+
+    private static void declinedHandoffWait() throws Exception {
+        Manager m=live(P2,40,36);
+        ((DanpungTunnelDrive)DanpungTunnel.listener).cancel();
+        Handler original=DanpungGuide.handler;
+        final Handoff trial=new Handoff();
+        try {
+            DanpungGuide.handler=new Handler(android.os.Looper.getMainLooper()) {
+                public boolean postDelayed(Runnable r,long delay) {
+                    if (r==trial && trial.successor) { trial.declined=true; return false; }
+                    return super.postDelayed(r,delay);
+                }
+            };
+            trial.preview(m,false,40,SystemClock.T,0,SystemClock.T);
+            trial.sent(m,m.mClusterService,40,SystemClock.T,SystemClock.T);
+            require(queued()==1,"test timer armed");
+            until(6000,36);
+            require(trial.declined,"handoff timer rejection exercised");
+            require(trial.cleared==0 && queued()==0,"rejected timer cannot clear the successor "+trial.cleared);
+        } finally { trial.cancel();DanpungGuide.handler=original; }
+    }
+
     private static void moduleOff() throws Exception {
         Manager m = live(P2, 160, 36);
         until(2000, 36);
@@ -912,6 +973,8 @@ public final class HostTunnelMotionTest {
         arrowReturns();
         repeatedDistance();
         hudRecords();
+        reentrantPhoneReceipt();
+        declinedHandoffWait();
         moduleOff();
         resetEdge();
         System.out.println("HostTunnelMotionTest checks=" + checks);

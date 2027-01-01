@@ -102,7 +102,7 @@ FIXED = {
 FIXED_PROPS = {f"persist.danpung.{prop}" for prop, _ in FIXED.values()}
 FIXED_ROWS = tuple(f"{key}=".encode() for key in FIXED)
 POST_R2_PREFIXES = tuple(f"{k}=".encode() for k in (
-    "cp_demo", "music_resume", "nav_focus", "aa_split_cc", "aa_split_dpi", "projection_climate",
+    "cp_demo", "music_resume", "nav_focus", "aa_split_cc", "aa_split_dpi", "projection_climate", "knob_focus",
     "cc_split",
     "cp_scale", "cp_dock", "cp_fps", "cp_vehicle", "cp_nav_db", "cp_stability", "aa_stock_lanes", "aa_roundabout", "boot_confirm", "warn_guard", "arrival_hold", "tunnel_guide", "tunnel_max_s", "tunnel_exit_s", "always_lanes"))
 POST_R2_TXN_PREFIXES = tuple(f"prop={p}:".encode() for p in f11.POST_R2_PROPS)
@@ -215,7 +215,17 @@ class DCoreParity(unittest.TestCase):
             self.assertEqual(result.stderr, b"", (args, result))
         return result
 
-    def compare(self, args, prepare=None, *, committed_projection=False):
+    def check_maintenance(self, result, state="unknown", command="ui-state"):
+        # The historical shell lacks the cross-package maintenance report.
+        # Verify its exact value and cardinality before comparing the rest.
+        key = b"lp_maintenance=" if command == "ui-state" else b"maintenance="
+        expected = key + state.encode() + b"\n"
+        lines = result.stdout.splitlines(keepends=True)
+        self.assertEqual([line for line in lines if line.startswith(key)], [expected])
+        lines.remove(expected)
+        result.stdout = b"".join(lines)
+
+    def compare(self, args, prepare=None, *, committed_projection=False, maintenance="unknown"):
         states = []
         for native in (False, True):
             with fixture() as f:
@@ -227,6 +237,8 @@ class DCoreParity(unittest.TestCase):
                 result = self.invoke(f, args, native)
                 if native and not result.returncode and args[0] in ("defaults", "set"):
                     self.fixed_inputs(f)
+                if native and args[0] in ("ui-state", "livepatch-status"):
+                    self.check_maintenance(result, maintenance, args[0])
                 if committed_projection:
                     self.assertEqual(result.returncode, 0)
                     expected = (b"cp_theme_gate=on\ncp_theme_state=wait_first\ncp_climate_gate=on\ncp_climate_state=not_ready\n"
@@ -241,7 +253,7 @@ class DCoreParity(unittest.TestCase):
 
     def fixed_inputs(self, f):
         conf = (f.conf / "settings.conf").read_text().splitlines()
-        self.assertEqual(len(conf), 30)
+        self.assertEqual(len(conf), 31)
         self.assertFalse(any(k.partition("=")[0] in {*FIXED, "cp_climate_theme"} for k in conf))
         for key, (prop, value) in FIXED.items():
             for folder in (f.live, f.disk):
@@ -302,14 +314,14 @@ class DCoreParity(unittest.TestCase):
         schema = ROOT / "src/d-native/schema/danpung_contract.toml"
         with schema.open("rb") as stream:
             settings = tomllib.load(stream)["settings"]
-        self.assertEqual((len(settings["public"]), len(settings["internal"]), len(settings["retired"])), (30, 6, 24))
+        self.assertEqual((len(settings["public"]), len(settings["internal"]), len(settings["retired"])), (31, 6, 24))
         cleanup = set(settings["public"].values()) | set(settings["retired"].values()) | {settings["cleanup_alias"]}
         cleanup.update(row["property"] for row in settings["internal"].values())
-        self.assertEqual(len(cleanup), 61)
+        self.assertEqual(len(cleanup), 62)
         self.assertEqual(settings["retired"]["cp_vehicle"], "persist.danpung.cp.vehicle")
         for route in ("install", "shell", "native"):
             with self.subTest(route=route), fixture() as f:
-                # 보관된 r1/F11 판정은 유지하고 네이티브는 61개, r2 셸 오라클은 38개 값을 스키마에서 읽는다.
+                # 보관된 r1/F11 판정은 유지하고 네이티브는 62개, r2 셸 오라클은 38개 값을 스키마에서 읽는다.
                 f.expected = dict(f11.PropNameWritesTest.expected if route == "native" else f.expected)
                 for key, prop in settings["public"].items():
                     if route != "native" and prop in f11.POST_R2_PROPS:
@@ -469,6 +481,72 @@ class DCoreParity(unittest.TestCase):
             self.assertEqual(ctl("reconcile").returncode, 0)
             check("on")
             self.assertNotEqual(ctl("set", "aa_stock_lanes", "1").returncode, 0)
+            check("on")
+            self.assertEqual(ctl("defaults").returncode, 0)
+            check("off")
+
+    def test_guidance_buffer_is_not_a_lab_control_even_with_old_properties(self):
+        with fixture() as f:
+            def ctl(*args):
+                return self.invoke(f, list(args), True)
+
+            self.assertEqual(ctl("defaults").returncode, 0)
+            keys = ("aalead", "cplead")
+            for key in keys:
+                self.assertNotEqual(ctl("lab", key, "0").returncode, 0)
+            self.developer(f)
+            before = (f.conf / "settings.conf").read_bytes()
+            # A running trial can leave a volatile property behind. It must
+            # never enable an action or appear as an editable setting.
+            for key, stale in zip(keys, ("0", "120")):
+                (f.live / ("sys.danpung." + key)).write_text(stale)
+                for length in ("0", "40", "60", "80", "100", "120", "121", "080", "-5", "80ms"):
+                    result = ctl("lab", key, length)
+                    self.assertNotEqual(result.returncode, 0, (key, length, result.stdout))
+                self.assertFalse((f.disk / ("sys.danpung." + key)).exists())
+            for args in (("lab", "inspect"), ("ui-state",)):
+                result = ctl(*args)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                for key in keys:
+                    self.assertNotIn(("lab_" + key + "=").encode(), result.stdout)
+            self.assertEqual((f.conf / "settings.conf").read_bytes(), before)
+            self.assertEqual(ctl("dev-off").returncode, 0)
+            self.developer(f)
+            for key in keys:
+                self.assertNotEqual(ctl("lab", key, "100").returncode, 0)
+
+    def test_map_knob_is_saved_for_both_protocols_without_enabling_developer_actions(self):
+        with fixture() as f:
+            def ctl(*args):
+                return self.invoke(f, list(args), True)
+
+            conf = f.conf / "settings.conf"
+            prop = "persist.danpung.knob.focus"
+
+            def check(value):
+                rows = ctl("ui-state").stdout.splitlines()
+                self.assertIn(f"knob_focus={value}".encode(), rows)
+                self.assertIn(f"knob_focus={value}", conf.read_text().splitlines())
+                for directory in (f.live, f.disk):
+                    self.assertEqual((directory / prop).read_text(), "1" if value == "on" else "0")
+
+            self.assertEqual(ctl("defaults").returncode, 0)
+            check("off")
+            self.assertEqual(ctl("set", "knob_focus", "on").returncode, 0)
+            check("on")
+            self.assertNotEqual(ctl("lab", "mode", "3").returncode, 0)
+            self.assertEqual(ctl("set", "projection_climate", "off").returncode, 0)
+            check("on")
+            self.developer(f)
+            self.assertEqual(ctl("lab", "mode", "1").returncode, 0)
+            self.assertEqual(ctl("dev-off").returncode, 0)
+            check("on")
+            self.assertNotEqual((f.live / "sys.danpung.lab").read_text(), "1")
+            (f.live / prop).unlink()
+            self.assertEqual(ctl("reconcile").returncode, 0)
+            check("on")
+            for invalid in ("1", "3", "auto"):
+                self.assertNotEqual(ctl("set", "knob_focus", invalid).returncode, 0)
             check("on")
             self.assertEqual(ctl("defaults").returncode, 0)
             check("off")
@@ -1102,8 +1180,8 @@ class DCoreParity(unittest.TestCase):
             (queue / "00000008.job").write_text("state=failed\naction=install\nid=danpung\nrc=7\nunclean=0\n")
             (queue / "00000008.out").write_text("danpung.post.error=epoch_format\n")
             (queue.parent / "nemesis.log").write_text("2026-12-06 19:14:23 queue: job 8 install danpung rc=7\n")
-        self.compare(["livepatch-status"], mounted)
-        self.compare(["ui-state"], mounted)
+        self.compare(["livepatch-status"], mounted, maintenance="lib")
+        self.compare(["ui-state"], mounted, maintenance="lib")
 
     def test_ui_state_latency(self):
         """이전 정식 버전과 번갈아 재서 비교한다.
@@ -1281,7 +1359,7 @@ class DCoreParity(unittest.TestCase):
                     # The fixture booted 123 s ago. A previous subcase may
                     # have backdated this same inode. Set each timestamp
                     # explicitly, away from both the boot and wall clock.
-                    written = time.time() - (10 if current else 3600)
+                    written = time.time() - (60 if current else 3600)
                     os.utime(path, (written, written))
                     for leaf, text in (("danpung-cpc.link", record), ("danpung-cpc.link.history", log)):
                         (dipo / leaf).unlink(missing_ok=True)
@@ -1298,6 +1376,14 @@ class DCoreParity(unittest.TestCase):
                     self.assertIn("cp_climate_state=" + state, rows)
                     bits = "en=15 mode=2" if setup == s2 else "en=0 mode=0"
                     self.assertIn(f"cpclimsrc=v1 offer=15 {bits} streams=3 old={int(not current)}", rows)
+            # A wall-clock correction can leave a valid-looking setup in the future.
+            # It must be rejected independently of pre-boot timestamps.
+            path.write_text(s2)
+            future = time.time() + 3600
+            os.utime(path, (future, future))
+            result = self.invoke(f, ["sysinfo"], True)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn(b"cpclimsrc=v1 offer=15 en=15 mode=2 streams=3 old=1", result.stdout.splitlines())
             for bad in ("2 15 15 1 1 USER_SECRET\n", "2 999 15 1 1 3\n", "2 15 15 7 1 3\n", ""):
                 (dipo / "danpung-cpc.setup").write_text(bad)
                 output = self.invoke(f, ["sysinfo"], True).stdout
@@ -1426,6 +1512,8 @@ class DCoreParity(unittest.TestCase):
                     )
                     self.assertEqual([r for r in rows if r.startswith(b"d_state=")], [
                         f"d_state=DLanes:{expected},DClimate:{climate},DCarPlay:{carplay},DAA:{aa}".encode()])
+                    if native:
+                        self.check_maintenance(result)
                     states.append(snapshot(f, result))
 
                 check("absent")
@@ -1509,6 +1597,8 @@ class DCoreParity(unittest.TestCase):
                     self.assertEqual(parsed["d_state"], f"DLanes:absent,DClimate:{climate},DCarPlay:{cp},DAA:{aa}")
                     self.assertEqual(parsed["d_fused"], fused)
                     self.assertEqual(parsed["cpcc_detected"], "16" if climate == "ready" else "64")
+                    if native:
+                        self.check_maintenance(result)
                     rows.append(snapshot(f, result))
 
                 seed = f.root / "data/data" / LANE_PACKAGES[1] / "files/danpung-cpc.detected"

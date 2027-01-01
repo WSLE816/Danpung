@@ -57,7 +57,8 @@ public final class BinderWakeTest {
     private static byte[] fan(int level) { return DClimateProtocol.event(0x0103, new int[] {level}); }
 
     private static byte[] read() {
-        java.nio.ByteBuffer call = DClimateProtocol.frame(DClimateProtocol.CALL, 42);
+        java.nio.ByteBuffer call = java.nio.ByteBuffer.allocate(50).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .put(new byte[]{'D','C','B','1',2,0x40,42,0});
         call.putInt(5).put((byte)DClimateProtocol.CP).put((byte)1).putShort((short)0x0102).put((byte)0).put((byte)0);
         return call.array();
     }
@@ -92,10 +93,10 @@ public final class BinderWakeTest {
         byte[] answer = wire.frames.poll(30, TimeUnit.SECONDS);
         require(answer != null && answer[5] == DClimateProtocol.RET, "a CALL does not wait for the gap");
         require(wire.frames.isEmpty(), "events inside the gap stay in the bridge");
-        SystemClock.testElapsed += DClimateBinderMain.EVENT_GAP_MS;
+        SystemClock.testElapsed += 40L;
         wire.expect(fan(8), "newest value after the gap");
 
-        SystemClock.testElapsed += DClimateBinderMain.EVENT_GAP_MS;
+        SystemClock.testElapsed += 40L;
         bcm.event(car.binder, 0x0201, new int[] {2, 0});
         wire.expect(DClimateProtocol.event(0x0201, new int[] {2, 0}), "steering heat has only a callback");
         require(wire.frames.isEmpty(), "every value leaves once");

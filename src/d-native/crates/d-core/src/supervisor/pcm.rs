@@ -177,10 +177,10 @@ fn owner(proc: &Path, pid: u32) -> Option<&'static str> {
     let name = cmd.split(|&b| b == 0).next()?;
     Some(match name {
         b"" => return None,
-        b"/system/bin/mediaserver" | b"mediaserver" => "mediaserver",
-        b"com.google.android.projection.sink" => "aa",
-        b"com.daudio.app.dipo" => "carplay",
-        b"com.android.bluetooth" => "bt",
+        part if part == b"/system/bin/mediaserver" || part == b"mediaserver" => "mediaserver",
+        part if part == b"com.google.android.projection.sink" => "aa",
+        part if part == b"com.daudio.app.dipo" => "carplay",
+        part if part == b"com.android.bluetooth" => "bt",
         _ => "other",
     })
 }
@@ -198,8 +198,8 @@ impl Xrun {
 
     pub(crate) fn parse(msg: &[u8]) -> Option<Self> {
         match msg {
-            b"xrun v=1 active=1" => return Some(Self::Unknown),
-            b"xrun v=2 active=1 device=multiple" => return Some(Self::Multiple),
+            part if part == b"xrun v=1 active=1" => return Some(Self::Unknown),
+            part if part == b"xrun v=2 active=1 device=multiple" => return Some(Self::Multiple),
             _ => (),
         }
         let mut words = std::str::from_utf8(msg.strip_prefix(b"xrun v=2 active=1 ")?).ok()?.split(' ');

@@ -39,9 +39,11 @@ public final class PendingObservation {
             synchronized (PP) {
                 if (target != 0) {
                     field("selectionEpoch").setInt(null, generation);
+                    state.cancel();
                     state.target = new SwitchCore.Peer("peer", "serial", target, 1, 0);
                     state.selectedAt = ++now;
-                    state.confirmed = true;
+                    if (!state.change(SwitchCore.CONFIRM, true, now, 0))
+                        throw new AssertionError("selection not confirmed");
                 } else {
                     now = state.selectedAt + 10001;
                 }

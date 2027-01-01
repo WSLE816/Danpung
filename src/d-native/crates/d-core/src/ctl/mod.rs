@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod actions;
+pub(crate) mod ev;
+pub(crate) mod lab;
 pub(crate) use actions::clear_light_test;
 pub(crate) mod collect;
 mod jobs;
@@ -119,7 +121,7 @@ fn entries(p: &Path) -> Vec<PathBuf> {
         .flatten()
         .map(|e| e.path())
         .collect();
-    rows.sort();
+    rows.sort_unstable();
     rows
 }
 fn private_dir(p: &Path, mode: u32) -> io::Result<()> {
@@ -207,6 +209,7 @@ pub fn run(args: &[String]) -> i32 {
         ["collect" | "sysinfo" | "pattern-stop" | "scenario-arm" | "scenario-end"
         | "scenario-cancel" | "livepatch-repair" | "dev-from-usb" | "dev-off" | "erase-unsaved"
         | "status" | "stop-for-uninstall" | "cp-theme-retry" | "reconcile"] => (),
+        ["lab", rest @ ..] if lab::valid(rest) => (),
         ["pattern", case] if pattern::valid(case) => (),
         ["memory", "arm" | "status" | "clear"] => (),
         ["livepatch-safe" | "light-test", "on" | "off"] | ["diag", "health" | "integrity"] => (),
@@ -273,7 +276,7 @@ pub fn run(args: &[String]) -> i32 {
     }
     if matches!(
         action,
-        "pattern" | "scenario" | "scenario-arm" | "scenario-end" | "scenario-cancel" | "memory"
+        "lab" | "pattern" | "scenario" | "scenario-arm" | "scenario-end" | "scenario-cancel" | "memory"
     ) && !dev_on()
     {
         return refuse("개발 모드에서만 쓸 수 있습니다.");
@@ -324,6 +327,14 @@ pub fn run(args: &[String]) -> i32 {
         };
         return jobs::launch(lock, words);
     }
+    let _lab_guard = if matches!(action, "dev-off" | "defaults" | "stop-for-uninstall" | "dev-from-usb") {
+        match lab::reset() {
+            Ok(guard) => Some(guard),
+            Err(_) => return refuse("프로젝션 시험을 종료하지 못했습니다."),
+        }
+    } else {
+        None
+    };
     if matches!(action, "dev-off" | "defaults" | "stop-for-uninstall")
         && actions::clear_light_test().is_err()
     {
@@ -333,6 +344,7 @@ pub fn run(args: &[String]) -> i32 {
         let _ = crate::hub::memory_action("clear");
     }
     match words {
+        ["lab", rest @ ..] => lab::run(rest),
         ["light-test", value] => actions::light_test(*value == "on"),
         ["sysinfo"] => collect::sysinfo(),
         ["scenario" | "scenario-arm" | "scenario-end" | "scenario-cancel", ..] => {

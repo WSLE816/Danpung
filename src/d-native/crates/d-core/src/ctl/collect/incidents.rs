@@ -63,13 +63,17 @@ pub(crate) fn pending() -> usize {
     occupied(&directory(&crate::path(LOG))).count()
 }
 
-// The first two lines that incident::Job writes for a lost AA link.
+// A transport event is evidence of a lost link, not proof of an application
+// crash. Keep session setup, screen, codec and process failures as errors.
 const LINK: &str = "incident_version=1\ncause=aa_ping_timeout\n";
+const CP_LINK: &str = "incident_version=1\ncause=cp_transport_failed\ncomponent=carplay\nsignal=transport\n";
 
-// None for any other record. Some(false) if the summary added after a lost link
-// also names an error. That error normally has a record of its own, but not if
-// 1.0.3-r4 merged the two or if its family was still within the 60 s.
-fn link(file: &File) -> Option<bool> {
+struct LostLink {
+    carplay: bool,
+    alone: bool,
+}
+
+fn link(file: &File) -> Option<LostLink> {
     let mut head = [0; 28];
     file.read_exact_at(&mut head, 0).ok()?;
     let size = u32::from_le_bytes(*head.last_chunk()?) as usize;
@@ -78,31 +82,52 @@ fn link(file: &File) -> Option<bool> {
     }
     let mut meta = vec![0; size];
     file.read_exact_at(&mut meta, 28).ok()?;
-    let rest = std::str::from_utf8(&meta).ok()?.strip_prefix(LINK)?;
+    let text = std::str::from_utf8(&meta).ok()?;
+    let (carplay, rest) = match text.strip_prefix(CP_LINK) {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix(LINK)?),
+    };
     let error = |line: &str| {
         let name = line.strip_prefix("post.").and_then(|s| s.split_once('='));
-        name.is_some_and(|(name, _)| Cause::names_error(name))
+        name.is_some_and(|(name, _)| {
+            !(carplay && name == "cp_transport_failed") && Cause::names_error(name)
+        })
     };
-    Some(!rest.lines().any(error))
+    Some(LostLink { carplay, alone: !rest.lines().any(error) })
 }
 
-fn kinds(dir: &Path) -> (usize, usize) {
-    let (mut count, mut links, mut alone) = (0, 0, 0);
-    for p in occupied(dir) {
-        let link = open_file(&p).ok().and_then(|f| link(&f));
-        count += 1;
-        links += usize::from(link.is_some());
-        alone += usize::from(link == Some(true));
+#[derive(Default)]
+struct Links {
+    total: usize,
+    carplay: usize,
+}
+
+impl Links {
+    fn add(&mut self, link: &LostLink) {
+        self.total += 1;
+        self.carplay += usize::from(link.carplay);
     }
-    // Without any other record, the lost link holds the only trace of its error.
-    (count, if links == count { alone } else { links })
 }
 
-/// All pending incidents, and how many of them only report a lost AA link.
-/// An older format, another cause or an unreadable summary is an ordinary error.
-/// Reads the first member of every file, for the popup and the status only.
-/// The checksum is left to the USB export.
-pub(crate) fn pending_kinds() -> (usize, usize) {
+fn kinds(dir: &Path) -> (usize, usize, usize) {
+    let (mut count, mut links, mut alone) = (0, Links::default(), Links::default());
+    for p in occupied(dir) {
+        count += 1;
+        if let Some(lost) = open_file(&p).ok().and_then(|f| link(&f)) {
+            links.add(&lost);
+            if lost.alone {
+                alone.add(&lost);
+            }
+        }
+    }
+    // In older captures the follow-up can hold the only trace of an error.
+    let drops = if links.total == count { alone } else { links };
+    (count, drops.total, drops.carplay)
+}
+
+/// Total pending records, lost links among them, and CarPlay's share of the
+/// lost links. An unrecognized or unreadable record remains an error.
+pub(crate) fn pending_kinds() -> (usize, usize, usize) {
     kinds(&directory(&crate::path(LOG)))
 }
 
@@ -204,7 +229,7 @@ impl Locked {
             .find(|&index| slots.iter().all(|s| s.index != index))
             .or_else(|| {
                 // A lost link makes room before any error, a damaged header before both.
-                let spare = |s: &&Slot| s.seq == 0 || link(&s.file) == Some(true);
+                let spare = |s: &&Slot| s.seq == 0 || link(&s.file).is_some_and(|lost| lost.alone);
                 let old = slots.iter().find(spare).or(slots.first());
                 old.map(|s| s.index)
             })
@@ -634,7 +659,7 @@ pub(super) fn stage(base: &Path, exp: &mut Export) -> io::Result<()> {
             {
                 // Preserve a damaged record. It must not lock the user out of
                 // exporting all healthy incidents and regular recordings.
-                exp.unsafe_files = exp.unsafe_files.saturating_add(1);
+                exp.exclude(super::Excluded::Capsule);
                 continue;
             }
             Err(e) => return Err(e),
@@ -953,25 +978,25 @@ mod tests {
     fn only_an_intact_current_header_counts_as_a_lost_link() {
         let base = Base::new();
         let dir = directory(&base.0);
-        assert_eq!(kinds(&dir), (0, 0));
+        assert_eq!(kinds(&dir), (0, 0, 0));
         let mut link = local_data(1);
         link[0] = [LINK, "component=aa\nsignal=ping\n"].concat().into_bytes();
         base.open().publish(&link).unwrap();
-        assert_eq!(kinds(&dir), (1, 1));
+        assert_eq!(kinds(&dir), (1, 1, 0));
         let image = fs::read(dir.join(name(0))).unwrap();
         // The summary added 15 s later does not change the kind.
         let slot = base.open().publish(&link).unwrap();
         slot.update(&base.open(), "post_complete=1\npost.wifi_peer_up=1,2771,2771,0\n").unwrap();
-        assert_eq!(kinds(&dir), (2, 2));
+        assert_eq!(kinds(&dir), (2, 2, 0));
         let put = |i: usize, data: &[u8]| fs::write(dir.join(name(i)), data).unwrap();
         put(2, &[LEGACY.as_slice(), &image[8..]].concat());
         put(3, &image[..60]);
         put(4, b"");
         let at = image.windows(4).position(|w| w == b"ping").unwrap();
         put(5, &[&image[..at], b"pong", &image[at + 4..]].concat());
-        assert_eq!(kinds(&dir), (6, 2));
+        assert_eq!(kinds(&dir), (6, 2, 0));
         symlink(dir.join(name(0)), dir.join(name(6))).unwrap();
-        assert_eq!(kinds(&dir), (6, 2));
+        assert_eq!(kinds(&dir), (6, 2, 0));
     }
 
     #[test]
@@ -986,13 +1011,36 @@ mod tests {
         };
         // 1.0.3-r4 kept a codec error inside the record of the lost link.
         add(LINK.as_bytes(), "post_complete=1\npost.aa_ping_timeout=1,9,9,0\npost.aa_codec_failure=1,2000,2000,0\n");
-        assert_eq!(kinds(&dir), (1, 0));
+        assert_eq!(kinds(&dir), (1, 0, 0));
         // Ordinary signals, also those of an earlier minute, are no error.
         add(LINK.as_bytes(), "pre.codec_stop=1,9,9,0\npost.codec_stop=1,9,9,0\npost.tcp_listen=1,9,9,0\n");
-        assert_eq!(kinds(&dir), (2, 1));
+        assert_eq!(kinds(&dir), (2, 1, 0));
         // With a record of its own, the error is not counted twice.
         add(b"incident_version=1\ncause=aa_codec_failure\n", "post_complete=1\n");
-        assert_eq!(kinds(&dir), (3, 2));
+        assert_eq!(kinds(&dir), (3, 2, 0));
+    }
+
+    #[test]
+    fn transport_failures_are_distinct_from_screen_and_session_errors() {
+        let base = Base::new();
+        let dir = directory(&base.0);
+        let add = |header: &str, tail: &str| {
+            let mut parts = local_data(1);
+            parts[0] = header.as_bytes().to_vec();
+            let ticket = base.open().publish(&parts).unwrap();
+            ticket.update(&base.open(), tail).unwrap();
+        };
+        for _ in 0..6 {
+            add(CP_LINK, "post_complete=1\npost.cp_screen_start=1,1200,1200,0\n");
+        }
+        assert_eq!(kinds(&dir), (6, 6, 6));
+        add(LINK, "post_complete=1\n");
+        assert_eq!(kinds(&dir), (7, 7, 6));
+        add(CP_LINK, "post_complete=1\npost.cp_screen_timeout=1,100,100,0\n");
+        assert_eq!(kinds(&dir), (8, 7, 6));
+        add("incident_version=1\ncause=cp_session_failed\n", "post_complete=1\n");
+        add("incident_version=1\ncause=cp_transport_failed\n", "post_complete=1\n");
+        assert_eq!(kinds(&dir), (10, 8, 7));
     }
 
     #[test]

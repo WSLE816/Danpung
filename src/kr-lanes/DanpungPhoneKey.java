@@ -1,5 +1,7 @@
 package kr.danpung;
 
+import kr.danpung.dnative.DAaBridge;
+
 /** AA's wheel CALL listener delivers separate actions. Send one phone shortcut only for a matched idle tap. */
 public final class DanpungPhoneKey {
     private static Object pressedBy;
@@ -27,15 +29,10 @@ public final class DanpungPhoneKey {
     }
 
     static boolean transition(Object listener,int action,int flags,boolean idle,long now) {
-        Object previous=pressedBy;
-        pressedBy=null;
-        if(!idle||listener==null||flags!=0)return false;
-        if(action==0) {
-            pressedBy=listener;
-            pressedAt=now;
-            return false;
-        }
-        long elapsed=now-pressedAt;
-        return action==1&&previous==listener&&elapsed>=0L&&elapsed<500000000L;
+        int[] event={action,flags,idle?1:0,listener==null?0:pressedBy==listener?3:1};
+        int result=DAaBridge.projection(160,event,null,now,pressedAt);
+        pressedBy=result==1?listener:null;
+        pressedAt=result==1?now:0;
+        return result==2;
     }
 }

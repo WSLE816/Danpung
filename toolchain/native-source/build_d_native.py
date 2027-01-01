@@ -50,8 +50,7 @@ def build_products(out, *, lint=False):
     kitkat_fixture.build_imports(TREE / "src/d-native/schema/kitkat19_symbols.json", imports, assembler, lld)
     products = out / "products"
     dbuild.build(products, imports, fetch_tools.DEFAULT_CACHE, lint=lint)
-    for name in dbuild.PRODUCT_NAMES:
-        elf.check_product_size(name, (products / name).stat().st_size)
+    elf.check_product_total({name: (products / name).stat().st_size for name in dbuild.PRODUCT_NAMES})
     digests = {n: hashlib.sha256((products / n).read_bytes()).hexdigest() for n in dbuild.PRODUCT_NAMES}
     return {"products": digests, "modules": {k: str(v) for k, v in loaded.items()}}
 

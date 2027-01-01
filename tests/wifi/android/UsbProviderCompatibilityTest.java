@@ -104,9 +104,94 @@ public final class UsbProviderCompatibilityTest {
             check(NemesisApps.physical(bad, apps, null, bad) == null, "not an app path");
     }
 
+    private static void adapterContract() throws IOException {
+        // No real AP, credential or location is used. Exercise the shipped JNI
+        // contract independently of the ordinary hostapd discovery path.
+        check(kr.danpung.usbexisting.WirelessPolicy.decide(422,0,0100600,1,1,0,88)==1,
+                "root-only adapter file on this boot");
+        check(kr.danpung.usbexisting.WirelessPolicy.fields(433,31,24,7,
+                "tether",NETWORK,MAC,"192.168.50.1","xap/7",NETWORK,MAC,"5220","7")==null,
+                "incomplete evidence");
+        check(kr.danpung.usbexisting.WirelessPolicy.fields(433,7,24,7,
+                "tether",NETWORK,MAC,"192.168.50.1","xap/7",NETWORK,MAC,"5220","7","3","0",null,null)!=null,
+                "root handoff with matching live AP");
+        String input = "connection=\"tether\"\nhotspot='" + NETWORK + "'\npassword=\"a=b #c d \"\n";
+        KernelApProbe.Evidence live = new KernelApProbe.Evidence(0,7,3,5220,NETWORK,MAC);
+        ProviderCore.Candidate offer = ProviderCore.fromTether(input,live,null,7,MAC,"192.168.50.1",24);
+        check("tether".equals(offer.iface) && NETWORK.equals(offer.ssid)
+                && "a=b #c d ".equals(offer.psk) && offer.channel==44 && offer.frequency==5220,
+                "literal handoff and kernel channel");
+        check(!offer.identity.contains(offer.psk) && !offer.identity.contains(offer.ssid),"opaque identity");
+        lease(offer);
+        String korean = "한글 AP ";
+        String local = input.replace(NETWORK,korean).replace("connection=\"tether\"","connection=tether");
+        check(korean.equals(ProviderCore.fromTether(local,
+                new KernelApProbe.Evidence(0,7,3,2412,korean,MAC),null,7,MAC,"10.3.4.1",24).ssid),
+                "one quote pair and space-preserving UTF8");
+        for (String bad : new String[]{"", input.replace("tether","Tether"),input.replace("tether","tether0"),
+                input.replace("tether","wlan0"), input.replace("tether"," tether"),input.replace("tether","'tether'"),
+                input.replace("hotspot","ssid"), input.replace("connection","unused"),
+                input.replace(NETWORK,"wrong"), input.replace("password","invalid"),
+                input.replace("a=b #c d ","short"),input.replace("a=b #c d ","한글로는불가합니다"),
+                input.replace("a=b #c d ","x\0abcdefghi"),input+"connection=tether\n",
+                input+"password=duplicate\n", input+"hotspot="+NETWORK, input+"bad-line\n"}) {
+            rejectOffer(bad,live,null);
+        }
+        rejectOffer(input,null,null);
+        for (KernelApProbe.Evidence bad : new KernelApProbe.Evidence[]{
+                new KernelApProbe.Evidence(1,7,3,5220,NETWORK,MAC),
+                new KernelApProbe.Evidence(0,7,2,5220,NETWORK,MAC),
+                new KernelApProbe.Evidence(0,7,3,5221,NETWORK,MAC),
+                new KernelApProbe.Evidence(0,0,3,5220,NETWORK,MAC),
+                new KernelApProbe.Evidence(0,8,3,5220,NETWORK,MAC),
+                new KernelApProbe.Evidence(0,7,3,5220,"old",MAC),
+                new KernelApProbe.Evidence(0,7,3,5220,NETWORK,"02:00:00:00:00:04")})
+            rejectOffer(input,bad,null);
+        ProviderCore.Candidate host = kernel(config("tether","channel=0\n"),5220,3,NETWORK,7);
+        rejectOffer(input,null,host);
+        String same=input.replace("a=b #c d ","synthetic-key");
+        check(ProviderCore.fromTether(same,null,host,7,MAC,"192.168.50.1",24).channel==44,
+                "independent verified host agrees");
+        rejectOffer(same,null,kernel(config("rtwlan0","channel=0\n"),5220,3,NETWORK,7));
+        rejectOffer(same,null,new ProviderCore.Candidate("tether",NETWORK,"synthetic-key",MAC,
+                "192.168.50.1",24,5220,44,"ext/1:2/8"));
+        rejectOffer(same,null,new ProviderCore.Candidate("tether",NETWORK,"synthetic-key",MAC,
+                "192.168.50.1",24,5220,36,"ext/1:2/7"));
+        rejectOffer(same,live,host);
+        for (int before=0; before<8; before++) for (int flags=0; flags<8; flags++)
+            check((kr.danpung.usbexisting.WirelessPolicy.decide(424,before,flags,0,0,0,0)==ProviderCore.READY)
+                    == (before==7 && flags==0), "conflicting link during handoff");
+    }
+
+    private static void rejectOffer(String text, KernelApProbe.Evidence live, ProviderCore.Candidate known) {
+        try {
+            ProviderCore.fromTether(text,live,known,7,MAC,"192.168.50.1",24);
+            throw new AssertionError("ambiguous adapter accepted");
+        } catch (IOException expected) { checks++; }
+    }
+
     public static void main(String[] args) throws Exception {
+        Map<String,String> test=ProviderCore.parse("\r\n #x=y\n  # ignored\n n_1[0]\t= v =# \r\nempty=\n",128);
+        check(test.size()==2 && " v =# ".equals(test.get("n_1[0]")) && "".equals(test.get("empty")), "literal CRLF");
+        for (String invalid : new String[]{"=v","   =a"," a =1\na=2","a.b=2","a-b=3","a\nb=","# hi\nbroken","한=1"}) {
+            try {
+                ProviderCore.parse(invalid,128);
+                throw new AssertionError("invalid configuration accepted");
+            } catch (IOException required) { checks++; }
+        }
+        adapterContract();
         storagePaths();
         stagedFile();
+        check(ProviderCore.query(430,0,0,0,"UNKNOWN COMMAND\r\n"), "exact unsupported report");
+        check(!ProviderCore.query(430,0,0,0,"UNKNOWN COMMAND\nstate=DISABLED"), "reject mixed status");
+        check(ProviderCore.query(429,31,0,0,"bin") && !ProviderCore.query(429,15,0,0,"bin"),
+                "kernel helper needs all observations");
+        String path="/system/test/fixture.sh";
+        for(String shell:new String[]{"sh","/system/bin/sh","/other/sh"}){
+            SystemProbe.Process daemon=new SystemProbe.Process(1,0,0,"5",Arrays.asList(shell,path));
+            check(daemon.shellScript(path)==!shell.equals("/other/sh"), "expected shell");
+            check(!daemon.shellScript(path+".different"), "bound to observed path");
+        }
         String grt = config("rtwlan0", "ctrl_interface=/data/misc/wifi/usbwifi_hotspot/ctrl\n"
                 + "hw_mode=a\nchannel=149\nieee80211n=1\nignore_broadcast_ssid=0\n");
         String ev6 = config("rtwlan1", "ctrl_interface=/data/local/tmp/ev6kr_usbap/ctrl\n"
@@ -116,11 +201,28 @@ public final class UsbProviderCompatibilityTest {
         String dl3 = config("dl3ap0", "ctrl_interface=/data/misc/wifi/hostapd\nchannel=36\n"
                 + "hw_mode=a\ncountry_code=KR\nieee80211d=1\nieee80211n=1\nmax_num_sta=5\n"
                 + "ignore_broadcast_ssid=0\nwpa_key_mgmt=WPA-PSK\n");
+        Map<String,String> original=ProviderCore.parse(grt,16384);
+        java.nio.ByteBuffer chosen=SystemProbe.endpoint(original,null,"/data/misc/wifi/usbwifi_hotspot/ctrl");
+        check(chosen.getInt()==0 && "rtwlan0".equals(kr.danpung.usbexisting.WirelessPolicy.field(chosen))
+                && "/data/misc/wifi/usbwifi_hotspot/ctrl".equals(kr.danpung.usbexisting.WirelessPolicy.field(chosen))
+                && !chosen.hasRemaining(), "GRT control path");
+        check(SystemProbe.endpoint(original,null,"/data/misc/wifi/other").getInt()==-1,"non-GRT layout");
+        for (String name : new String[]{"eth0","ap0"}) {
+            java.nio.ByteBuffer checked=SystemProbe.endpoint(original,name,null);
+            if ("ap0".equals(name)) {
+                check(checked.getInt()==0 && name.equals(kr.danpung.usbexisting.WirelessPolicy.field(checked)), "override");
+            } else check(checked.getInt()==ProviderCore.INVALID_SOURCE,"non-radio override");
+        }
+        for (String change : new String[]{"ctrl_interface","wpa","ssid","wpa_passphrase"}) {
+            Map<String,String> rejected=ProviderCore.parse(grt,16384);
+            rejected.put(change,change.equals("ssid")?"":change.equals("ctrl_interface")?"/sdcard/temp":"0");
+            check(SystemProbe.endpoint(rejected,null,null).getInt()==ProviderCore.INVALID_SOURCE,"invalid AP "+change);
+        }
         for (String text : new String[]{grt, ev6, staged, dl3, dl3.replace("dl3ap0", "tether")}) {
             Map<String,String> h=ProviderCore.parse(text,16384);
             String name=h.get("interface");
             int freq=ProviderCore.frequency(Integer.parseInt(h.get("channel")));
-            check(SystemProbe.validHostapdSecurity(h), "WPA2 configuration");
+            check(SystemProbe.endpoint(h,null,null).getInt()==ProviderCore.READY, "WPA2 configuration");
             ProviderCore.Candidate candidate = kernel(text, freq, 3, NETWORK, 7);
             check(candidate.iface.equals(name) && candidate.frequency==freq, "kernel reply");
             lease(candidate);

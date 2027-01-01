@@ -1,5 +1,7 @@
 package kr.danpung;
 
+import kr.danpung.test.RuntimeFixture;
+
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -179,19 +181,22 @@ public final class MediaPopupTest {
         verifyV3AndPostmortemRing();
         verifyLockFreeTouchAndRingRotation();
         navigationFocus();
+        pendingFocus();
+        rawActions();
+        queuedSnapshots();
         System.out.println("physical, automatic, mid-track, duplicate, inactive, touch, v3, ring, lock-free touch,"
                 + " async ring and .prev rotation passed");
     }
 
     private static void navigationFocus() {
-        check(30, DanpungStandard.focusMeters(0));
-        check(80, DanpungStandard.focusMeters(-1));
-        check(112, DanpungStandard.focusMeters(50));
-        check(223, DanpungStandard.focusMeters(100));
+        check(30, kr.danpung.dnative.DLanesProbe.focusMeters(0));
+        check(80, kr.danpung.dnative.DLanesProbe.focusMeters(-1));
+        check(112, kr.danpung.dnative.DLanesProbe.focusMeters(50));
+        check(223, kr.danpung.dnative.DLanesProbe.focusMeters(100));
         android.os.SystemProperties.set("persist.danpung.media.autopopup", "1");
         android.os.SystemProperties.set("persist.danpung.nav.focus", "1");
         android.os.SystemClock.T = 99000;
-        DanpungStandard.resetWindow();
+        RuntimeFixture.resetWindow();
         DanpungStandard.window(false);
         DanpungStandard.sample(50, 99000);
         DanpungMediaPopup.aaReset();
@@ -238,6 +243,100 @@ public final class MediaPopupTest {
         checkTrue(DanpungMediaPopup.cpTitle("finished", 2, false, true, 1), "CP clear");
         android.os.SystemProperties.set("persist.danpung.media.autopopup", "0");
         android.os.SystemProperties.set("persist.danpung.nav.focus", "0");
+    }
+
+    private static void rawActions() {
+        android.os.SystemClock.T=52000;
+        android.os.SystemProperties.set("persist.danpung.media.autopopup", "0");
+        for (int key=86;key<=89;key++) for (int result : new int[] {-1,0,1})
+                for (boolean down : new boolean[]{false,true}) {
+            DanpungMediaPopup.aaReset();
+            DanpungMediaPopup.aaTitle("start",20,false,true);
+            DanpungMediaPopup.aaStatus(2,"origin",0);
+            DanpungMediaPopup.aaKey(key,down,result);
+            DanpungMediaPopup.aaStatus(2,"",1);
+            DanpungMediaPopup.aaStatus(2,null,1);
+            DanpungMediaPopup.aaStatus(2,"origin",1);
+            boolean sent=DanpungMediaPopup.aaTitle("next",20,false,true);
+            checkTrue(sent==(result==0 && down && (key==87 || key==88)), "AA "+key+"/"+result+"/"+down);
+        }
+        for (int raw : new int[]{-1,0,1,2,3,Integer.MAX_VALUE}) {
+            DanpungMediaPopup.cpReset();
+            DanpungMediaPopup.cpTitle("start",2,false,true,1);
+            DanpungMediaPopup.cpPhysicalKey(false);
+            boolean sent=DanpungMediaPopup.cpTitle("change",raw,true,true,1);
+            checkTrue(sent==(raw==2), "CP source "+raw);
+            checkTrue(DanpungMediaPopup.cpTitle("final",2,false,true,1)==!sent, "CP key "+raw);
+        }
+    }
+
+    private static final class Recorder implements DanpungSnapshot.Sink {
+        final StringBuilder text = new StringBuilder();
+        public void persist(String root,int epoch,String body) { text.append(root).append(epoch).append(body); }
+    }
+    private static void queuedSnapshots() {
+        Object io = new Object();
+        Recorder a = new Recorder(), b = new Recorder();
+        DanpungSnapshot sessions = new DanpungSnapshot("test-session",io,a,a);
+        DanpungSnapshot players = new DanpungSnapshot("test-player",io,a,b);
+        synchronized(io) {
+            String[] rows={"first","last"};
+            sessions.submit(a,"R",0,rows,0);
+            sessions.submit(a,"R",0,rows,1);
+            sessions.submit(a,"R",1,new String[]{"n"},0);
+            sessions.submit(a,"R",1,new String[]{"current"},0);
+            players.submit(a,"A",1,rows,0);
+            players.submit(b,"B",2,rows,1);
+            rows[0]="caller mutation";
+            players.submit(a,"A",1,rows,0);
+            checkTrue(a.text.length()+b.text.length()==0,"no blocking IO while publishing");
+            sessions.drain();
+            checkTrue("R0last\nfirst\nR1current\n".equals(a.text.toString()),"independent session tails "+a.text);
+            a.text.setLength(0);
+            players.drain();
+            checkTrue("A1caller mutation\nlast\n".equals(a.text.toString())
+                    && "B2last\nfirst\n".equals(b.text.toString()),"independent player slots");
+        }
+    }
+
+    private static void pendingFocus() {
+        StringBuilder failed=new StringBuilder();
+        android.os.SystemProperties.set("persist.danpung.media.autopopup", "1");
+        android.os.SystemProperties.set("persist.danpung.nav.focus", "0");
+        for (int src=1;src<=2;src++) for (int event=0;event<7;event++) {
+            final int role=src, which=event;
+            android.os.SystemClock.T = 99000;
+            if(src==1) {
+                DanpungMediaPopup.aaReset();
+                DanpungMediaPopup.aaStatus(2,"player",1);
+                DanpungMediaPopup.aaTitle("base",90,false,true);
+            } else {
+                DanpungMediaPopup.cpReset();
+                DanpungMediaPopup.cpTitle("base",2,false,true,1);
+            }
+            final boolean[] nested={false};
+            android.os.SystemProperties.focusGate = new Runnable() {
+                public void run() {
+                    if(which==1) android.os.SystemClock.T+=5001;
+                    if(which==2) android.os.SystemClock.T--;
+                    if(which==3) {
+                        if(role==1) DanpungMediaPopup.aaReset(); else DanpungMediaPopup.cpReset();
+                    }
+                    if(which==4) nested[0]=role==1 ? DanpungMediaPopup.aaTitle("fresh",90,true,true)
+                            : DanpungMediaPopup.cpTitle("fresh",2,true,true,1);
+                    if(which==5) android.os.SystemClock.T+=5000;
+                    if(which==6) android.os.SystemProperties.set("persist.danpung.media.autopopup","0");
+                }
+            };
+            boolean shown=src==1 ? DanpungMediaPopup.aaTitle("earlier",90,false,true)
+                    : DanpungMediaPopup.cpTitle("earlier",2,false,true,1);
+            if(shown!=(event==0||event==5) || nested[0]!=(event==4)
+                    || android.os.SystemProperties.focusGate!=null)failed.append(" ").append(src).append('/').append(event);
+            android.os.SystemProperties.focusGate=null;
+            android.os.SystemProperties.set("persist.danpung.media.autopopup","1");
+        }
+        android.os.SystemProperties.set("persist.danpung.media.autopopup","0");
+        checkTrue(failed.length()==0,"stale deferred popup"+failed);
     }
 
     private static void delayedAndSparse() {
@@ -571,7 +670,7 @@ public final class MediaPopupTest {
             DanpungMediaPopup.cpReset();
             android.os.SystemClock.T = 3000000;
             DanpungMediaPopup.cpTitle("GhostSecret", 2, false, true, 1);
-            DanpungMediaPopup.flushPersistForTest();
+            RuntimeFixture.flushMedia();
             checkTrue(!Files.exists(tempRoot.resolve("nonexistent")), "must not mkdirs nonexistent app root");
 
             // 2. Real 16-slot ring under <root>/com.daudio.app.dipo/files/danpung-media.ring while log=off!
@@ -583,7 +682,7 @@ public final class MediaPopupTest {
             java.lang.reflect.Field cpField = DanpungMediaPopup.class.getDeclaredField("CP");
             cpField.setAccessible(true);
             DanpungMediaPopup cpInst = (DanpungMediaPopup) cpField.get(null);
-            cpInst.clearRingForTest();
+            RuntimeFixture.clearRing(cpInst);
             android.util.Log.LINES.clear();
 
             // Record 20 actual track transitions while log=off (titles have lengths 101..120 so we can verify FIFO order!).
@@ -604,7 +703,7 @@ public final class MediaPopupTest {
             // Async: the daemon "Danpung-MediaRing" thread writes the final snapshot without any test flush.
             checkTrue(awaitRing(ringPath, 16, " tlen=120 ", 10000L), "background writer must persist the final ring");
             checkTrue(writerThreadIsDaemon(), "ring writer must be one daemon thread named Danpung-MediaRing");
-            DanpungMediaPopup.flushPersistForTest();
+            RuntimeFixture.flushMedia();
             checkTrue(Files.isRegularFile(ringPath) && !Files.exists(tmpPath), "ring persisted atomically without leftover .tmp");
             checkTrue(!Files.exists(dipoFiles.resolve("danpung-media.ring.prev")),
                     "no pre-existing ring -> no .prev rotation");
@@ -640,7 +739,7 @@ public final class MediaPopupTest {
             checkTrue(android.util.Log.LINES.isEmpty(), "replay must be strictly one-shot per off->on transition");
 
             // 4. Symlink rejection: if danpung-media.ring is a symlink (if host OS permits creating symlink), target is untouched.
-            DanpungMediaPopup.flushPersistForTest();
+            RuntimeFixture.flushMedia();
             Files.deleteIfExists(ringPath);
             Path canary = tempRoot.resolve("canary.txt");
             Files.write(canary, "KEEP".getBytes(StandardCharsets.US_ASCII));
@@ -655,12 +754,12 @@ public final class MediaPopupTest {
                 DanpungMediaPopup.cpPhysicalKey(false);
                 android.os.SystemClock.T += 50;
                 DanpungMediaPopup.cpTitle("afterSymlink", 2, false, true, 1);
-                DanpungMediaPopup.flushPersistForTest();
+                RuntimeFixture.flushMedia();
                 checkTrue("KEEP".equals(new String(Files.readAllBytes(canary), StandardCharsets.US_ASCII)),
                         "symlink target must never be overwritten");
             }
         } finally {
-            DanpungMediaPopup.flushPersistForTest();
+            RuntimeFixture.flushMedia();
             DanpungMediaPopup.dataRoot = savedRoot;
             android.os.SystemProperties.set("persist.danpung.log", "0");
             android.os.SystemProperties.set("persist.danpung.media.autopopup", "0");
@@ -724,13 +823,13 @@ public final class MediaPopupTest {
             Path aaPrev = sinkFiles.resolve("danpung-media.ring.prev");
             Files.write(cpRing, "OLD_CP_RING\n".getBytes(StandardCharsets.US_ASCII));
             Files.write(aaRing, "OLD_AA_RING\n".getBytes(StandardCharsets.US_ASCII));
-            DanpungMediaPopup.flushPersistForTest();
+            RuntimeFixture.flushMedia();
             DanpungMediaPopup.dataRoot = tempRoot.toString() + File.separator;
             android.os.SystemProperties.set("persist.danpung.log", "0");
             android.os.SystemProperties.set("persist.danpung.media.autopopup", "0");
             DanpungLog.reset();
-            cpInst.clearRingForTest();
-            aaInst.clearRingForTest();
+            RuntimeFixture.clearRing(cpInst);
+            RuntimeFixture.clearRing(aaInst);
 
             // 1. First CP transition (log=off -> one unreplayed ring row) rotates the old ring to .prev exactly once.
             DanpungMediaPopup.cpReset();
@@ -738,7 +837,7 @@ public final class MediaPopupTest {
             DanpungMediaPopup.cpTitle("lockBase", 2, false, true, 1);
             DanpungMediaPopup.cpDuration(200000);
             DanpungMediaPopup.cpPosition(20000);
-            DanpungMediaPopup.flushPersistForTest();
+            RuntimeFixture.flushMedia();
             checkTrue("OLD_CP_RING\n".equals(new String(Files.readAllBytes(cpPrev), StandardCharsets.US_ASCII)),
                     "first write per process rotates the previous CP ring to .prev");
             String cp1 = new String(Files.readAllBytes(cpRing), StandardCharsets.US_ASCII);
@@ -755,7 +854,7 @@ public final class MediaPopupTest {
                     DanpungMediaPopup.cpTouchPad(0);
                     DanpungMediaPopup.aaTouch(1);
                     DanpungMediaPopup.aaTouch(6);
-                    DanpungMediaPopup.flushPersistForTest();
+                    RuntimeFixture.flushMedia();
                     done[0] = true;
                 }
             }, "touch-while-monitors-held");
@@ -781,7 +880,7 @@ public final class MediaPopupTest {
             DanpungLog.reset();
 
             // 3. Later writes in the same process never rotate again.
-            DanpungMediaPopup.flushPersistForTest();
+            RuntimeFixture.flushMedia();
             checkTrue("OLD_CP_RING\n".equals(new String(Files.readAllBytes(cpPrev), StandardCharsets.US_ASCII)),
                     ".prev rotation must happen once per (dataRoot, src)");
             check(2, new String(Files.readAllBytes(cpRing), StandardCharsets.US_ASCII).trim().split("\n").length);
@@ -792,18 +891,18 @@ public final class MediaPopupTest {
             DanpungMediaPopup.aaStatus(2, "player", 10);
             DanpungMediaPopup.aaTitle("aaFirst", 200, false, true);
             DanpungMediaPopup.aaTitle("aaSecond", 200, true, true);
-            DanpungMediaPopup.flushPersistForTest();
+            RuntimeFixture.flushMedia();
             checkTrue("OLD_AA_RING\n".equals(new String(Files.readAllBytes(aaPrev), StandardCharsets.US_ASCII)),
                     "first AA write rotates the previous AA ring to .prev");
             String aaRows = new String(Files.readAllBytes(aaRing), StandardCharsets.US_ASCII);
             checkTrue(aaRows.trim().split("\n").length == 2 && aaRows.contains("media v=3 src=1 ")
                     && !aaRows.contains("aaFirst"), "AA ring rows are numeric v=3");
             DanpungMediaPopup.aaTitle("aaThird", 200, true, true);
-            DanpungMediaPopup.flushPersistForTest();
+            RuntimeFixture.flushMedia();
             checkTrue("OLD_AA_RING\n".equals(new String(Files.readAllBytes(aaPrev), StandardCharsets.US_ASCII)),
                     "AA .prev rotation must happen once");
         } finally {
-            DanpungMediaPopup.flushPersistForTest();
+            RuntimeFixture.flushMedia();
             DanpungMediaPopup.dataRoot = savedRoot;
             android.os.SystemProperties.set("persist.danpung.log", "0");
             android.os.SystemProperties.set("persist.danpung.media.autopopup", "0");

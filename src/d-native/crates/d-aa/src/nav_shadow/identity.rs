@@ -37,9 +37,10 @@ impl Key {
         self.raw(digits.get(at..)?)?;
         self.byte(delimiter)
     }
-    fn text(&mut self, raw: &[u8], span: i32) -> Option<()> {
+    fn text(&mut self, raw: &[u8], span: i32) -> Option<i32> {
         if span < 0 {
-            return self.raw(b"-1:;");
+            self.raw(b"-1:;")?;
+            return Some(-1);
         }
         let word = substring(raw, span)?;
         // Android String.length counts surrogate pairs twice.
@@ -51,8 +52,15 @@ impl Key {
             })
         });
         self.number(length, b':')?;
+        // Reuse these UTF-8 bytes for lazy text access. The start is
+        // relative to this step (or the ordered list of destinations).
+        let start = self.0.len();
+        if start > i16::MAX as usize || word.len() > u16::MAX as usize {
+            return None;
+        }
         self.raw(word)?;
-        self.byte(b';')
+        self.byte(b';')?;
+        Some(((start as i32) << 16) | word.len() as i32)
     }
     fn append(&self, out: &mut FallibleVec<i32>) -> Option<()> {
         // Include the unpadded byte count so embedded NULs cannot alias.
@@ -86,7 +94,17 @@ fn endpoint(raw: &[u8], span: i32) -> Option<i32> {
     Some((((span >> 16).checked_add(first as i32)?) << 16) | len as i32)
 }
 
-fn step(raw: &[u8], words: &mut &[i32]) -> Option<Key> {
+// A fixed twelve-word row allows direct access to a later maneuver. The
+// trace fields are already in the order consumed by nav_trace. Lane tokens
+// follow the directory in packed little-endian words. A step has at most
+// 16 lanes of 16 directions, i.e. 272 tokens including the lane lengths.
+fn step(
+    raw: &[u8],
+    words: &mut &[i32],
+    directory: &mut FallibleVec<i32>,
+    payload: &mut FallibleVec<i32>,
+    text: &mut [i32; 17],
+) -> Option<Key> {
     let mut key = Key::new()?;
     let (&[_, flags, kind, exit, angle, caption, lanes, names], tail) =
         words.split_first_chunk::<8>()?;
@@ -102,21 +120,35 @@ fn step(raw: &[u8], words: &mut &[i32]) -> Option<Key> {
         key.flag(flags & 8 != 0, b':')?;
         key.number(angle, b';')?;
     }
-    key.text(raw, caption)?;
+    text[0] = key.text(raw, caption)?;
     if lanes < 0 {
         key.byte(b'O')?
     }
     key.number(lanes.max(0), b'[')?;
+    let mut trace = [lanes.max(0), 0, if lanes < 0 { 5 } else { 0 }, 0, 0, 0, 0];
     if lanes > 0 {
-        *words = words.get(6..)?
+        let (&[marked, unsupported, shapes, directions, reason, hint], rest) =
+            words.split_first_chunk::<6>()?;
+        trace = [lanes, directions, reason, shapes, marked, unsupported, hint];
+        *words = rest;
     }
+    directory.try_extend_from_slice(&trace).ok()?;
+    let mut bytes = [0u8; 272];
+    let mut count = 0usize;
+    let mut token = |v: u8| -> Option<()> {
+        *bytes.get_mut(count)? = v;
+        count = count.checked_add(1)?;
+        Some(())
+    };
     for _ in 0..lanes {
         let (&n, rest) = words.split_first()?;
         *words = rest;
         key.number(n, b'[')?;
+        token(n as u8)?;
         for _ in 0..n {
             let (&[shape, seen], rest) = words.split_first_chunk::<2>()?;
             *words = rest;
+            token((seen >> 8) as u8)?;
             key.flag(seen & 2 != 0, b':')?;
             key.number(shape, b':')?;
             key.flag(seen & 4 != 0, b':')?;
@@ -125,59 +157,98 @@ fn step(raw: &[u8], words: &mut &[i32]) -> Option<Key> {
         key.byte(b']')?;
     }
     key.byte(b']')?;
+    let pos = if count == 0 { 0 } else { payload.len() };
+    directory
+        .try_push(((pos as i32) << 9) | count as i32)
+        .ok()?;
+    let padded = count.checked_next_multiple_of(4)?;
+    for &chunk in bytes.get(..padded)?.as_chunks::<4>().0 {
+        payload.try_push(i32::from_le_bytes(chunk)).ok()?;
+    }
     key.number(names, b'[')?;
-    for _ in 0..names {
+    for label in text.get_mut(1..)?.get_mut(..names as usize)? {
         let (&span, rest) = words.split_first()?;
         *words = rest;
-        key.text(raw, span)?;
+        *label = key.text(raw, span)?;
     }
     key.byte(b']')?;
     Some(key)
 }
 
-/// Append a self-contained identity section. Each step has 64 signature
-/// characters, then an exact byte count and packed words. Destinations
-/// follow in their own order. The footer contains the trimmed endpoint
-/// span and the offset of this section in the adapter's int array.
+fn write_hash(out: &mut FallibleVec<i32>, input: &[u8]) -> Option<()> {
+    for &word in d_common::sha256(input).as_chunks::<4>().0 {
+        out.try_push(i32::from_be_bytes(word)).ok()?;
+    }
+    Some(())
+}
+
+/// Order: decoded fields, directory, packed lanes, stop offsets and raw digest.
+/// Semantic equality begins AFTER the raw digest. Each step retains both its
+/// eight big-endian SHA-256 words and the complete length-prefixed key. Neither
+/// raw field order nor optional estimates may start another route.
 pub(super) fn append(fields: &mut FallibleVec<i32>, body: &[u8]) -> Option<()> {
     let boundary = fields.len();
-    let mut parts = fields.get(2..)?;
+    let mut cursor = 2usize;
+    let mut payload = FallibleVec::try_new().ok()?;
     let mut rows = FallibleVec::try_new().ok()?;
+    let mut directory = FallibleVec::try_new().ok()?;
     let mut destinations = Key::new()?;
     let mut end = -1;
+    let mut offsets = [0i32; 16];
     let (mut count, mut stops) = (0i32, 0i32);
-    while let Some(&item) = parts.first() {
+    while let Some(&item) = fields.get(cursor) {
+        let mut parts = fields.get(cursor..)?;
+        let base = directory.len();
+        let at = cursor as i32;
         match item {
             1 => {
+                directory.try_push(at).ok()?;
                 count = count.wrapping_add(1);
-                let key = step(body, &mut parts)?;
-                for byte in d_common::sha256(&key.0) {
-                    rows.try_extend_from_slice(&crate::hex_byte(byte).map(i32::from))
-                        .ok()?;
-                }
+                let sig = rows.len();
+                directory.try_extend_from_slice(&[0, sig as i32, 0]).ok()?;
+                let mut labels = [-1; 17];
+                let key = step(body, &mut parts, &mut directory, &mut payload, &mut labels)?;
+                let start = cursor;
+                cursor = boundary.checked_sub(parts.len())?;
+                // Rewrite only the string spans. The typed directions stay
+                // available independently of the projected token sequence.
+                let detail = fields.get_mut(start..cursor)?;
+                let (head, rest) = detail.split_first_chunk_mut::<8>()?;
+                head[5] = labels[0];
+                let n = head[7] as usize;
+                let road = rest.len().checked_sub(n)?;
+                rest.get_mut(road..)?
+                    .copy_from_slice(labels.get(1..)?.get(..n)?);
+                write_hash(&mut rows, &key.0)?;
                 key.append(&mut rows)?;
+                let span = directory.get_mut(base..)?.first_chunk_mut::<4>()?;
+                span[1] = cursor as i32;
+                span[3] = rows.len().checked_sub(sig)? as i32;
             }
             2 => {
-                let (&[_, span, charging, ports, free, kw], tail) =
-                    parts.split_first_chunk::<6>()?;
-                parts = tail;
+                let (&[_, span, ..], tail) = parts.split_first_chunk::<6>()?;
+                cursor = boundary.checked_sub(tail.len())?;
+                *offsets.get_mut(stops as usize)? = at;
                 stops = stops.wrapping_add(1);
                 end = endpoint(body, span)?;
-                destinations.text(body, span)?;
-                destinations.byte(if charging == 0 { b'0' } else { b'1' })?;
-                if charging != 0 {
-                    destinations.number(ports, b':')?;
-                    destinations.number(free, b':')?;
-                    destinations.number(kw, b';')?;
-                }
+                *fields.get_mut(cursor.checked_sub(5)?)? = destinations.text(body, span)?;
+                // Estimates (including the optional charge plan) may change
+                // for the same ordered stops without a route change.
             }
             _ => return None,
         }
     }
+    fields.try_extend_from_slice(&directory).ok()?;
+    fields.try_extend_from_slice(&payload).ok()?;
+    fields
+        .try_extend_from_slice(offsets.get(..stops as usize)?)
+        .ok()?;
+    write_hash(fields, body)?;
+    let keys = fields.len();
     fields.try_extend_from_slice(&rows).ok()?;
     destinations.append(fields)?;
     fields
-        .try_extend_from_slice(&[count, stops, end, boundary as i32])
+        .try_extend_from_slice(&[count, stops, boundary as i32, end, keys as i32])
         .ok()
 }
 
@@ -188,7 +259,15 @@ mod tests {
     fn exact_step_key_keeps_absence_negative_numbers_and_utf16_lengths() {
         let text = "a🎐".as_bytes();
         let mut words = &[1, 3, 9, -1, -1, 5, 0, 0][..];
-        let key = step(text, &mut words).unwrap();
+        let mut directory = FallibleVec::try_new().unwrap();
+        let key = step(
+            text,
+            &mut words,
+            &mut directory,
+            &mut FallibleVec::try_new().unwrap(),
+            &mut [-1; 17],
+        )
+        .unwrap();
         assert_eq!(&*key.0, "1true:9:false:-1:false:-1;3:a🎐;0[]0[]".as_bytes());
         assert!(words.is_empty());
         let mut key = Key::new().unwrap();

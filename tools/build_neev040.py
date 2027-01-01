@@ -107,7 +107,7 @@ def run_port(tools, stock039, stock040, chain, work, *, jni_elfs=None, ref039_di
         futures = [f_iap, pool.submit(apps), pool.submit(remaining)]
         for job in futures:
             job.result()
-    report = verify_port(tools, stock040, work, cls, specs)
+    report = verify_port(tools, stock040, work, cls, specs, chain / "components/dp-manager/DClimateBinder.jar")
     write_json(work / "donor-dex.json", donor_hashes)
     return report
 
@@ -158,7 +158,7 @@ def _diff_methods_in_memory(tools, stock040: Path, dex_map: dict[str, Path], wor
     return {app: {c: set(ms) for c, ms in raw[app].items()} for app in fmt.PORTER_APPS}
 
 
-def verify_port(tools, stock040, work, cls, jni_specs_by_app):
+def verify_port(tools, stock040, work, cls, jni_specs_by_app, climate_binder=None):
     dex = {app: work / "dex" / (app + ".dex") for app in fmt.PORTER_APPS}
     if tools is not None and ps._diff_target_edited_methods is _ORIG_DIFF_TARGET_EDITED_METHODS:
         edited = _diff_methods_in_memory(tools, stock040, dex, work)
@@ -170,7 +170,7 @@ def verify_port(tools, stock040, work, cls, jni_specs_by_app):
     require("handleMessage(Landroid/os/Message;)V" in edited["Bluetooth"][
         "Lcom/broadcom/bt/service/btcmservice/t;"], "Bluetooth t.handleMessage 변경 범위 누락")
     report = dv.verify_all_apps(dex, stock040, edited_methods_by_app=edited,
-                                jni_specs_by_app=jni_specs_by_app, fail_on_error=False)
+                                jni_specs_by_app=jni_specs_by_app, climate_binder=climate_binder, fail_on_error=False)
     write_json(work / "dalvik-verify.json", report)
     require(report["pass"] and all(not r["unresolved_fields"] and not r["unresolved_methods"]
                                    for r in report["apps"].values()), "V040 Dalvik 검증 실패")

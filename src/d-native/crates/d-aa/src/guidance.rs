@@ -7,11 +7,13 @@ use d_kitkat_rt::{
     digits::{canonical, hex16},
     words::Record,
 };
-const EVENT: [i32; 51] = [
+mod display;
+
+const EVENT: [u8; 51] = [
     0, 14, 2, 3, 3, 3, 3, 4, 4, 5, 5, 6, 6, 3, 3, 7, 7, 7, 7, 7, 7, 3, 3, 8, 8, 9, 9, 10, 10, 10,
     13, 13, 13, 13, 13, 13, 14, 16, 16, 19, 19, 19, 19, 13, 13, 13, 13, 16, 16, 16, 16,
 ];
-const SIDE: [i32; 51] = [
+const SIDE: [u8; 51] = [
     3, 3, 3, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 3, 3, 2,
     2, 2, 1, 1, 3, 3, 3, 3, 3, 1, 2, 3, 2, 3, 2, 3, 3, 3, 3,
 ];
@@ -28,7 +30,6 @@ const MOVE: i32 = 10;
 const RECENT: i32 = 11;
 const RETIRE: i32 = 12;
 const LEGACY: i32 = 13;
-const BASIS: i32 = 14;
 const PREPARE: i32 = 15;
 const RESUME: i32 = 16;
 const HELD: i32 = 17;
@@ -44,8 +45,26 @@ const BROKEN: i32 = 64;
 const FRESH: i32 = 128;
 const PAIRED: i32 = 256;
 const MEASURED: i32 = 512;
+const OTHER_EPOCH: i32 = 1024;
+const OTHER_STEP: i32 = 2048;
+const ARCHIVE: i32 = 161;
+const LEGACY_INPUT: i32 = 162;
+const QUIET_COMMIT: i32 = 163;
+const DISTANCE: i32 = 164;
+const STOP: i32 = 165;
+const TRACE: i32 = 166;
+const CALLBACK: i32 = 181;
+const ALLOCATE: i32 = 182;
+const RESTORE_LIST: i32 = 183;
+const CIRCLE_ICON: i32 = 184;
+const RETAIN: i32 = 185;
 
-fn settings(v: &mut [i32]) -> Option<i32> {
+fn paired(flags: i32) -> bool {
+    let slot = CURRENT | READY | SLOT;
+    flags & (slot | OTHER_EPOCH | OTHER_STEP) == slot
+}
+
+fn settings(v: &mut [i32]) -> Option<i64> {
     const RANGE: [(i32, i32); 13] = [
         (0, 1),
         (0, 20),
@@ -68,7 +87,7 @@ fn settings(v: &mut [i32]) -> Option<i32> {
     let [49, 46, revision @ .., 46] = prefix else {
         return None;
     };
-    hex16(revision)?;
+    let id = hex16(revision)?;
     let mut parts = fields.split(|&x| x == 44);
     let vals = prefix.first_chunk_mut::<13>()?;
     for (out, (lo, hi)) in vals.iter_mut().zip(RANGE) {
@@ -80,18 +99,54 @@ fn settings(v: &mut [i32]) -> Option<i32> {
     if parts.next().is_some() || vals[5] > vals[6] || vals[7] == 1 && vals[8] > 60 {
         return None;
     }
+    Some(id)
+}
+
+// Property order differs from the filter ABI. Publish one immutable
+// receiver row so every callback, trace and lane estimate sees one revision.
+fn route_settings(words: &mut [i32]) -> Option<i32> {
+    let parsed = settings(words);
+    let out = words.first_chunk_mut::<15>()?;
+    let Some(revision) = parsed else {
+        // Unfiltered main guidance still has bounded lane offsets.
+        *out = [
+            0, 0, 8, 40, 1000, 100, 1500, 12000, 0, 30, 0, -120, 80, 0, 0,
+        ];
+        return Some(0);
+    };
+    let [paired, margin, base, long, extra, pair, hold, gap, seconds, confirm, min, max, fork, ..] =
+        *out;
+    *out = [
+        paired,
+        confirm,
+        margin,
+        base,
+        long,
+        extra,
+        pair,
+        hold,
+        gap,
+        seconds,
+        1,
+        min,
+        max,
+        fork,
+        ((revision as u64) >> 40) as i32,
+    ];
     Some(1)
 }
 
-fn known(kind: i32) -> bool {
+pub(super) fn known(kind: i32) -> bool {
     EVENT.get(kind as usize).is_some_and(|&x| x != 0)
 }
 pub(super) fn matched(kind: i32, event: i32, side: i32) -> bool {
     (1..=3).contains(&side)
-        && EVENT.get(kind as usize) == Some(&event)
+        && EVENT
+            .get(kind as usize)
+            .is_some_and(|&value| i32::from(value) == event)
         && SIDE
             .get(kind as usize)
-            .is_some_and(|&wanted| wanted == 3 || wanted == side)
+            .is_some_and(|&wanted| wanted == 3 || i32::from(wanted) == side)
 }
 fn fork(event: i32, side: i32, alternate: bool) -> i32 {
     match (event, side, alternate) {
@@ -103,8 +158,8 @@ fn fork(event: i32, side: i32, alternate: bool) -> i32 {
     }
 }
 fn circle(mut facts: i32, kind: i32, event: i32, side: i32, angle: i32, flags: i32) -> i32 {
-    let valid = CURRENT | SLOT | READY;
-    if flags & (valid | BLOCKED) == valid
+    if paired(flags)
+        && flags & BLOCKED == 0
         && known(kind)
         && event == 13
         && matched(kind, event, side)
@@ -117,8 +172,7 @@ fn circle(mut facts: i32, kind: i32, event: i32, side: i32, angle: i32, flags: i
     facts
 }
 fn ready(flags: i32) -> bool {
-    let required = CURRENT | READY | SLOT;
-    flags & (required | BROKEN | WAITING | BLOCKED) == required
+    paired(flags) && flags & (BROKEN | WAITING | BLOCKED) == 0
 }
 fn open(words: &[i32]) -> Option<i32> {
     let &[flags, icon, unit, kind, event, side, meters, sent, emitted, hand] = words else {
@@ -164,16 +218,177 @@ fn approach(words: &[i32]) -> Option<i32> {
             && (pending == 0 || whole == 0),
     ))
 }
+
+// The receiver keeps weak Java handles. The wire and clock decisions do not
+// consult the VM. A fresh sample must not trigger ownership reads or timers.
+const IDLE: i32 = 28;
+const ACCEPT: i32 = 29;
+
+fn held_age(dt: i64, stopped: i64) -> i32 {
+    if dt < 0 {
+        0
+    } else if dt <= 600_000i64.saturating_add(stopped) {
+        1
+    } else {
+        2
+    }
+}
+
+fn idle(args: &[i32], now: i64, at: i64) -> Option<i32> {
+    let (flags, tail) = args.split_first_chunk::<7>()?;
+    let [prev, guarded, keep, attached, tunnel, beat, moving] = *flags;
+    if guarded != 0 {
+        return Some(i32::from(prev != 0));
+    }
+    let mut it = tail.iter();
+    let basis = i64::get(&mut it)?;
+    let stopped = i64::get(&mut it)?;
+    let within = |stamp, extension| match held_age(age(now, stamp), stopped) {
+        1 => true,
+        2 => extension,
+        _ => false,
+    };
+    if keep == 0 || !within(basis, tunnel == 1) || !within(at, attached != 0 && tunnel == 1) {
+        return Some(3); // expire
+    }
+    if beat != 0 {
+        if tunnel == 2 {
+            return Some(4);
+        } // motion after a stale tunnel
+        if tunnel == 0 && moving >= 2 {
+            return Some(5);
+        } // consult the route filter
+    }
+    Some(if prev != 0 { 1 } else { 2 }) // hold / enter hold
+}
+
+fn awaiting(now:i64,at:i64)->bool {
+    at>0 && (0..=200).contains(&age(now,at))
+}
+fn motion(count:&mut i32,last:&mut i32,speed:i32,now:i64,at:i64) {
+    if age(now,at)<=5000 {
+        *count=0;
+    } else {
+        *last=speed;
+        *count=if speed>=10 {count.saturating_add(1).min(1000)} else {0};
+    }
+}
+
 fn age(now: i64, at: i64) -> i64 {
     now.saturating_sub(at)
 }
+#[inline(never)]
 pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64, aux: i64) -> Option<i32> {
     match (op, v) {
+        (207, words) => display::step(words,now,aux),
+        (208, words) => display::pulse(words,now,aux),
+        (ARCHIVE, [present, remembered, count]) => Some(i32::from(
+            *present == 1 && (*remembered == 1 || (0..8).contains(count)),
+        )),
+        (LEGACY_INPUT, [present, remembered, count, active, existing, retired, rich, lane]) => {
+            let allowed = *present == 1
+                && *remembered == 0
+                && *retired == 0
+                && *active != 2
+                && (*active == 1 || *existing == 1 || (0..8).contains(count))
+                && (*rich == 0 || *lane < 0);
+            Some(if !allowed {
+                0
+            } else if *rich == 0 {
+                1
+            } else {
+                2
+            })
+        }
+        (QUIET_COMMIT, fields) => display::commit(fields,now,aux),
+        (DISTANCE, [flags, kind, meters, emitted]) => {
+            let slot = READY | SLOT;
+            if *flags & slot != slot {
+                return Some(0);
+            }
+            let current = *flags & CURRENT != 0 && known(*kind);
+            let matched = current && paired(*flags);
+            let seen = current && meters == emitted;
+            Some(
+                1 | (i32::from(seen) << 1)
+                    | (i32::from(seen && matched && *flags & FIRST != 0) << 2)
+                    | (i32::from(matched) << 3),
+            )
+        }
+        (STOP, [live, shown, owner, rich, legacy, sent]) => {
+            let main = *owner == 1 || *rich == 1;
+            let release = *live != 0 && (main || *shown == 1 || *legacy == 1 || *sent == 1);
+            Some(i32::from(release) | (i32::from(main) << 1))
+        }
+        (TRACE, [seq, keeping, action]) => {
+            *seq = if (0..99_999_999).contains(seq) {
+                seq.saturating_add(1)
+            } else {
+                1
+            };
+            Some(if *keeping == 1 { 1 } else { *action })
+        }
+        (CALLBACK, [event, buffering, pending, suppressed, delivering]) => Some(match *event {
+            // A queued OEM turn is held until its semantic packet completes.
+            _ if *buffering != 0 && (*pending != 0 || *suppressed != 0) => {
+                i32::from(*suppressed != 0 && *event < 32)
+            }
+            0x22 => 2, // lane input must never reach the side-based encoder
+            _ if *suppressed == 0 && *delivering == 0 => {
+                if *event < 32 {
+                    7
+                } else {
+                    6
+                }
+            }
+            0x21 => 3, // textual dump
+            32.. => 4, // unrelated callback
+            _ => 5,    // check this turn against the current phone step
+        }),
+        (ALLOCATE, _) => Some(i32::from((0..8).contains(&aux))),
+        (RESTORE_LIST, [blanked, live, has_list, same, meters, speed]) => {
+            if *blanked == 0 && (*live != 1 || *has_list != 0) {
+                return Some(0);
+            }
+            // A returning turn under three seconds away may still be the
+            // one just cleared in a tunnel. Let a different step through.
+            let near = *same == 1
+                && *meters >= 0
+                && i64::from(*meters).saturating_mul(3600) < i64::from(*speed).saturating_mul(3000);
+            Some(if near && (aux == 0 || now < aux) {
+                2
+            } else if near && age(now, aux) < 3000 {
+                0
+            } else {
+                1
+            })
+        }
+        (CIRCLE_ICON, _) => Some(i32::from(matches!(aux,0x60..=0x6a|0xc0..=0xca))),
+        (RETAIN, words) => display::retain(words,now,aux),
         (MATCH, [kind, event, side]) => Some(i32::from(matched(*kind, *event, *side))),
         (KNOWN, _) => Some(i32::from(known(aux as i32))),
         (AHEAD, [event, side, alternate]) => Some(fork(*event, *side, *alternate != 0)),
+        (NEXT, [flags, current, kind, alternate, blocked, keeping]) => {
+            if *blocked != 0
+                || *keeping != 1
+                || !paired(*flags)
+                || *flags & BLOCKED != 0
+                || !known(*current)
+            {
+                return Some(-1);
+            }
+            match *kind {
+                -1 => Some(0),
+                25 | 26 => Some(fork(
+                    9,
+                    i32::from(*SIDE.get(*kind as usize)?),
+                    *alternate != 0,
+                )),
+                _ => Some(-1),
+            }
+        }
         (NEXT, [kind, alternate]) => Some(if matches!(*kind, 25 | 26) {
-            fork(9, *SIDE.get(*kind as usize)?, *alternate != 0)
+            fork(9, i32::from(*SIDE.get(*kind as usize)?), *alternate != 0)
         } else {
             0
         }),
@@ -189,22 +404,13 @@ pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64, aux: i64) -> Option<i32
                 0
             },
         ),
-        (AWAIT, _) => Some(i32::from(aux > 0 && (0..=200).contains(&age(now, aux)))),
+        (AWAIT, _) => Some(i32::from(awaiting(now,aux))),
         (MOVE, [count, last, speed]) => {
-            if age(now, aux) <= 5000 {
-                *count = 0
-            } else {
-                *last = *speed;
-                *count = if *speed >= 10 {
-                    count.saturating_add(1).min(1000)
-                } else {
-                    0
-                }
-            }
+            motion(count,last,*speed,now,aux);
             Some(1)
         }
         (RECENT, _) => Some(i32::from((0..=15000).contains(&age(now, aux)))),
-        (RETIRE, [moving, tunnel]) => Some(match *tunnel {
+        (RETIRE, [_, _, _, moving, ..]) => Some(match aux {
             1 => 0,
             2 => 1,
             _ if *moving >= 2 => 2,
@@ -217,20 +423,6 @@ pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64, aux: i64) -> Option<i32
                 i32::from(*has != 0)
             },
         ),
-        (BASIS, words) => {
-            let (args, tail) = words.split_first_chunk_mut::<4>()?;
-            let [gap, same, meters, emitted] = *args;
-            let distance = i64::get(&mut tail.iter())?;
-            let at = if gap == 0 || distance < 0 {
-                now
-            } else if same != 0 && meters == emitted {
-                distance.max(aux)
-            } else {
-                distance
-            };
-            at.put(&mut args.iter_mut())?;
-            Some(1)
-        }
         (PREPARE, [status, same, pending, passed, buffering, peer, changed, keeping]) => {
             let queued =
                 *same != 0 && (*pending != 0 || *passed != 0 && *buffering != 0 && *peer == 0);
@@ -247,7 +439,11 @@ pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64, aux: i64) -> Option<i32
                     },
             )
         }
-        (RESUME, [known, same, owner, active, changed, rise, late, whole]) => {
+        // Do not consult the cluster or disturb an open packet before the
+        // filter deadline. The retry and packet assembler share one window.
+        (RESUME, [changed]) => Some(i32::from(*changed == 1 || now >= aux)),
+        (RESUME, []) => Some(crate::envelope::WINDOW as i32),
+        (RESUME, [known, same, owner, active, changed, rise, late, whole, new_step]) => {
             if *known == 0
                 || *same == 0
                 || *owner == 0
@@ -256,27 +452,33 @@ pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64, aux: i64) -> Option<i32
             {
                 Some(0)
             } else {
-                Some(if *whole == 0 { 1 } else { 2 })
+                Some(if *whole == 0 { 1 } else if *new_step == 0 { 2 } else { 3 })
             }
         }
-        (HELD, words) => {
-            let stopped = i64::get(&mut words.iter())?;
-            let dt = age(now, aux);
-            Some(if dt < 0 {
-                0
-            } else if dt <= 600000i64.saturating_add(stopped) {
-                1
-            } else {
-                2
-            })
+        (HELD, words) => Some(held_age(age(now, aux), i64::get(&mut words.iter())?)),
+        (IDLE, args) => display::silence(args,now,aux),
+        (ACCEPT, [status, fresh, over, speaker, suppressed]) => {
+            // 1 render, 2 trace, 4 invalidate, 8 close callback window,
+            // 16 remember semantic input. The latter two precede rendering.
+            let mut action = match *status {
+                2 | 3 if *fresh == 1 => 1,
+                2 | 3 if *over != 0 && *speaker == 0 => 2,
+                2 | 3 => 2 | 4,
+                -1 if aux == 0x72 => 2 | 4,
+                -1 => 4,
+                _ => 0,
+            };
+            if aux == 0x73 && *suppressed == 1 { action |= 8; }
+            if *status == 2 { action |= 16; }
+            Some(action)
         }
         (LANE_SIDE, _) => Some(match aux {
             2..=4 => 2,
             5..=8 => 1,
             _ => 0,
         }),
-        (50, fields) => Some(settings(fields).unwrap_or(0)),
-        (56, _) => Some(family(aux as i32)),
+        (50, fields) => Some(i32::from(settings(fields).is_some())),
+        (205, fields) => route_settings(fields),
         _ => None,
     }
 }
@@ -288,9 +490,30 @@ mod tests {
         s.bytes().map(i32::from).collect()
     }
     #[test]
+    fn filter_frame_and_lane_offsets_share_one_validated_policy() {
+        let mut v = text("1.fedcba9876543210.1,8,40,1000,100,1500,12000,1,30,0,-120,80,1");
+        assert_eq!(dispatch(205, &mut v, 0, 0), Some(1));
+        assert_eq!(
+            &v[..15],
+            &[1, 0, 8, 40, 1000, 100, 1500, 12000, 1, 30, 1, -120, 80, 1, 0xfedcba]
+        );
+        for mut row in [
+            std::vec![0;15],
+            text("1.0123456789abcdef.1,8,40,1000,100,1500,12000,1,61,1,-120,80,1"),
+        ] {
+            assert_eq!(dispatch(205, &mut row, 0, 0), Some(0));
+            assert_eq!(
+                &row[..15],
+                &[0, 0, 8, 40, 1000, 100, 1500, 12000, 0, 30, 0, -120, 80, 0, 0]
+            );
+        }
+        assert_eq!(dispatch(205, &mut [0; 14], 0, 0), None);
+    }
+
+    #[test]
     fn only_a_complete_compatible_display_policy_is_visible() {
         let mut valid = text("1.1234567890abcdef.1,8,40,1000,100,1500,12000,1,30,0,-120,80,1");
-        assert_eq!(settings(&mut valid), Some(1));
+        assert_eq!(dispatch(50, &mut valid, 0, 0), Some(1));
         for bad in [
             "1.1234567890abcdef.1,08,40,1000,100,1500,12000,1,30,0,-120,80,1",
             "1.1234567890abcdef.1,8,40,1000,100,1500,12000,1,61,0,-120,80,1",
@@ -300,6 +523,62 @@ mod tests {
             assert_eq!(settings(&mut text(bad)), None);
         }
     }
+    #[test]
+    fn receiver_gates_and_tunnel_list_restore() {
+        for event in 0..=35 {
+            for b in [0, 1] {
+                for p in [0, 1] {
+                    for s in [0, 1] {
+                        for d in [0, 1] {
+                            let n = dispatch(CALLBACK, &mut [event, b, p, s, d], 0, 0).unwrap();
+                            assert_eq!(n < 2, b == 1 && (p == 1 || s == 1));
+                            if n >= 2 {
+                                assert_eq!(n == 2, event == 34);
+                            }
+                            if event == 34 {
+                                assert!(n == 0 || n == 2);
+                            }
+                            if n == 1 {
+                                assert!(event < 32 && s == 1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (m, at, time, expected) in [
+            (24, 0, 99, 2),
+            (24, 99, 3098, 0),
+            (24, 99, 3099, 1),
+            (25, 0, 99, 1),
+            (24, 99, 98, 2),
+        ] {
+            assert_eq!(
+                dispatch(RESTORE_LIST, &mut [1, 0, 1, 1, m, 30], time, at),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            dispatch(RESTORE_LIST, &mut [0, 1, 1, 1, 10, 100], 45, 0),
+            Some(0)
+        );
+        assert_eq!(
+            dispatch(RESTORE_LIST, &mut [1, 1, 1, 0, 10, 100], 45, 0),
+            Some(1)
+        );
+        for n in 0..10 {
+            assert_eq!(dispatch(ALLOCATE, &mut [0], 0, n), Some(i32::from(n < 8)));
+        }
+        assert_eq!(dispatch(NEXT, &mut [7, 3, 25, 0, 0, 1], 0, 0), Some(174));
+        assert_eq!(dispatch(NEXT, &mut [7, 3, -1, 0, 0, 1], 0, 0), Some(0));
+        for bit in [BLOCKED, OTHER_EPOCH, OTHER_STEP] {
+            assert_eq!(
+                dispatch(NEXT, &mut [7 | bit, 3, 25, 0, 0, 1], 0, 0),
+                Some(-1)
+            );
+        }
+    }
+
     #[test]
     fn time_boundaries_and_order_rollback() {
         for (op, ms) in [(AWAIT, 200), (RECENT, 15_000)] {
@@ -318,8 +597,54 @@ mod tests {
         assert_eq!(moving, [1, 10, 10]);
         assert_eq!(dispatch(MOVE, &mut moving, 6000, 0), Some(1));
         assert_eq!(moving[0], 2);
-        assert_eq!(dispatch(RETIRE, &mut [2, 1], 0, 0), Some(0));
-        assert_eq!(dispatch(RETIRE, &mut [2, 0], 0, 0), Some(2));
+        assert_eq!(dispatch(RETIRE, &mut [0,0,0,2], 0, 1), Some(0));
+        assert_eq!(dispatch(RETIRE, &mut [0,0,0,2], 0, 0), Some(2));
+    }
+    #[test]
+    fn stale_callbacks_cannot_occupy_a_new_epoch_or_the_legacy_cache() {
+        let current = CURRENT | READY | SLOT | FIRST;
+        for extra in [0, OTHER_EPOCH, OTHER_STEP, OTHER_EPOCH | OTHER_STEP] {
+            let f = current | extra;
+            assert_eq!(
+                dispatch(DISTANCE, &mut [f, 8, 30, 30], 0, 0),
+                Some(if extra == 0 { 15 } else { 3 })
+            );
+            assert_eq!(
+                dispatch(DISTANCE, &mut [f, 8, 30, 31], 0, 0),
+                Some(if extra == 0 { 9 } else { 1 })
+            );
+            assert_eq!(ready(f), extra == 0);
+        }
+        for count in 0..=9 {
+            assert_eq!(
+                dispatch(ARCHIVE, &mut [1, 0, count], 0, 0),
+                Some(i32::from(count < 8))
+            );
+            for (active, existing) in [(0, 0), (0, 1), (1, 0), (2, 1)] {
+                let allow = active != 2 && (active == 1 || existing == 1 || count < 8);
+                let mut input = [1, 0, count, active, existing, 0, 1, -1];
+                assert_eq!(
+                    dispatch(LEGACY_INPUT, &mut input, 0, 0),
+                    Some(if allow { 2 } else { 0 })
+                );
+                input[7] = 0;
+                assert_eq!(dispatch(LEGACY_INPUT, &mut input, 0, 0), Some(0));
+                input[1] = 1;
+                input[6] = 0;
+                assert_eq!(dispatch(LEGACY_INPUT, &mut input, 0, 0), Some(0));
+            }
+        }
+        for (now, want) in [(15100, 0), (15101, 2), (850, 0)] {
+            assert_eq!(
+                dispatch(QUIET_COMMIT, &mut [65536,0,0,0,0,0,0,100,0,0,0,0], now, 900),
+                Some(want)
+            );
+        }
+        assert_eq!(dispatch(STOP, &mut [1, 0, 0, 0, 1, 0], 0, 0), Some(1));
+        assert_eq!(dispatch(STOP, &mut [0, 1, 1, 0, 0, 1], 0, 0), Some(2));
+        let mut next = [99_999_999, 1, 6];
+        assert_eq!(dispatch(TRACE, &mut next, 0, 0), Some(1));
+        assert_eq!(next[0], 1);
     }
     #[test]
     fn callback_requires_the_current_step_and_explicit_side() {
@@ -359,5 +684,50 @@ mod tests {
         assert_eq!(dispatch(AWAIT, &mut [], 1201, 1000), Some(0));
         assert_eq!(dispatch(HELD, &mut [3000, 0], 604000, 1000), Some(1));
         assert_eq!(dispatch(HELD, &mut [3000, 0], 604001, 1000), Some(2));
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+    #[test]
+    fn commit_and_filter_schedule_share_the_assembly_window() {
+        assert_eq!(dispatch(RESUME, &mut [0], 89, 90), Some(0));
+        assert_eq!(dispatch(RESUME, &mut [1], 89, 90), Some(1));
+        assert_eq!(dispatch(RESUME, &mut [0], 90, 90), Some(1));
+        assert_eq!(dispatch(RESUME, &mut [], 0, 0), Some(2000));
+        for step in [0, 1] {
+            assert_eq!(dispatch(RESUME, &mut [1,1,1,1,0,1,1,1,step],0,0), Some(2 + step));
+            assert_eq!(dispatch(RESUME, &mut [1,1,1,1,0,1,0,1,step],0,0), Some(0));
+        }
+        assert_eq!(dispatch(ACCEPT, &mut [1,0,1,0,1],0,0x73), Some(8));
+        assert_eq!(dispatch(ACCEPT, &mut [2,1,0,1,0],0,0x72), Some(16 | 1));
+        assert_eq!(dispatch(ACCEPT, &mut [-1,0,0,1,1],0,0x73), Some(8 | 4));
+    }
+
+    #[test]
+    fn held_frame_cannot_outlive_either_stamp_or_erase_an_open_message() {
+        let mut v = [0, 0, 1, 0, 0, 1, 0, 10, 0, 200, 0];
+        assert_eq!(idle(&v, 600210, 10), Some(2));
+        assert_eq!(idle(&v, 600211, 10), Some(3));
+        v[4] = 1;
+        assert_eq!(idle(&v, 600211, 10), Some(3));
+        v[3] = 1;
+        assert_eq!(idle(&v, 600211, 10), Some(2));
+        v[4] = 0;
+        v[6] = 2;
+        assert_eq!(idle(&v, 30000, 10), Some(5));
+        v[4] = 2;
+        assert_eq!(idle(&v, 30000, 10), Some(4));
+        v[1] = 1;
+        assert_eq!(idle(&v, 30000, 10), Some(0));
+        v[0] = 1;
+        assert_eq!(idle(&v, 30000, 10), Some(1));
+        assert_eq!(display::inspect(65536,15001,1,0), 0);
+        assert_eq!(display::inspect(65536,15002,1,0), 1);
+        assert_eq!(display::inspect(131072,15006,0,5), 2);
+        assert_eq!(dispatch(ACCEPT, &mut [3, 0, 1, 0, 0], 0, 0x72), Some(2));
+        assert_eq!(dispatch(ACCEPT, &mut [3, 0, 1, 1, 0], 0, 0x72), Some(2 | 4));
+        assert_eq!(dispatch(ACCEPT, &mut [-1, 0, 1, 0, 0], 0, 0x72), Some(2 | 4));
     }
 }

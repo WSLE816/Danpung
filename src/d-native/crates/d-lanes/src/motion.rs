@@ -2,6 +2,9 @@
 //! Six actual OEM observations, held by the caller. A timer never counts
 //! as a reading. An invalid speed breaks a stop but cannot replace the
 //! last valid speed used for the AR distance curve.
+use super::tunnel::{Motion, WORDS};
+
+const HISTORY: usize = 8 + 6 * 4;
 const SAMPLE: i32 = 10;
 const SPEED: i32 = 11;
 const TUNNEL: i32 = 14;
@@ -64,11 +67,13 @@ fn standing(data: &mut [i32], now: i64, guidance: i64) -> Option<i32> {
     Some(1)
 }
 
+// Keep the motion state machine out of the shared ARM guidance entry.
+#[inline(never)]
 pub(super) fn dispatch(op: i32, data: &mut [i32], now: i64, requested: i64) -> Option<i32> {
     if op == STAND {
         return standing(data, now, requested);
     }
-    if data.len() != 50 {
+    if data.len() != HISTORY + WORDS {
         return None;
     }
     let (header, rest) = data.split_at_mut_checked(8)?;
@@ -108,7 +113,10 @@ pub(super) fn dispatch(op: i32, data: &mut [i32], now: i64, requested: i64) -> O
         }
         TUNNEL | APPROACH => {
             let (head, tail) = rows.split_at_checked(pos)?;
-            let mut dst = output.as_chunks_mut::<3>().0.iter_mut();
+            // The projection lock owns this manoeuvre and the caller holds
+            // the sampler monitor. Decode once, even for a full wrapped ring.
+            let frame: &mut [i32; WORDS] = output.try_into().ok()?;
+            let mut motion = Motion::read(frame)?;
             *a = 0;
             *b = -1;
             for &[l, h, v, gear] in tail.iter().chain(head) {
@@ -121,10 +129,11 @@ pub(super) fn dispatch(op: i32, data: &mut [i32], now: i64, requested: i64) -> O
                     *b = -1;
                     break;
                 }
-                *dst.next()? = [l, h, v];
+                motion.sample(when, v);
                 *a = a.wrapping_add(1);
                 *b = gear;
             }
+            motion.write(frame);
         }
         _ => return None,
     }
@@ -142,10 +151,10 @@ mod tests {
     }
     #[test]
     fn invalid_speed_does_not_prove_a_stop_or_refresh_the_last_speed() {
-        let mut v = [0; 50];
+        let mut v = [0; 56];
         sample(&mut v, 0, 1, 800);
         sample(&mut v, 0, 0, 1000);
-        fn observe(v: &mut [i32; 50], now: i64) -> Observation {
+        fn observe(v: &mut [i32; 56], now: i64) -> Observation {
             observation(
                 (&mut v[2..7]).try_into().expect("five sample words"),
                 now,
@@ -163,15 +172,48 @@ mod tests {
     }
     #[test]
     fn ordered_ring_never_applies_a_future_or_post_reversal_sample() {
-        let mut v = [0; 50];
+        let mut v = [0; 56];
         for n in 1..=9 {
             sample(&mut v, n, i32::from(n == 7), i64::from(n));
         }
+        // Compare all 24 words to the previous per-sample integration,
+        // including the fraction, the wheel clock and the last good speed.
+        let mut frame = [0; 24];
+        assert_eq!(
+            super::super::tunnel::update(&mut frame, 0, 300, 0, 0),
+            Some(0)
+        );
+        v[32..].copy_from_slice(&frame);
+        let fresh = v;
         assert_eq!(dispatch(APPROACH, &mut v, 9, 4), Some(1));
         assert_eq!(&v[..2], &[2, -1]);
-        assert_eq!(&v[32..38], &[5, 0, 5, 6, 0, 6]);
+        for n in 5..=6 {
+            assert_eq!(
+                super::super::tunnel::update(&mut frame, 1, n, i64::from(n), 0),
+                Some(0)
+            );
+        }
+        assert_eq!(&v[32..], &frame);
+        v = fresh;
+        frame.copy_from_slice(&fresh[32..]);
         assert_eq!(dispatch(TUNNEL, &mut v, 7, 0), Some(1));
-        assert_eq!(v[0], 4);
-        assert_eq!(v[32], 4);
+        assert_eq!(&v[..2], &[4, 1]);
+        for n in 4..=7 {
+            assert_eq!(
+                super::super::tunnel::update(&mut frame, 1, n, i64::from(n), 0),
+                Some(0)
+            );
+        }
+        assert_eq!(&v[32..], &frame);
+        assert_eq!(&v[2..32], &fresh[2..32]);
+    }
+    #[test]
+    fn malformed_ring_or_foreign_frame_is_never_published() {
+        let mut v = [0; 56];
+        assert_eq!(dispatch(TUNNEL, &mut v, 7, 0), None);
+        assert_eq!(dispatch(TUNNEL, &mut v[..55], 7, 0), None);
+        assert_eq!(dispatch(APPROACH, &mut v[..50], 7, 0), None);
+        v[7] = 6;
+        assert_eq!(dispatch(APPROACH, &mut v, 7, 0), None);
     }
 }

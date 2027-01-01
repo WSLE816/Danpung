@@ -181,15 +181,20 @@ def prepare(fixture, images, product, *, version):
         compact = {**main, "widthPixels": 1280, "widthPhysical": 240, "heightPhysical": 135,
                    "viewArea": {"widthPixels": 1280}}
         offer = {"features": ["vehicleStateProtocol", "altScreen", "viewAreas", "uiSync"]}
-        for directory, source in (("overlap", "carplay_guest_overlap"), ("frame-test", "carplay_frame_history"),
-                                  ("packet-test", "carplay_iap2_reject")):
+        # Isolate the driver properties in the zoom guest. The stock and
+        # timer regression guests continue to read the original properties.
+        for directory, source, define, export in (
+            ("overlap", "carplay_guest_overlap", "OBSERVE_TIMER_OPEN", "open"),
+            ("zoom", "carplay_guest_overlap", "ZOOM_TEST", "__system_property_get"),
+            ("frame-test", "carplay_frame_history", None, None),
+            ("packet-test", "carplay_iap2_reject", None, None),
+        ):
             side = work / directory
             side.mkdir()
             (side / "root").symlink_to(work / "root", target_is_directory=True)
-            observe = directory == "overlap"
             compile_c(str(Path(__file__).resolve().with_name(source)), side / "runner.o",
-                      *(["-DOBSERVE_TIMER_OPEN"] if observe else []))
-            run(*ld, *(["--export-dynamic-symbol=open"] if observe else []),
+                      *([f"-D{define}"] if define else []))
+            run(*ld, *([f"--export-dynamic-symbol={export}"] if export else []),
                 "-pie", "--no-rosegment", "--hash-style=sysv", "--dynamic-linker=/system/bin/linker",
                 "-e", "_start", "-z", "defs", "-o", side / "host", work / "start.o", side / "runner.o",
                 "-L", imports, "-lc", "-ldl")
@@ -268,7 +273,27 @@ def link_history(directory):
     return rows
 
 
+def check_map_zoom(work, qemu):
+    with tempfile.TemporaryDirectory(prefix="zoom-", dir=work) as session:
+        directory = Path(session)
+        (directory / "root").symlink_to(work / "root", target_is_directory=True)
+        (directory / "host").symlink_to(work / "zoom" / "host")
+        for fixture in work.glob("guest-*.bplist"):
+            (directory / fixture.name).symlink_to(fixture)
+        (directory / "guest-queue-schema").write_bytes(queue_schema())
+        guest.run_mode(directory, qemu, "arm-zoom", loopback=True)
+        # The first two inputs are cancelled before send. The last two
+        # reach the OEM queue adapter, which has no paired iPhone here.
+        lines = (directory / "map.log").read_text(errors="replace").splitlines()
+        submissions = [s.split("cpmapzoom ", 1)[1].strip() for s in lines if "cpmapzoom " in s]
+        if submissions != [f"v=1 stage=1 dir={i % 2} status={rc} http=0"
+                           for i, rc in enumerate((-6709, -6709, -6735, -6735))]:
+            raise ValueError("CP 확대·축소 예약·철회·전송 요청 경계 오류")
+
+
 def execute(work, qemu, mode):
+    if mode == "arm-queue-stale":
+        check_map_zoom(work, qemu)
     side = mode in ("arm-panel-events", "cp37-view-areas", "arm-layout-latch", "arm-stale-leaf", "arm-overlap", "arm-caps-revoked", "arm-ax1-geometry", "arm-queue-stale", "arm-queue-expiry", "arm-f08-numeric")
     with tempfile.TemporaryDirectory(prefix="session-", dir=work) as session:
         directory = Path(session)
@@ -291,6 +316,20 @@ def execute(work, qemu, mode):
                      2, -1, 0, 0, 0, 0, 0, 782, 30030, 1, 80, 1]
             (directory / "danpung-cpc.link.history").write_bytes((" ".join(map(str, prior)) + "\n").encode())
         rc = guest.run_mode(directory, qemu, mode if side else "CarPlayCore-" + mode, loopback=True)
+        if mode == "arm-panel-events":
+            # Restart the guest twice in the same private files directory.
+            # The last write is 25%, followed by an intentionally damaged row.
+            stored = directory / "danpung-nav.level"
+            for next_mode in ("arm-panel-restore", "arm-panel-events"):
+                kind = stored.lstat().st_mode
+                if (not stat.S_ISREG(kind) or stat.S_IMODE(kind) != 0o600
+                        or stored.read_bytes() != bytes((78, 1, 25, 230))
+                        or (directory / ".danpung-nav.level.tmp").exists()):
+                    raise ValueError("CP 안내 음량 저장 형식이나 접근 권한 오류")
+                if next_mode == "arm-panel-events":
+                    stored.write_bytes(bytes((78, 1, 25, 230, 0)))
+                (directory / "danpung-screen.state").unlink()
+                guest.run_mode(directory, qemu, next_mode, loopback=True)
         if mode == "arm-stale-leaf":
             kind = record.lstat().st_mode
             if not stat.S_ISREG(kind) or stat.S_IMODE(kind) != 0o600 or canary.read_bytes() != b"keep":

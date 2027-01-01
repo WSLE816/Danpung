@@ -1,64 +1,50 @@
 package kr.danpung;
 
+import kr.danpung.dnative.NativeFiles;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.lang.reflect.Array;
-import java.lang.reflect.Method;
 
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.util.Log;
+import kr.danpung.dnative.DLanesBridge;
 
 public final class DanpungLog implements Runnable {
     static final String KEY = "persist.danpung.log";
     static final String ALIAS = "persist.danpung.lane.log";
-    static final long CACHE_MS = 2000L;
     private static final File EPOCH = new File("/data/nemesis/danpung-control/log-generation");
     private static final File FENCE = new File("/data/nemesis/danpung-control/log-fence");
     private static final String ACK_PREFIX = "danpung-log-ack.";
-    private static final long STALE_ACK_AGE_MS = 60_000L;
     static final Object WRITER = new Object();
     private static final Object STATE = new Object();
     private static final Object LOGCAT = new Object();
-    private static volatile long at;
-    private static volatile boolean cached;
-    private static volatile boolean recent;
-    private static volatile boolean valid;
+    // One release store for the Android sample clock, native TTL and permissions.
+    // The writer and reset paths retain only the previous file bit.
+    private static volatile long window;
+    private static final int[] gate = new int[4];
     private static volatile int generation;
     private static volatile boolean watched;
     private static volatile long fileGeneration;
-    private static long fileSequence;
+    // The writer monitor also guards the acknowledgement scratch buffer.
+    private static final int[] writes = new int[128];
     private static long logSequence;
-    private static int cpSequence;
-
-    // The common lane encoder can report a rejected CP frame without pulling
-    // the DiPO input parser into GPM and the stock navigation app.
-    private static synchronized int nextCpSequence() {
-        cpSequence = cpSequence < 1 || cpSequence >= 99999999 ? 1 : cpSequence + 1;
-        return cpSequence;
-    }
-
-    static StringBuilder cpLine(int stage, int capacity) {
-        if (!metrics()) return null;
-        return new StringBuilder(capacity).append("cpdiag v=1 seq=").append(nextCpSequence())
-                .append(" stage=").append(stage);
-    }
-
-    static void cpDiagnostic(StringBuilder line) {
-        metric("DanpungCpLanes", line.toString());
-    }
-
-    static void cpDiagnostic(int stage, String fields) {
-        StringBuilder line = cpLine(stage, fields.length() + 40);
-        if (line != null) cpDiagnostic(line.append(fields));
-    }
+    // DiPO uses the same sequence for ordinary CP observations and lane
+    // rejection. The shared lane writer has no dependency on the DiPO DEX.
+    static final int[] cpSequence = new int[1];
 
     static void cpStop(int at, int reason) {
         try {
-            if (at < 1 || at > 8 || reason < 1 || reason > 8) return;
-            cpDiagnostic(3, " at=" + at + " reason=" + reason);
+            if (!metrics()) return;
+            int[] row=new int[128];
+            row[1]=at;
+            row[2]=reason;
+            String line;
+            synchronized(cpSequence) {
+                line=DLanesBridge.line(193,row,cpSequence[0],0);
+                if(line==null)return;
+                cpSequence[0]=row[0];
+            }
+            metric("DanpungCpLanes",line);
         } catch (Throwable ignored) { }
     }
 
@@ -82,42 +68,35 @@ public final class DanpungLog implements Runnable {
         return enabled(true);
     }
 
+    private static int sample(int op, long now) {
+        gate[0] = SystemProperties.getInt(KEY,-1);
+        gate[1] = gate[0]<0 ? SystemProperties.getInt(ALIAS,0) : 0;
+        gate[2] = SystemProperties.getInt("sys.danpung.recent",0);
+        gate[3] = SystemProperties.getInt("sys.danpung.accstop",-1);
+        return DLanesBridge.guidance(op,gate,now,window);
+    }
+
+    private static int cached(long now) {
+        long value=window, age=now-(value>>>16);
+        return age>=0 && age<((value>>>3)&8191) ? (int)value&3 : -1;
+    }
+
     private static boolean enabled(boolean allowRecent) {
         try {
-            long now = SystemClock.elapsedRealtime();
-            if (!valid || now < at || now - at >= CACHE_MS) {
-                synchronized (STATE) {
-                    now = SystemClock.elapsedRealtime();
-                    if (!valid || now < at || now - at >= CACHE_MS) {
-                        int value = SystemProperties.getInt(KEY, -1);
-                        if (value < 0) {
-                            value = SystemProperties.getInt(ALIAS, 0);
-                        }
-                        boolean next = value == 1;
-                        if (next && !cached) {
-                            generation++;
-                        }
-                        boolean ram = false;
-                        if (!next) {
-                            try {
-                                ram = SystemProperties.getInt("sys.danpung.recent", 0) == 1
-                                        && SystemProperties.getInt("sys.danpung.accstop", 0) != 1;
-                            } catch (Throwable unavailable) { /* ordinary logging remains independent */ }
-                        }
-                        recent = ram;
-                        cached = next;
-                        at = now;
-                        valid = true;
-                    }
+            int level=cached(SystemClock.elapsedRealtime());
+            if (level<0) synchronized (STATE) {
+                long now=SystemClock.elapsedRealtime();
+                level=cached(now);
+                if (level<0) {
+                    level=sample(170,now);
+                    if (level<=0) { window=0; return false; }
+                    if ((level&4)!=0) generation++;
+                    window=(now<<16)|level;
                 }
             }
-            if (!watched) {
-                watch();
-            }
-            return cached || (allowRecent && valid && recent);
-        } catch (Throwable t) {
-            return false;
-        }
+            if (!watched) watch();
+            return (level & (allowRecent?3:1))!=0;
+        } catch (Throwable unavailable) { return false; }
     }
 
     static boolean developer() {
@@ -131,27 +110,17 @@ public final class DanpungLog implements Runnable {
     }
 
     static String fileName() {
-        long epoch = fileGeneration;
-        return epoch == 0 ? "danpung-lane.log" : "danpung-lane.log.g" + epoch;
+        String name = DLanesBridge.line(165,new int[128],fileGeneration,0);
+        if (name == null) throw new IllegalStateException("log generation");
+        return name;
     }
 
-    // Called only with WRITER held, after the append stream has closed.
     static void fileClosed(boolean success) {
-        if (success) {
-            fileSequence++;
-        }
-        writeFault = !success;
+        writeFault = DLanesBridge.guidance(166,writes,success ? 1 : 0,0) != 1;
     }
 
     private static String read(File path) throws IOException {
-        byte[] buffer = new byte[1024];
-        FileInputStream input = new FileInputStream(path);
-        try {
-            int count = input.read(buffer);
-            return count < 0 ? "" : new String(buffer, 0, count, "US-ASCII");
-        } finally {
-            input.close();
-        }
+        return new String(NativeFiles.recordBytes(path,1024),"US-ASCII");
     }
 
     private static void watch() {
@@ -166,23 +135,11 @@ public final class DanpungLog implements Runnable {
 
     private boolean openWatcher() throws IOException {
         File proc = new File("/proc");
-        String name = read(new File(proc, "self/cmdline"));
-        int end = name.indexOf(0);
-        if (end >= 0) name = name.substring(0, end);
-        int colon = name.indexOf(':');
-        if (colon >= 0) name = name.substring(0, colon);
-        if (!"com.google.android.projection.sink".equals(name)
-                && !"com.daudio.app.dipo".equals(name)
-                && !"com.mnsoft.navi".equals(name)) return false;
-        String stat = read(new File(proc, "self/stat"));
-        int space = stat.indexOf(' ');
-        int comm = stat.lastIndexOf(") ");
-        if (space <= 0 || comm <= space) return false;
-        String pid = stat.substring(0, space);
-        if (!pidToken(pid)) return false;
-        String[] fields = stat.substring(comm + 2).split(" +", 21);
-        if (fields.length <= 19) return false;
-        started = fields[19];
+        String[] writer=DLanesBridge.writer(NativeFiles.prefix(new File(proc,"self/cmdline"),128),
+                NativeFiles.prefix(new File(proc,"self/stat"),1024));
+        if(writer==null)return false;
+        String name=writer[0],pid=writer[1];
+        started=writer[2];
         File directory = new File("/data/data/" + name + "/files");
         if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) return false;
         ack = new File(directory, ACK_PREFIX + pid);
@@ -190,49 +147,40 @@ public final class DanpungLog implements Runnable {
         return true;
     }
 
-    private static boolean pidToken(String pid) {
-        if (pid.length() == 0 || pid.charAt(0) == '0') return false;
-        for (int index = 0; index < pid.length(); index++) {
-            char digit = pid.charAt(index);
-            if (digit < '0' || digit > '9') return false;
-        }
-        return true;
+    private static boolean processToken(String pid, long modified, long now) {
+        int[] units = DLanesBridge.property(pid,0);
+        return units != null && DLanesBridge.guidance(167,units,modified,now) == 1;
     }
 
     static void pruneAcks(File directory, File proc, String self) {
         File[] entries = directory.listFiles();
         if (entries == null) return;
-        long cutoff = System.currentTimeMillis() - STALE_ACK_AGE_MS;
+        long now = System.currentTimeMillis();
         for (File entry : entries) {
             String name = entry.getName();
             if (!name.startsWith(ACK_PREFIX)) continue;
             String pid = name.substring(ACK_PREFIX.length());
             if (pid.endsWith(".tmp")) pid = pid.substring(0, pid.length() - 4);
-            if (!pidToken(pid) || self.equals(pid) || !entry.isFile()) continue;
+            if (self.equals(pid) || !entry.isFile()) continue;
             // Keep live and reused PIDs, and leave recently published files alone.
             long modified = entry.lastModified();
-            if (modified > 0 && modified <= cutoff && !new File(proc, pid).exists()
+            if (now > 0 && processToken(pid,modified,now) && !new File(proc, pid).exists()
                     && entry.lastModified() == modified) {
                 entry.delete();
             }
         }
     }
 
-    private static long epoch(String request) {
-        String[] fields = request.split(" ", 3);
-        if (fields.length != 3 || (!"always".equals(fields[2]) && !"manual".equals(fields[2]))) return 0;
-        try {
-            return Long.parseLong(fields[0]);
-        } catch (NumberFormatException invalid) {
-            return 0;
-        }
+    private static long readEpoch(String request) {
+        int[] data = DLanesBridge.property(request,2);
+        if (data == null || DLanesBridge.guidance(168,data,0,0) != 1) return 0;
+        return ((long)data[1] << 32) | (data[0] & 0xffffffffL);
     }
 
-    /** Called with WRITER held, before the first append can race watcher startup. */
     static void prepareFile() throws IOException {
         if (fileGenerationReady) return;
         if (EPOCH.isFile()) {
-            advance(epoch(read(EPOCH).trim()));
+            advance(readEpoch(read(EPOCH).trim()));
         }
         fileGenerationReady = true;
     }
@@ -242,7 +190,7 @@ public final class DanpungLog implements Runnable {
         fileGeneration = next;
         synchronized (STATE) {
             generation++;
-            valid = false;
+            window &= 1;
         }
     }
 
@@ -252,7 +200,7 @@ public final class DanpungLog implements Runnable {
             if (!pointer.isFile()) return false;
             String request = read(pointer).trim();
             if (request.equals(accepted)) return false;
-            long next = epoch(request);
+            long next = readEpoch(request);
             if (next <= 0) return false;
             synchronized (WRITER) {
                 if (next < fileGeneration) return false;
@@ -263,15 +211,12 @@ public final class DanpungLog implements Runnable {
                 }
                 fileGenerationReady = true;
                 if (writeFault) return true;
+                String counters = DLanesBridge.line(165,writes,logs,1);
+                if (counters == null) return true;
                 // No open append FD can overlap this section. Publish the ACK
                 // only after the switch and the previous write's close.
                 File temp = new File(ack.getPath() + ".tmp");
-                FileOutputStream out = new FileOutputStream(temp);
-                try {
-                    out.write((request + " " + started + " " + fileSequence + " " + logs + "\n").getBytes("US-ASCII"));
-                } finally {
-                    out.close();
-                }
+                NativeFiles.Store.write(temp,(request + " " + started + counters).getBytes("US-ASCII"),false);
                 if (!temp.renameTo(ack)) return true;
                 accepted = request;
                 return false;
@@ -307,19 +252,13 @@ public final class DanpungLog implements Runnable {
     }
 
     private static boolean parked() {
-        try {
-            int gate = SystemProperties.getInt(KEY, -1);
-            // A logd stop or resume can fit inside the normal two-second cache.
-            // Never open the gate here. The next writer must read its own value.
-            if ((gate == 0 && cached) || (gate == 1 && valid && !cached)) {
-                synchronized (STATE) {
-                    valid = false;
-                    if (gate == 0) cached = false;
-                }
-            }
-            return gate == 0 && SystemProperties.getInt("sys.danpung.accstop", -1) == 1;
-        } catch (Throwable unavailable) {
-            return false;
+        synchronized (STATE) {
+            try {
+                int action=sample(171,0);
+                if (action<0) { window=0; return false; }
+                if ((action&2)!=0) window=0;
+                return (action&1)!=0;
+            } catch (Throwable unavailable) { window=0; return false; }
         }
     }
 
@@ -334,19 +273,22 @@ public final class DanpungLog implements Runnable {
         try {
             barrier(epochFile);
             int quietTicks = 0;
+            int[] flags = {0, observer == null ? 0 : 1, 0};
             while (true) {
                 // The app ACK deadline is 180ms. Even a silently dropped event
                 // cannot defer a live check or the resume check by more than
                 // one 80ms wait. During confirmed standby the native recorder
                 // has no writers. Keep only an occasional file check there.
                 boolean retry = quietTicks == 0 && barrier(fence);
-                long delay = observer == null ? (cached ? 25L : 50L) : 80L;
-                if (retry) delay = 25L;
+                flags[0] = retry ? 1 : 0;
+                flags[2] = (int)window & 1;
+                int delay = DLanesBridge.guidance(169,flags,0,0);
+                if (delay <= 0) return;
                 boolean signaled = false;
                 if (observer == null) Thread.sleep(delay);
                 else signaled = observer.await(delay);
-                if (signaled || retry || !parked()) quietTicks = 0;
-                else quietTicks = (quietTicks + 1) % 12;
+                quietTicks = DLanesBridge.guidance(172,flags,quietTicks,!signaled && !retry && parked() ? 1 : 0);
+                if (quietTicks < 0) return;
             }
         } catch (InterruptedException stopped) {
             // Process shutdown.
@@ -366,7 +308,7 @@ public final class DanpungLog implements Runnable {
 
     /** Test hook: forget the cached value. */
     static void reset() {
-        valid = false;
+        synchronized (STATE) { window &= 1; }
     }
 
     static void metric(String tag, String message) {
@@ -381,7 +323,7 @@ public final class DanpungLog implements Runnable {
         try {
             if (!on()) return;
             synchronized (LOGCAT) {
-                if ((!valid || !cached) && !on()) return;
+                if (!on()) return;
                 Log.i(tag, message);
                 logSequence++;
             }
@@ -396,7 +338,7 @@ public final class DanpungLog implements Runnable {
         if (!app.isDirectory() || !app.getCanonicalFile().equals(app.getAbsoluteFile())) return null;
         File dir = new File(app, "files");
         if (!dir.exists() && dir.mkdir()) {
-            boolean privateMode = chmod0600(dir);
+            boolean privateMode = NativeFiles.Store.privateMode(dir);
             boolean searchable = dir.setExecutable(true, true);
             if (File.separatorChar == '/' && !(privateMode && searchable)) return null;
         }
@@ -405,69 +347,7 @@ public final class DanpungLog implements Runnable {
 
     static boolean snapshot(File dir, String name, String staging, String backup, String payload,
                             boolean durable) throws IOException {
-        File target = new File(dir, name), tmp = new File(dir, staging);
-        File prev = backup == null ? null : new File(dir, backup);
-        if (!safeRegularTarget(dir, target) || !safeRegularTarget(dir, tmp)
-                || prev != null && !safeRegularTarget(dir, prev)) return false;
-        if (tmp.exists() && !tmp.delete() || !tmp.createNewFile()) return false;
-        boolean published = false;
-        try {
-            if (!chmod0600(tmp)) return false;
-            FileOutputStream stream = new FileOutputStream(tmp);
-            try {
-                stream.write(payload.getBytes("US-ASCII"));
-                if (durable) stream.getFD().sync();
-            } finally {
-                stream.close();
-            }
-            // Rotate only once the replacement is ready, preserving the prior
-            // record even if file creation, permission checks or writes fail.
-            if (prev != null && target.exists() && !atomicReplace(target, prev)) return false;
-            published = atomicReplace(tmp, target);
-            return published;
-        } finally {
-            if (!published) tmp.delete();
-        }
-    }
-
-    private static boolean safeRegularTarget(File dir, File f) throws IOException {
-        if (!f.getCanonicalFile().equals(f.getAbsoluteFile())) return false;
-        if (f.exists()) return f.isFile();
-        String[] names = dir.list();
-        if (names != null) {
-            String want = f.getName();
-            for (int i = 0; i < names.length; i++) {
-                if (want.equals(names[i])) return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean chmod0600(File f) {
-        boolean cleared = f.setReadable(false, false) && f.setWritable(false, false) && f.setExecutable(false, false);
-        boolean owner = f.setReadable(true, true) && f.setWritable(true, true);
-        return File.separatorChar == '/' ? (cleared && owner) : owner;
-    }
-
-    private static boolean atomicReplace(File src, File dst) {
-        if (File.separatorChar == '/') {
-            return src.renameTo(dst);
-        }
-        try {
-            Class<?> pathCls = Class.forName("java.nio.file.Path");
-            Class<?> copyOptCls = Class.forName("java.nio.file.CopyOption");
-            Class<?> stdOptCls = Class.forName("java.nio.file.StandardCopyOption");
-            Method toPath = File.class.getMethod("toPath");
-            Method valueOf = Enum.class.getMethod("valueOf", Class.class, String.class);
-            Object opts = Array.newInstance(copyOptCls, 2);
-            Array.set(opts, 0, valueOf.invoke(null, stdOptCls, "REPLACE_EXISTING"));
-            Array.set(opts, 1, valueOf.invoke(null, stdOptCls, "ATOMIC_MOVE"));
-            Method move = Class.forName("java.nio.file.Files").getMethod("move", pathCls, pathCls, opts.getClass());
-            move.invoke(null, toPath.invoke(src), toPath.invoke(dst), opts);
-            return true;
-        } catch (Throwable fallback) {
-            // Never sacrifice a prior diagnosis to emulate replacement.
-            return !dst.exists() && src.renameTo(dst);
-        }
+        byte[] bytes = payload.getBytes("US-ASCII");
+        return NativeFiles.Store.publish(dir, name, staging, backup, bytes, bytes.length, durable);
     }
 }

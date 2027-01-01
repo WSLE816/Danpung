@@ -14,26 +14,36 @@ use std::sync::atomic::{AtomicBool, Ordering};
 fn seqlock_many_readers_never_observe_torn_snapshots() {
     let s = SeqLock::new([0u32; 8]);
     let done = AtomicBool::new(false);
+    // Let each reader observe a non-zero publication even when WSL runs
+    // the writer's whole loop in a single time slice.
+    let published = std::sync::Barrier::new(4);
+    let sampled = std::sync::Barrier::new(4);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            for n in 1..50_000u32 {
+            let first = s.try_publish([1; 8]);
+            published.wait();
+            sampled.wait();
+            assert!(first);
+            for n in 2..50_000u32 {
                 assert!(s.try_publish([n; 8]));
             }
             done.store(true, Ordering::Release);
         });
         for _ in 0..3 {
             scope.spawn(|| {
-                let mut last = 0;
-                let mut seen = 0u32;
+                published.wait();
+                let first = s.read_bounded(64);
+                sampled.wait();
+                assert_eq!(first, Some([1; 8]));
+                let mut last = 1;
                 while !done.load(Ordering::Acquire) {
                     if let Some(v) = s.read_bounded(64) {
                         assert!(v.iter().all(|x| *x == v[0]), "찢어진 스냅숏 {v:?}");
                         assert!(v[0] >= last, "시대 역행 {} < {last}", v[0]);
                         last = v[0];
-                        seen += 1;
                     }
                 }
-                assert!(seen > 0);
+                assert_eq!(s.read_bounded(0), Some([49_999; 8]));
             });
         }
     });

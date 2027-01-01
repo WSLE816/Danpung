@@ -4,6 +4,8 @@
 //! GPM session. Only the first video tuple can choose the primary profile.
 use d_kitkat_rt::{digits::unsigned, record, words::Record};
 
+mod geometry;
+
 const BEGIN: i32 = 30;
 const PAUSE: i32 = 31;
 const SELECT: i32 = 32;
@@ -25,6 +27,9 @@ const TAKE: i32 = 47;
 const ROW: i32 = 48;
 const PARAMS: i32 = 49;
 const SURFACE: i32 = 51;
+const CLOSE: i32 = 52;
+const MAP_VIEW: i32 = 53;
+const RETIRED: i32 = 1024;
 const COMPACT_VIDEO: i32 = 512;
 
 const FULL: i32 = 1920;
@@ -57,6 +62,8 @@ fn bit(set: bool, value: i32) -> i32 {
     }
 }
 record!(Panel {
+    retired: bool,
+    literal_240: bool,
     armed: bool,
     legacy: bool,
     climate: bool,
@@ -119,6 +126,9 @@ impl Panel {
         let guard = valid && guard == 1;
         *self = Self {
             armed: true,
+            // Successful property read, developer session and explicit
+            // compact density request. Never applied to a wide split row.
+            literal_240: read == 7,
             legacy,
             climate,
             guard,
@@ -174,7 +184,7 @@ impl Panel {
             self.stock_real = t.real;
             self.supersample = active;
             if active {
-                self.compact_dpi = hero(self.dpi);
+                self.compact_dpi = if self.literal_240 { STOCK_DPI } else { hero(self.dpi) };
                 self.compact_real = 276;
                 self.compact_backup = t.real;
                 self.usable_w = SUPER_W;
@@ -303,6 +313,8 @@ impl Panel {
         let mut note = (0, 0);
         match op {
             BEGIN => self.begin(a),
+            CLOSE => *self = Self { retired: true, ..Self::default() },
+            _ if self.retired => return None,
             PAUSE => {
                 self.full_compact_video = false;
                 if self.climate && !self.guard {
@@ -358,7 +370,8 @@ impl Panel {
             | bit(self.primary_compact, 64)
             | bit(self.paused, 128)
             | bit(selected, 256)
-            | bit(self.full_compact_video, COMPACT_VIDEO);
+            | bit(self.full_compact_video, COMPACT_VIDEO)
+            | bit(self.retired, RETIRED);
         (io[9], io[10]) = self.requested();
         io[11] = self.dpi;
         io[12] = self.real;
@@ -451,6 +464,31 @@ fn axis(value: &mut i32, maximum: i32, denominator: i32) -> (i32, i32, bool) {
         scaled != next,
     )
 }
+// Pixel space is a pair. Do not combine live width with cached height, or
+// substitute the display metrics for a View. Split video has no cached
+// denominator. The caller only attaches a cache for the same live object.
+fn map_view(v: &mut [i32]) -> Option<i32> {
+    // Pointer extraction can straddle a surface re-layout. Both reads
+    // refer to the same Java object but not necessarily the same viewport.
+    let [_,_,_,_,w,h,_,_,_,after_w,after_h,..] = &*v else {return None};
+    if w!=after_w || h!=after_h {return None;}
+    let row = v.first_chunk_mut::<9>()?;
+    let [video_w, video_h, reg_w, reg_h, live_w, live_h, old_w, old_h, role] = *row;
+    (row[0], row[1]) = match role {
+        1 => (reg_w, reg_h),
+        2 => (video_w, video_h),
+        _ => return None,
+    };
+    (row[2], row[3]) = if live_w > 0 && live_h > 0 {
+        (live_w, live_h)
+    } else if role == 1 {
+        (old_w, old_h)
+    } else {
+        return None;
+    };
+    map(v)
+}
+
 fn map(v: &mut [i32]) -> Option<i32> {
     let (io, xy) = v.split_first_chunk_mut::<16>()?;
     let [w, h, dw, dh, ..] = *io;
@@ -500,13 +538,17 @@ fn seconds(ms: i64) -> i64 {
     sec
 }
 
+#[inline(never)]
 pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64, aux: i64) -> Option<i32> {
     match op {
+        212 => geometry::measure(v),
+        213 => geometry::layout(v),
         SURFACE => venue_buffer(v),
         VALID_DPI => Some(allowed(aux as i32)),
         SCALE => Some(scaled(aux as i32).max(120)),
         HERO => Some(hero(aux as i32)),
         MAP => map(v),
+        MAP_VIEW => map_view(v),
         ARM if now >= 0 => {
             seconds(now).checked_add(TTL)?.put(&mut v.iter_mut())?;
             Some(1)
@@ -555,6 +597,36 @@ pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64, aux: i64) -> Option<i32
 mod tests {
     use super::*;
     #[test]
+    fn retired_panel_and_replacement_cannot_reuse_coordinate_space() {
+        let mut p = panel();
+        assert_eq!(dispatch(CLOSE, &mut p, 0, 0), Some(1));
+        assert_eq!(p[8], RETIRED);
+        p[..5].copy_from_slice(&[1920, 1080, 0, 0, 0]);
+        assert_eq!(dispatch(VIDEO, &mut p, 0, 0), None);
+        assert_eq!(p[8], RETIRED);
+        assert_eq!(dispatch(BEGIN, &mut p, 0, 0), Some(1));
+        assert_eq!(p[8] & RETIRED, 0);
+        for role in [-1, 0, 1, 2, 3] {
+            for live in [[0, 720], [1280, 0], [1200, 720]] {
+                let mut frame = [0; 18];
+                frame[..9].copy_from_slice(&[1280, 720, 1920, 1080, live[0], live[1], 1280, 720, role]);
+                frame[9..11].copy_from_slice(&live);
+                let mut changed = frame;
+                changed[9]+=1;
+                assert_eq!(dispatch(MAP_VIEW, &mut changed, 0, 0),None);
+                frame[16] = 600f32.to_bits() as i32;
+                let ok = dispatch(MAP_VIEW, &mut frame, 0, 0).is_some();
+                assert_eq!(ok, role == 1 || role == 2 && live[0] == 1200);
+                if ok {
+                    assert_eq!(frame[0], if role == 1 { 1920 } else { 1280 });
+                    assert_eq!(frame[2], if live[0] == 1200 { 1200 } else { 1280 });
+                    assert_eq!(frame[3], 720);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn venue_requires_live_compact_selection_and_measured_full_panel() {
         let mut p = panel();
         p[..7].copy_from_slice(&[800, 465, 160, 129, 30, 3, 0]);
@@ -595,6 +667,30 @@ mod tests {
         assert_eq!(dispatch(SELECT, &mut p, 0, 0), Some(1));
         p
     }
+    #[test]
+    fn literal_density_is_opt_in_for_active_compact_climate_only() {
+        for flags in [0, 1, 3, 5, 7, 8, -1] {
+            for [legacy, climate, guard] in [[0,1,0], [1,1,0], [0,1,1], [0,0,0]] {
+                let mut p = [0; 48];
+                p[..8].copy_from_slice(&[legacy, climate, guard, 240, 1, 2, 200, flags]);
+                assert_eq!(dispatch(BEGIN, &mut p, 0, 0), Some(1));
+                let mut wide = p;
+                p[..7].copy_from_slice(&[800, 465, 160, 129, 30, 3, 0]);
+                assert_eq!(dispatch(DENSITY, &mut p, 0, 0), Some(1));
+                if climate == 1 && legacy == 0 && guard == 0 && flags != 0 {
+                    assert_eq!(&p[..4], &[1920, 1080, if flags == 7 {240} else {338}, 276]);
+                } else {
+                    assert_eq!(&p[..4], &[800,465,160,129]);
+                }
+                wide[0] = 1;
+                assert_eq!(dispatch(SELECT, &mut wide, 0, 0), Some(1));
+                wide[..7].copy_from_slice(&[1240,720,240,167,60,3,0]);
+                assert_eq!(dispatch(DENSITY, &mut wide, 0, 0), Some(1));
+                if wide[0] == 1920 { assert_eq!(wide[2], 281); }
+            }
+        }
+    }
+
     #[test]
     fn separate_primary_backup_and_registered_touch_dimensions() {
         let mut p = panel();

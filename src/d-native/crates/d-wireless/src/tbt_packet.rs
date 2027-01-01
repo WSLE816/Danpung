@@ -5,6 +5,8 @@
 const ROUTE: i32 = 10;
 const LANES: i32 = 11;
 const DETAIL: i32 = 12;
+const DISPATCH: i32 = 16;
+const INVALID_LANE: i64 = 1 << 16;
 const SKIP: i32 = 0;
 const INTS: i32 = 1;
 const TEXT: i32 = 2;
@@ -21,21 +23,33 @@ fn integer(kind: i32) -> bool {
     matches!(kind, 0..=2 | 4..=6 | 8 | 9)
 }
 
-pub(super) fn valid_type(id: i32, kind: i32, mode: i32) -> bool {
+pub(super) const fn type_mask(id: i32, mode: i32) -> i32 {
+    const ALL: i32 = 0b11_0111_0111; // 0..=2, 4..=6, 8, 9
     match (mode, id) {
-        (1, 1) => matches!(kind, 1 | 5 | 8), // maneuver index
-        (2, _) => integer(kind),
-        (0 | 1, 0) => kind == 5,
-        (0 | 1, 7 | 10) => matches!(kind, 2 | 6),
-        (0 | 1, 13 | 14) => matches!(kind, 1 | 5),
-        (0 | 1, 15 | 20) => kind == 9,
-        (0 | 1, 1 | 2 | 9 | 12) => kind == 8,
-        (0 | 1, _) => integer(kind),
-        _ => false,
+        (1, 1) => (1 << 1) | (1 << 5) | (1 << 8), // maneuver index
+        (2, _) => ALL,
+        (0 | 1, 0) => 1 << 5,
+        (0 | 1, 7 | 10) => (1 << 2) | (1 << 6),
+        (0 | 1, 13 | 14) => (1 << 1) | (1 << 5),
+        (0 | 1, 15 | 20) => 1 << 9,
+        (0 | 1, 1 | 2 | 9 | 12) => 1 << 8,
+        (0 | 1, _) => ALL,
+        _ => 0,
     }
 }
 
+pub(super) fn valid_type(id: i32, kind: i32, mode: i32) -> bool {
+    (0..=9).contains(&kind) && type_mask(id, mode) & (1 << kind) != 0
+}
+
 pub(super) fn getter(op: i32, id: i32, kind: i32) -> i32 {
+    if op == DISPATCH {
+        return match getter(ROUTE, id, kind) {
+            SKIP if getter(LANES, id, kind) == INTS => FIRST,
+            SKIP => MALFORMED,
+            request => request,
+        };
+    }
     match (op, id, kind) {
         (ROUTE | LANES, 0, 5) => INTS,
         (ROUTE, 1, 8) | (ROUTE, 13 | 14, 1 | 5) | (ROUTE, 15 | 20, 9) => INTS,
@@ -115,6 +129,20 @@ pub(super) fn step(
     if state < 0 || data.len() > 256 {
         return -1;
     }
+    if op == DISPATCH {
+        // Bits 0..5 and 8..12 hold the ordinary and lane-only recognizers.
+        // A mixed message can prove an ordinary route, never a lane-only one.
+        let ordinary = step(ROUTE, id, kind, component, data, state & 63, count);
+        if ordinary < 0 {
+            return -1;
+        }
+        let lane = if state & INVALID_LANE != 0 {
+            -1
+        } else {
+            step(LANES, id, kind, component, data, (state >> 8) & 31, count)
+        };
+        return ordinary | if lane < 0 { INVALID_LANE } else { lane << 8 };
+    }
     let shape = getter(op, id, kind);
     if shape < 0 {
         return -1;
@@ -188,9 +216,32 @@ pub(super) fn step(
     }
 }
 
+// Fold one live OEM route table while keeping references in DiPO.
+// 0: any matching live route; 1: an unaddressed lane-only packet needs
+// the entire table live; 2: only the packet's validated targets are read.
+pub(super) fn live(mode: i32, component: i32, id: i32, state: i32, prior: i64) -> i32 {
+    if !matches!(mode, 0..=2) || !matches!(prior, 0 | 1) {
+        return -1;
+    }
+    let selected = component < 0 || component == id;
+    let active = (0..=65535).contains(&id) && matches!(state, 1..=3);
+    if (mode != 0 && !active) || (mode == 2 && !selected) {
+        return -1;
+    }
+    i32::from(prior == 1 || (active && selected))
+}
+
 pub(super) fn finish(op: i32, unaddressed: i32, state: i64) -> i64 {
     if state < 0 {
         return -1;
+    }
+    if op == DISPATCH {
+        let primary = finish(ROUTE, unaddressed, state & 63);
+        return if primary < 0 && state & INVALID_LANE == 0 && finish(LANES, 1, (state >> 8) & 31) == 1 {
+            3 // requires separate live recipient confirmation
+        } else {
+            primary
+        };
     }
     if op == DETAIL {
         let link = state & LINK;
@@ -218,6 +269,39 @@ pub(super) fn finish(op: i32, unaddressed: i32, state: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_confirmation_and_lane_only_have_different_recipient_rules() {
+        for component in [-1, 1, 2] {
+            for id in [-1, 0, 1, 65535, 65536] {
+                for state in [-1, 0, 1, 2, 3, 4, i32::MAX] {
+                    let active = u16::try_from(id).is_ok() && state > 0 && state < 4;
+                    let selected = component < 0 || id == component;
+                    assert_eq!(live(0, component, id, state, 0), i32::from(active && selected));
+                    assert_eq!(live(1, component, id, state, 1), if active { 1 } else { -1 });
+                    assert_eq!(live(2, component, id, state, 0), if active && selected { 1 } else { -1 });
+                }
+            }
+        }
+        assert_eq!(live(2, 1, 1, 1, -1), -1);
+        assert_eq!(live(1, 1, 2, 1, 0), 0);
+    }
+
+    #[test]
+    fn one_dispatch_scan_preserves_primary_precedence_and_rejects_mixed_lanes() {
+        let initial = step(DISPATCH, 0, 5, 1, &[1], 0, 1);
+        let hide = step(DISPATCH, 18, 8, 1, &[0], initial, 1);
+        assert_eq!(finish(DISPATCH, 1, hide), 3);
+        for (id, kind, val, signal) in [
+            (1, 8, 0, 0), (1, 8, 2, 2), (10, 6, 80, 1), (18, 8, 0, -1),
+            (130, 99, 42, -1), (14, 10, 1, -1), (16, 5, 3, 3),
+        ] {
+            let next = step(DISPATCH, id, kind, 1, &[val], hide, 1);
+            assert_eq!(finish(DISPATCH, 1, next), signal);
+        }
+        assert_eq!(finish(DISPATCH, 1, step(DISPATCH, 18, 8, 1, &[], initial, -1)), -1);
+        assert_eq!(finish(DISPATCH, 1, step(DISPATCH, 0, 5, 1, &[2], hide, 1)), -1);
+    }
 
     #[test]
     fn independent_address_and_claims() {

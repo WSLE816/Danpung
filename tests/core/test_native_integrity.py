@@ -175,6 +175,143 @@ class NativeIntegrityTest(unittest.TestCase):
             elif expect == "ok":
                 self.assertNotIn("integrity_detail=", proc.stdout)
 
+    def test_other_package_maintenance_needs_an_inactive_inventory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            tool = root / "system/xbin/nemesis"
+            tool.parent.mkdir(parents=True)
+            tool.write_text('#!/bin/sh\n[ "$*" = "livepatch status" ] && cat "$DANPUNG_ROOT/live"\n')
+            tool.chmod(0o755)
+            app = root / "data/nemesis/apps/danpung/dp-manager"
+            app.mkdir(parents=True)
+            lib = "/system/lib/libDLanes.so"
+            xml = "/system/etc/permissions/android.hardware.wifi.xml"
+            (app / "livepatch-targets.txt").write_text(f"farmed {lib} {PIN}\nfarmed {xml} {PIN}\n")
+            (app.parent / "BUILD").write_text("danpung-test\n")
+            (root / "props").mkdir()
+            # A compatibility-mode identity needs an active model. This is a
+            # synthetic selector for the test, not a new registered profile.
+            (root / "props/ro.build.product").write_text("MQ422HEV.KOR.0000.V039.001.260902")
+            (root / "props/ro.mobis.targetdir").write_text("/system/onebin/mq422hev_kr")
+            (root / "props/sys.boot_completed").write_text("1")
+            env = dict(os.environ, DANPUNG_ROOT=folder, DANPUNG_PROP_MOCK_DIR=str(root / "props"))
+            prefix = ["unshare", "-Ur"] if os.geteuid() else []
+            for flag, applied, more, expected in [
+                (0, "farmed", "", "both"), (1, "farmed", "", "both"),
+                (1, "unmounted", "", "paused"),
+                (1, "unmounted", "/system/lib/peer.so farmed\n", "lib"),
+                (1, "unmounted", "/system/app/peer.odex mounted\n", "active"),
+                (1, "unmounted", f"{xml} unmounted\n", "unknown"),
+            ]:
+                with self.subTest(flag=flag, applied=applied, more=more):
+                    (root / "live").write_text(f"wrapper=1 safe={flag}\n{lib} {applied}\n{xml} {applied}\n{more}")
+                    for action, key in (("livepatch-status", ""), ("ui-state", "lp_")):
+                        reply = subprocess.run([*prefix, *self.engine.prefix(), "ctl", action], env=env,
+                                               text=True, capture_output=True, timeout=20)
+                        self.assertEqual(reply.returncode, 0, reply.stdout[:120] + reply.stderr[:120])
+                        self.assertIn(f"{key}maintenance={expected}", reply.stdout.splitlines())
+
+    def test_livepatch_118_retains_only_verified_stock_utils(self):
+        """1.18 drops an unchanged output and keeps the package entry."""
+        from private_vault import find_private_vault
+        vault = find_private_vault(test=True)
+        stock = Path("stock/hyundai/neev/kor/261103/system/lib/libCarPlayUtils.so")
+        if vault is None or not (vault / stock).is_file():
+            # The package test always supplies a mirror. Public tests still exercise the negative case.
+            if os.environ.get("DANPUNG_CP_TEST_ARCHIVE"):
+                self.fail("missing original CarPlayUtils input")
+            self.skipTest("V040 original CarPlayUtils required")
+        data = (vault / stock).read_bytes()
+        original = hashlib.md5(data).hexdigest()
+        target = "/system/lib/libCarPlayUtils.so"
+        spec = f"assembly:{original}:{original}"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            def put(name, value, executable=False):
+                dest = root / name.lstrip("/")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(value if isinstance(value, bytes) else value.encode())
+                if executable:
+                    dest.chmod(0o755)
+                return dest
+            put("system/xbin/nemesis", '#!/bin/sh\ncase "$1" in\n'
+                         'version) echo "$VERSION";;\nlivepatch) cat "$DANPUNG_ROOT/live";;\n'
+                         '*) exit 1;;\nesac\n', True)
+            md5 = put("commands/md5", '#!/bin/sh\nexec md5sum "$1"\n', True)
+            put("props/ro.build.product", "NEEV.KOR.0000.V040.001.261103")
+            put("props/ro.mobis.targetdir", "/system/onebin/neev_kr")
+            put("props/sys.boot_completed", "1")
+            app = "data/nemesis/apps/danpung/"
+            put(app + "BUILD", "danpung-test\n")
+            lp = "/data/nemesis/livepatch/"
+            reg = lp + "pkg/danpung/"
+            reference = put(lp + "stock" + target, data)
+            visible = put(target, data)
+            prefix = (["unshare", "-Ur"] if os.geteuid() else []) + self.engine.prefix() + ["ctl"]
+            env = dict(os.environ, DANPUNG_ROOT=folder, DANPUNG_PROP_MOCK_DIR=str(root/"props"),
+                       PATH=str(md5.parent)+os.pathsep+os.environ["PATH"])
+            support = "/system/etc/other"
+            out = lp + "out" + support
+            put(out, b"danpung output")
+            put(support, b"danpung output")
+            entries = ("[livepatch]\nid=danpung\nseq=1\nversion=1.0.5.2\nname=Danpung\n"
+                       f"\n[patch.13]\ntarget={target}\nengine=exec\ninput=\n"
+                       "tool=tools/bin/lp-native-porter\nargs=fragment carplay-utils-converter\n"
+                       f"\n[file.1]\ntarget={support}\nsource=files/test\n")
+            entry = put(reg + "entries", entries)
+            put(reg + "status", f"{target}\tok\told\n{support}\tok\told\n")
+            def check(name, ok=False, *, version="1.18.0", link=None, table="", state="",
+                      hint=spec, content=data, safe="0", quick=True):
+                with self.subTest(name=name):
+                    visible.unlink(missing_ok=True)
+                    if link is not None:
+                        visible.symlink_to(link)
+                    elif content is not None:
+                        visible.write_bytes(content)
+                    put(app+"dp-manager/livepatch-targets.txt",
+                        f"mounted {target} {hint}\nfarmed {support} {PIN}\n")
+                    put("live", f"wrapper=1 safe={safe}\n{support} farmed\n"+state)
+                    put(lp+"table", f"{support} {out} - {PIN}\n"+table)
+                    def invoke(*args):
+                        run = subprocess.run([*prefix, *args], env=dict(env, VERSION=version),
+                                             text=True, capture_output=True, timeout=20, check=True)
+                        return dict(line.split("=", 1) for line in run.stdout.splitlines() if "=" in line)
+                    diag = invoke("diag", "integrity")
+                    fields = dict(kv.split("=",1) for kv in diag["integrity"].split())
+                    self.assertEqual(fields["status"] == "ok", ok, fields)
+                    self.assertEqual(diag.get("stock_kept"), "CarPlayUtils" if ok else None, fields)
+                    if ok:
+                        self.assertEqual((fields["live"],fields["out"],fields["mounted"]),("1/1","1/1","0/0"))
+                        self.assertIn("NEEV.V040", diag["stock_cp_utils"].split(","))
+                        self.assertNotIn("integrity_item_1",diag)
+                    elif safe == "0":
+                        self.assertEqual(fields["live"],"1/2")
+                    if quick:
+                        brief = invoke("livepatch-status")
+                        self.assertEqual(brief.get("stock_kept"), "CarPlayUtils" if ok else None)
+                        self.assertEqual(brief["unmounted"], "0" if ok else "1")
+            check("unmodified", True)
+            check("farm", True, link=reference)
+            check("different byte", content=data[:-1]+bytes([data[-1]^1]))
+            check("absent", content=None)
+            check("older engine", version="1.17.4")
+            check("declared edit", hint=f"assembly:{original}:{PIN}")
+            check("unknown pin", hint=f"assembly:{PIN}:{PIN}")
+            check("symlink outside farm", link=put("other", data))
+            check("reported unmounted", state=f"{target} unmounted\n")
+            check("stale row", table=f"{target} {lp}out{target} {original} {original}\n")
+            check("bad row", table=f"{target} ?\n")
+            check("safe", safe="1")
+            saved = put(lp+"out"+target,data)
+            check("stale output")
+            saved.unlink()
+            peer = put(lp+"pkg/peer/entries", f"[livepatch]\nid=peer\n[patch.1]\ntarget={target}\n")
+            check("another owner")
+            peer.unlink()
+            peer.parent.rmdir()
+            entry.write_text(entries.replace("target="+target,"target=/system/lib/absent.so"))
+            check("entry missing")
+
     def test_missing_or_broken_inventory_cannot_credit_unrelated_patches(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

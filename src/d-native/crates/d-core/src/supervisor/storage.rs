@@ -45,7 +45,7 @@ fn dirs(dir: &Path) -> Vec<PathBuf> {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.path())
         .collect();
-    entries.sort();
+    entries.sort_unstable();
     entries
 }
 fn segments(rt: &Runtime) -> Vec<PathBuf> {
@@ -260,6 +260,34 @@ pub(super) fn prune(rt: &Runtime, active: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+// Android toolbox and /proc publish non-negative, plain decimal fields.
+// Accumulate fractional digits from the right, dropping only fractions
+// smaller than one output unit. This avoids binary rounding at boundaries.
+pub(super) fn scaled(text: &str, units: u32) -> Option<u64> {
+    let text = text.strip_prefix('+').unwrap_or(text);
+    let (whole, decimal) = text.split_once('.').unwrap_or((text, ""));
+    if whole.is_empty() && decimal.is_empty() {
+        return None;
+    }
+    let mut frac = 0u64;
+    let units = u64::from(units);
+    for d in decimal.bytes().rev() {
+        if !d.is_ascii_digit() {
+            return None;
+        }
+        frac = (frac + u64::from(d - b'0') * units) / 10;
+    }
+    let whole = if whole.is_empty() {
+        0
+    } else {
+        if !whole.as_bytes().first()?.is_ascii_digit() {
+            return None;
+        }
+        whole.parse::<u64>().ok()?
+    };
+    whole.checked_mul(units)?.checked_add(frac)
+}
+
 pub(crate) fn free_mib() -> i64 {
     let Ok(out) = Command::new(crate::path("/system/bin/df"))
         .arg("/data")
@@ -269,37 +297,47 @@ pub(crate) fn free_mib() -> i64 {
     else {
         return -1;
     };
-    for row in String::from_utf8_lossy(&out.stdout).lines() {
-        let fields: Vec<_> = row.split_whitespace().collect();
-        let word = match fields.first().copied() {
-            Some("/data") => fields.get(3),
-            Some("/data:") => fields
-                .iter()
-                .position(|s| s.starts_with("available"))
-                .and_then(|i| fields.get(i.checked_sub(1)?)),
+    available_mib(&out.stdout)
+}
+
+// Share the same units and strict suffixes with the update and USB gates.
+pub(crate) fn available_mib(raw: &[u8]) -> i64 {
+    for row in String::from_utf8_lossy(raw).lines() {
+        let mut fields = row.split_whitespace();
+        let value = match fields.next() {
+            Some("/data") => fields.nth(2),
+            Some("/data:") => {
+                let mut preceding = None;
+                let mut found = None;
+                for field in fields {
+                    if field.starts_with("available") {
+                        found = preceding;
+                        break;
+                    }
+                    preceding = Some(field);
+                }
+                found
+            }
+            _ => continue,
+        };
+        let Some((suffix, digits)) = value.and_then(|v| v.as_bytes().split_last()) else {
+            return -1;
+        };
+        let Ok(digits) = std::str::from_utf8(digits) else {
+            return -1;
+        };
+        let result = match suffix.to_ascii_lowercase() {
+            b'k' => scaled(digits, 1).map(|n| n / 1024),
+            b'm' => scaled(digits, 1),
+            b'g' => scaled(digits, 1024),
+            b't' => scaled(digits, 1_048_576),
             _ => None,
         };
-        if let Some(s) = word {
-            if !s.is_ascii() || s.len() < 2 {
-                continue;
-            }
-            let (n, u) = s.split_at(s.len() - 1);
-            if let Ok(n) = n.parse::<f64>() {
-                let m = match u {
-                    "K" | "k" => 1.0 / 1024.0,
-                    "M" | "m" => 1.0,
-                    "G" | "g" => 1024.0,
-                    "T" | "t" => 1048576.0,
-                    _ => continue,
-                };
-                if n.is_finite() && n >= 0.0 {
-                    return (n * m) as i64;
-                }
-            }
-        }
+        return result.and_then(|n| i64::try_from(n).ok()).unwrap_or(-1);
     }
     -1
 }
+
 pub(super) fn mark(rt: &Runtime, kind: &str, rest: &str) -> io::Result<()> {
     let file = rt.root.join("marks.txt");
     let input = read(&file);
@@ -472,4 +510,50 @@ pub(super) fn ring_gap(rt: &Runtime) -> io::Result<bool> {
         child.clear();
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod quantities {
+    use super::*;
+    #[test]
+    fn exact_fractional_units_and_both_toolbox_formats() {
+        for (value, want) in [
+            ("100M", 100),
+            ("1.5G", 1536),
+            ("1.25g", 1280),
+            ("0.125G", 128),
+            ("1.999999G", 2047),
+            ("2.0T", 2097152),
+            ("0.0001t", 104),
+            ("0.0T", 0),
+            ("1023.99K", 0),
+            ("1024.25k", 1),
+            ("1.002M", 1),
+            (".5g", 512),
+            ("1xM", -1),
+            ("-1G", -1),
+            ("NaNG", -1),
+            ("InfG", -1),
+            ("1..2G", -1),
+            ("0x1G", -1),
+            ("18446744073709551616T", -1),
+            ("123", -1),
+            ("0.T", 0),
+        ] {
+            for sample in [
+                format!("Filesystem\n/data 32G 30G {value} 4096"),
+                format!("/data: 117M total, 1M used, {value} available (block size 4096)"),
+            ] {
+                assert_eq!(available_mib(sample.as_bytes()), want, "{sample}");
+            }
+        }
+        assert_eq!(available_mib(b"/data: 32M total"), -1);
+        assert_eq!(available_mib(b"/database 0M 0M 50G"), -1);
+        assert_eq!(scaled("1.001", 1000), Some(1001));
+        assert_eq!(scaled("12.00999999999999999", 1000), Some(12009));
+        assert_eq!(scaled("4.39", 10), Some(43));
+        for n in 0..10000 {
+            assert_eq!(scaled(&format!("0.{n:04}"), 1024), Some(n * 1024 / 10000));
+        }
+    }
 }

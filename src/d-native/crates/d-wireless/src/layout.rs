@@ -2,6 +2,11 @@
 //! Numeric CarPlay session records and PhoneProjection ownership facts.
 //! Parsers are bounded by the Android property and diagnostic row sizes.
 
+mod report;
+pub(super) mod session;
+pub(super) use report::encode as report;
+pub(super) use report::gate as theme_gate;
+
 fn decimal(chars: &[i32], width: usize) -> Option<i64> {
     if chars.is_empty() || chars.len() > width || width > 18 {
         return None;
@@ -12,6 +17,33 @@ fn decimal(chars: &[i32], width: usize) -> Option<i64> {
                 .wrapping_add(i64::from(ch.wrapping_sub(48)))
         })
     })
+}
+
+// The manager publishes q<elapsed seconds>. Never accept a signed, padded,
+// non-ASCII or future token as permission to clear a two-strike guard.
+// Evaluate after the last property read under the same idle-state lock.
+pub(super) fn retry(
+    depth: i32,
+    holds: i32,
+    flags: i32,
+    row: &[i32],
+    now: i64,
+    created: i64,
+) -> i64 {
+    let [113, digits @ ..] = row else { return 0 };
+    if depth != 0
+        || holds & 4 != 0
+        || flags != 0b11_1100
+        || created >= 0
+        || matches!(digits, [48, _, ..])
+    {
+        return 0;
+    }
+    let Some(issued) = decimal(digits, 11) else {
+        return 0;
+    };
+    // 11 decimal digits scaled to milliseconds fit in i64.
+    i64::from((0..6000).contains(&now.saturating_sub(issued.wrapping_mul(1000))))
 }
 
 fn layout_fields(values: &[i32]) -> bool {
@@ -44,6 +76,7 @@ fn layout_fields(values: &[i32]) -> bool {
     }
 }
 
+#[inline(never)]
 pub(super) fn record(
     data: &mut [i32],
     count: i32,
@@ -255,6 +288,33 @@ pub(super) fn setup(flags: i32, transport: i32, sync: i32, data: &[i32]) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_canonical_idle_retry_in_its_six_second_window() {
+        let text = [113, 51, 53];
+        for ms in [i64::MIN, -1, 0, 34999, 35000, 40999, 41000, i64::MAX] {
+            assert_eq!(
+                retry(0, 0, 60, &text, ms, -1),
+                i64::from((35000..41000).contains(&ms))
+            );
+        }
+        for flags in 0..64 {
+            assert_eq!(retry(0, 0, flags, &text, 35000, -1), i64::from(flags == 60));
+        }
+        for (depth, state, started) in [(1, 0, -1), (0, 4, -1), (0, 0, 0)] {
+            assert_eq!(retry(depth, state, 60, &text, 35000, started), 0);
+        }
+        for s in [
+            &[113, 43, 51, 53][..],
+            &[113, 48, 51, 53],
+            &[113, 65299, 65301],
+            &[113],
+            &[51, 53],
+        ] {
+            assert_eq!(retry(0, 0, 60, s, 35000, -1), 0);
+        }
+        assert_eq!(retry(0, 0, 60, &[113, 48], 0, -1), 1);
+    }
 
     #[test]
     fn health_exemptions_and_thresholds() {

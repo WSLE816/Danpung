@@ -80,6 +80,7 @@ cp38_active_session_only_observes_ap	dex:HKMC_DiPO	archive-member+host-java+rest
 cp38_first_pair_builtin_5703	dex:Iap2ServerApp	archive-member+host-java+restored-dex	SHIPPED_ARTIFACT	required
 cp39_trip_floor_3154_3100_keeps_turn	dex:HKMC_DiPO	host-java	SHIPPED_SOURCE	none
 cp39_trip_real_passage_3154_3090_clears	dex:HKMC_DiPO	host-java	SHIPPED_SOURCE	none
+cp40_carplay_service_knob_boolean_arguments	dex:HKMC_DiPO	archive-member+host-python+restored-dex	SHIPPED_ARTIFACT	required
 f01_grace_caps_and_cancel	source:d-native/src/d-native/crates/d-carplay/src/grace.rs;dlib:libDCarPlay.so	host-c+host-staticlib	SHIPPED_SOURCE	none
 f01_decode_failure_error_code_filter	dex:HKMC_DiPO	archive-member+host-java+host-python+restored-dex	SHIPPED_ARTIFACT	none
 f01_screen_timeout_fair_comparison_vs_upstream38	native:carplay-core;source:d-native/src/d-native/crates/d-carplay/src/grace.rs;dlib:libDCarPlay.so	host-c+host-python+qemu-arm+host-staticlib	SHIPPED_ARTIFACT	required

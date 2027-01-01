@@ -61,6 +61,7 @@ impl Strip {
 
 struct Stock {
     screen: screen::Screen,
+    receipt: screen::Receipt,
     input: Strip,
     input_at: i64,
     meters: i32,
@@ -71,6 +72,7 @@ struct Stock {
 impl Stock {
     const EMPTY: Self = Self {
         screen: screen::Screen::EMPTY,
+        receipt: screen::Receipt::EMPTY,
         input: Strip::EMPTY,
         input_at: 0,
         meters: -1,
@@ -117,13 +119,23 @@ impl Stock {
                     *dst = *src;
                 }
             }
-            CHANGED => return i32::from(self.delivered.changed(data)),
+            CHANGED if self.delivered.changed(data) => return 1,
+            CHANGED => {
+                return if self.receipt.after_frame && self.screen.visible() {
+                    2
+                } else {
+                    0
+                }
+            }
             SENT => {
                 let Some(next) = Strip::copy(data) else {
                     return -1;
                 };
                 self.delivered = next;
-                self.screen.accepted(now);
+                self.screen.accepted(self.receipt.phone_at);
+                if self.receipt.after_frame {
+                    return 2;
+                }
             }
             LABEL_SENT => self.screen.labelled(),
             RELEASE => self.delivered = Strip::EMPTY,

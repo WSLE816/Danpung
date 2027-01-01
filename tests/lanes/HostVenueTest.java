@@ -60,7 +60,121 @@ public final class HostVenueTest {
         out.getPointerCoords(0, at[0]);
         check(at[0].x == x * 1.5f && at[0].y == y * 1.5f, "visible view as denominator");
     }
+
+    private static boolean maps() {
+        MotionEvent.PointerProperties[] id = {new MotionEvent.PointerProperties()};
+        MotionEvent.PointerCoords[] at = {new MotionEvent.PointerCoords()};
+        at[0].x = 1200; at[0].y = 705;
+        return DanpungAaSide.scaleCompactMotion(MotionEvent.obtain(1, 2, 0, 1, id, at,
+                0, 0, 1f, 1f, 4, 0, 4098, 0), 1280, 720, false, false) != null;
+    }
+
+    private static void replacedAndRetired() {
+        SurfaceView first = view(1280);
+        DanpungAaSide.fixCompactSurfaceLayout(first, false);
+        Object owner = begin("qx23_kr", "", 1, 0, 240);
+        full();
+        first.drainPostedForTest();
+        check(maps(), "initial mapping");
+        first.setSizeForTest(0, 0);
+        check(maps(), "same measured surface can briefly lose layout");
+        SurfaceView second = view(0);
+        second.setSizeForTest(0, 0);
+        DanpungAaSide.fixCompactSurfaceLayout(second, false);
+        boolean premature = maps();
+        second.setSizeForTest(1280, 720);
+        second.drainPostedForTest();
+        check(maps() && second.fixedWidth == 1920, "measured replacement");
+        DanpungAaSide.releaseReceiver(owner);
+        second.drainPostedForTest();
+        check(second.fixedWidth == 0, "closed restore");
+        full();
+        second.drainPostedForTest();
+        boolean after = maps();
+        System.out.println("QX23 replacedBeforeMeasure=" + premature + " fixedAfterClose=" + second.fixedWidth
+                + " touchAfterClose=" + after);
+        check(!premature, "old dimensions borrowed by unmeasured replacement");
+        check(second.fixedWidth == 0 && !after, "late video cannot revive stale buffer or touch");
+        begin("qx23_kr", "", 1, 0, 240);
+        full();
+        second.drainPostedForTest();
+        check(second.fixedWidth == 1920 && maps(), "fresh session rearmed");
+    }
+    private static void lateMeasurements() {
+        final SurfaceView panel = view(1280);
+        DanpungAaSide.fixCompactSurfaceLayout(panel,false);
+        Object rx = begin("qx23_kr","",1,0,240);
+        full();
+        check(maps(), "maps before layout change");
+        MotionEvent.readingForTest = new Runnable() {
+            public void run() { panel.setSizeForTest(1200,720); }
+        };
+        boolean during = maps();
+        panel.setSizeForTest(0,0);
+        boolean measured = HostCpStandardTest.splitTouch(600,360,960,540);
+        DanpungAaSide.releaseReceiver(rx);
+        DanpungAaSide.compactTouchWidth(800,false);
+        DanpungAaSide.compactTouchHeight(465,false);
+        boolean retired = DanpungAaSide.isCompactActive() || DanpungAaSide.needsTouchMapping();
+        System.out.println("QX23 cross-layout mapped="+during+" newest="+measured+" retired="+retired);
+        check(!during && measured && !retired, "one live view measurement per gesture");
+    }
+
+    private static void simultaneousRebind() {
+        final SurfaceView panel = view(1280);
+        DanpungAaSide.fixCompactSurfaceLayout(panel,false);
+        Object rx = begin("qx23_kr","",1,0,240);
+        full();
+        check(maps(),"live frame");
+        MotionEvent.readingForTest = new Runnable() {
+            public void run() {
+                panel.setSizeForTest(1200,720);
+                panel.setSizeForTest(1280,720);
+            }
+        };
+        boolean crossing = maps();
+        check(maps(),"fresh event after re-layout");
+        panel.setSizeForTest(0,0);
+        DanpungAaSide.releaseReceiver(rx);
+        rx = begin("qx23_kr","",1,0,240);
+        full();
+        boolean unmeasured = maps();
+        panel.setSizeForTest(1280,720);
+        check(maps(),"same view after new measurement");
+        DanpungAaSide.releaseReceiver(rx);
+        System.out.println("QX23 outAndBack="+crossing+" previousLink="+unmeasured);
+        check(!crossing && !unmeasured,"one gesture cannot borrow another layout or receiver");
+    }
+
+    private static void declaredDensity() {
+        for (int dev : new int[]{0, 1}) {
+            for (int opt : new int[]{0, 1, 2}) {
+                SystemProperties.P.clear(); SystemProperties.S.clear();
+                SystemProperties.P.put(DanpungAaSide.KEY_CLIMATE, 1);
+                SystemProperties.P.put(DanpungAaSide.KEY_DPI, 240);
+                SystemProperties.set("sys.danpung.diag", "" + dev);
+                SystemProperties.set("sys.danpung.aa240", "" + opt);
+                DanpungAaSide.begin();
+                DanpungAaSide.bindReceiver(new Object());
+                int w = DanpungAaSide.width(800, 465, 160, 129, 30, 3);
+                int h = DanpungAaSide.height(800, 465, 160, 129, 30, 3);
+                int d = DanpungAaSide.density(800, 465, 160, 129, 30, 3);
+                int real = DanpungAaSide.realDensity(800, 465, 160, 129, 30, 3);
+                System.out.println("QX23 dev=" + dev + " lab=" + opt + " video=" + w + "x" + h + " dpi=" + d);
+                check(w==1920 && h==1080 && real==276, "unchanged 16:9 surface and real density");
+                check(d==(dev==1 && opt==1 ? 240 : 338), "literal 240 requires both flags");
+                check(DanpungAaSide.consumeCompactFallbackReal()==129, "stock fallback preserved");
+                check(DanpungAaSide.compactTouchWidth(800, false)==1920 &&
+                        DanpungAaSide.compactTouchHeight(465,false)==1080, "touch unchanged");
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        declaredDensity();
+        replacedAndRetired();
+        lateMeasurements();
+        simultaneousRebind();
         String qx = "qx23_kr";
         for (int dpi : new int[]{160, 180, 200, 216, 240}) {
             SurfaceView v = view(1280);

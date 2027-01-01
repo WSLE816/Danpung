@@ -473,9 +473,11 @@ esac""")
         scope = "NEEV.KOR.0000.V039.001.260902|none|none"
         probe.write_text(f"v=1 op=4 rc=-1 scope={scope} status=ready\n")
         admitted.write_text("1 2 1 0 1 1 1 1 16 16 7\n")
+        (self.props / "sys.danpung.aaset").write_text("v1;1234;5;2;1;1;0;12;2")
         info = (self.collect(1) / "sysinfo.txt").read_text().splitlines()
         self.assertIn(f"climprobe=v=1 op=4 rc=-1 scope={scope} status=ready", info)
         self.assertIn("cpadmit=1 2 1 0 1 1 1 1 16 16 7", info)
+        self.assertIn("sys.danpung.aaset=v1;1234;5;2;1;1;0;12;2", info)
         produced = ("v=1 abi=0xfffffffffff backend=bcm_vr usm_opt=-9,-9,-9,-9 usm_st=-9,-9,-9,-9 "
                     "bcm_opt=2,2,0,0 bcm_st=8,2,0,0 vr_opt=2 caps=0x3fffff "
                     "last_wr=0,8,0x020a,0,8,20 fb=1")
@@ -541,6 +543,13 @@ esac""")
         self.addCleanup(release.touch)
         return started, release
 
+    def test_health_uses_the_full_available_quantity(self):
+        for token, expected in (("1.25G", 1280), ("0.125G", 128), ("1.999999G", 2047),
+                                ("0.0001T", 104), ("0.0T", 0), ("1xM", -1)):
+            with self.subTest(token=token):
+                self.executable(self.commands / "df", f'echo "/data 2G 500M {token} 4096"')
+                self.assertIn(f"free_mib={expected}", self.action("diag", "health").stdout.splitlines())
+
     def test_recording_off_export_repeat_and_partial_segment(self):
         handler = self.nemesis / "logs/usb-handler/usb-handler.log"
         handler.parent.mkdir(parents=True)
@@ -573,9 +582,24 @@ esac""")
         seg.mkdir(parents=True)
         (seg / "events.txt").write_text("event\n")
         partial = self.collect(3)
-        for field in ("RESULT=PARTIAL", "storage_tree=disabled", "recording_result=PARTIAL"):
+        for field in ("RESULT=PARTIAL", "storage_tree=disabled", "recording_result=PARTIAL", "partial_reason=unclean"):
             self.assertIn(field, (partial / "REPORT.txt").read_text().splitlines())
         self.assertFalse(self.key.exists())
+
+    def test_partial_reasons_are_counted_without_disclosing_omitted_names(self):
+        seg = self.nemesis / "danpung-log/seg/s000001"
+        seg.mkdir(parents=True)
+        (seg / "seg.meta").write_text("ring_gap=1\n")
+        (seg / "events.txt").write_text("event\n")
+        (seg / "private-one.bin").write_bytes(b"unrecognized")
+        (seg / "private-two.data").write_bytes(b"unrecognized")
+        (seg / "filter.stats").symlink_to(self.root / "private-link")
+        folder = self.collect(1)
+        report = (folder / "REPORT.txt").read_text()
+        self.assertIn("partial_reason=unclean,ring_gap,excluded\n", report)
+        self.assertIn("EXCLUDED path=1 binary=1 unknown=1 capsule=0\n", report)
+        self.assertNotIn("private-", report)
+        self.assertTrue((seg / "private-one.bin").exists())
 
     def test_nav_audio_summary_from_closed_segment(self):
         legacy = ("navaudio=gen=1 mode=-1 codec=1 hz=48000 ch=1 alt_starts=1 alt_rebuf=0 "
@@ -1104,6 +1128,7 @@ esac""")
             with self.subTest(number):
                 observed.write_text(state)
                 self.assertEqual(self.simulate_projection(rows), "")
+                self.assertEqual(self.incident_counts(), ["incidents=1", "incident_links=1", "incident_source=cp"])
                 meta, = self.incident_metas(number)
                 self.assertIn("cause=cp_transport_failed\n", meta)
 
@@ -1157,6 +1182,33 @@ esac""")
     def incident_metas(self, number):
         folder = self.collect(number) / "incidents"
         return [p.read_text() for p in sorted(folder.glob("*/incident.meta"), key=str)]
+
+    def test_cp_hidden_surface_and_decoder_before_keepalive(self):
+        service = "CarPlayService"
+        label = "[ CarPlayService ] "
+        # A wireless start and a deliberate hide can precede an unrelated
+        # keepalive alarm. Preserve ordering, never an Android object address.
+        frames = [
+            (16690, service, label + "onSessionStarted() : transportType(1)"),
+            (16970, service, label + "onScreenStarted()"),
+            (17010, service, label + "showDisplay() : Surface(name=null)/@0xfedc1234"),
+            (33880, service, label + "hideDisplay()"),
+            (33910, service, label + "onNotifyDecodeFailure() : type(1)"),
+            (33911, service, label + "onNotifyDecodeFailure() : type(4)"),
+            (33912, service, label + "hideDisplay() private"),
+            (33970, service, label + "onScreenStopped()"),
+            (64000, "TccCarPlay", " [AirPlay] Keep alive thread timeout"),
+            (65230, service, label + "onScreenStarted()"),
+        ]
+        self.assertEqual(self.simulate_projection(frames), "")
+        self.assertEqual(self.incident_counts(), ["incidents=1", "incident_links=1", "incident_source=cp"])
+        head, = self.incident_metas(1)
+        for name in ("pre.cp_session_wireless", "pre.cp_screen_start", "pre.cp_show", "pre.cp_hide",
+                     "pre.cp_decode_1", "pre.cp_screen_stop", "post.cp_screen_start"):
+            self.assertIn(name + "=1,", head)
+        self.assertNotIn("fedc1234", head)
+        self.assertNotIn("cp_decode_4", head)
+        self.assertNotIn("private", head)
 
     def test_lost_link_is_counted_apart_and_keeps_the_error_behind_it(self):
         # The phone disconnects from the access

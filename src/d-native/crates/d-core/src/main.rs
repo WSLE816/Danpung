@@ -5,6 +5,13 @@
     unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks,
 ))]
 
+// ARMv7에서는 긴 바이트 문자열 패턴이 바이트별 비교로 풀린다.
+// 로그 필터는 슬라이스의 동등 비교와 이 목록 조회로 같은 입력을 판정한다.
+#[inline(never)]
+fn is_one_of(value: &[u8], labels: &[&[u8]]) -> bool {
+    labels.contains(&value)
+}
+
 #[macro_use]
 mod output;
 

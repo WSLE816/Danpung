@@ -17,7 +17,7 @@ ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE.parent / "d_native"), str(ROOT / "toolchain/chain"), str(ROOT)]
 from build import DEFAULT_WAVE, PRODUCT_NAMES, build, dcore_metadata, linker, rust_tools
 from contract import NATIVE, generate
-from elf import ArmElf, JNI_ROWS, MAX_DCORE_BYTES, PRODUCT_SIZE_LIMITS, check_product_size, require
+from elf import ArmElf, JNI_ROWS, MAX_DCORE_BYTES, PRODUCT_SIZE_LIMITS, MAX_PRODUCT_BYTES, check_product_size, check_product_total, require
 from fetch_tools import DEFAULT_CACHE
 from kitkat_fixture import build_imports, verify_fixture
 
@@ -462,6 +462,7 @@ def verify_static_products(products: Path, *, include_guest: bool = False) -> No
     """순수 Python ELF 파서로 DSO/DCore 정적 게이트(G-ELF2/3/6)를 검증한다."""
     providers = json.loads(SCHEMA.read_bytes())["providers"]
     require(set(PRODUCT_NAMES) == set(PRODUCT_SIZE_LIMITS), "D-native 제품과 크기 예산 목록 불일치")
+    sizes = {}
     targets = (*PRODUCT_NAMES, "libDGuest.so") if include_guest else PRODUCT_NAMES
     for name in targets:
         image = ArmElf(products / name)
@@ -480,8 +481,11 @@ def verify_static_products(products: Path, *, include_guest: bool = False) -> No
             sections = {n: s[5] for n, s in image.sections.items() if n}
             print(f"{name} {size} B SHA256={digest} sections={sections}", flush=True)
         if name in PRODUCT_SIZE_LIMITS:
+            sizes[name] = size
             limit = PRODUCT_SIZE_LIMITS[name]
             print(f"G-ELF6 {name} {size:,}/{limit:,} B · 여유 {limit - size:,} B", flush=True)
+    total = check_product_total(sizes)
+    print(f"G-ELF6 합계 {total:,}/{MAX_PRODUCT_BYTES:,} B · 여유 {MAX_PRODUCT_BYTES - total:,} B", flush=True)
 
 
 def try_windows_pinned_reuse(args) -> bool:

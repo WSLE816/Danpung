@@ -4,7 +4,6 @@
 
 use super::{
     catalog::{Limits, Pair, ACTUATORS},
-    plan::{NO_POLICY, OUT_OF_RANGE},
     state::{without_reading, Sample, Words, UNKNOWN},
 };
 use core::{ffi::c_void, mem::MaybeUninit};
@@ -18,34 +17,113 @@ pub(super) fn words(source: &IntArray<'_>) -> Option<Words> {
     source.read(0, &mut buffer).ok()?.try_into().ok()
 }
 
+const SESSION_WORDS: usize = 17;
+const PREFIX: &[u8; 6] = b"dpcc1:";
+const HEX_ROOM: usize = PREFIX.len() + super::discovery::MAX_ENTRY * 2;
+
+/// The service entry, initial controls and diagnostics are one snapshot.
+/// Resolve the wheel on a copy, before deriving any masks. Do not let a
+/// previous declaration (or a failed second call) decide the advertised axis.
+fn registration<'a>(
+    spec: &mut [i32],
+    seed: Option<&Words>,
+    threshold: i32,
+    bytes: &'a mut [u8; HEX_ROOM],
+) -> Option<(&'a [u8], [i32; SESSION_WORDS])> {
+    use super::{catalog::Layout, discovery, encode::Writer};
+    use d_climate_wire::{
+        aa_layout,
+        dcc4::{self, word},
+    };
+    super::session::resolve_wheel(spec, seed)?;
+    let layout = Layout::new(spec)?;
+    let threshold = threshold.clamp(0, 35);
+    let [vent, steps, enabled, shown] = super::session::configure(&layout, seed, threshold)?;
+    let mut raw = [0u8; discovery::MAX_ENTRY];
+    let mut writer = Writer::new(&mut raw);
+    discovery::write(
+        &mut writer,
+        13,
+        &layout,
+        discovery::Session {
+            enabled,
+            limits: Limits { vent, steps },
+        },
+    )?;
+    let entry = writer.finish()?;
+    let digits = entry.len().checked_mul(2)?;
+    let (prefix, rest) = bytes.split_first_chunk_mut::<6>()?;
+    *prefix = *PREFIX;
+    let name = rest.get_mut(..digits)?;
+    for (dst, &byte) in name.as_chunks_mut::<2>().0.iter_mut().zip(entry) {
+        *dst = crate::hex_byte(byte);
+    }
+    if !discovery::valid_header(name, digits) {
+        return None;
+    }
+    let (&[id, driver, _, flags], slots) = spec.split_first_chunk::<4>()?;
+    let left = slots
+        .iter()
+        .filter(|&&slot| driver & (1 << slot) != 0)
+        .count() as i32;
+    let right = (slots.len() as i32).checked_sub(left)?;
+    let marked = bytes.get(..digits.checked_add(PREFIX.len())?)?;
+    Some((
+        marked,
+        [
+            vent,
+            steps,
+            enabled,
+            shown,
+            shown & enabled,
+            crate::schedule::plan(87, &[shown, vent, i32::from(seed.is_none())], 0, 0)?,
+            entry.len() as i32,
+            discovery::config_count(&layout),
+            id,
+            aa_layout::fingerprint(spec)?,
+            left,
+            right,
+            i32::from(flags & aa_layout::COMPACT_FAN != 0),
+            vent >> 4,
+            seed.map_or(-1, |s| s[word::SEAT_CAPS]),
+            seed.map_or(dcc4::AMBIENT_UNKNOWN, |s| s[word::AMBIENT_HALF_C]),
+            threshold,
+        ],
+    ))
+}
+
 pub(crate) unsafe extern "system" fn native_control_session(
     env: JniEnv,
     _: *mut c_void,
     spec: *mut c_void,
     input: *mut c_void,
     threshold_c: i32,
+    output: *mut c_void,
 ) -> *mut c_void {
     let configure = || {
-        // SAFETY: the JNI entry borrows the current thread's layout int[].
-        // No Java pointer or local reference escapes the local frame.
+        // SAFETY: all three local int[] arguments are borrowed on this JNI thread.
         let (frame, source) = unsafe { JniLocalFrameGuard::with_words(&env, spec) }.ok()?;
+        // SAFETY: metadata is a caller-owned destination in the same local frame.
+        let target = unsafe { IntArray::open(&env, output) }.ok()?;
+        if target.length() != SESSION_WORDS as i32 {
+            return None;
+        }
         let seed = if input.is_null() {
             None
         } else {
-            // SAFETY: the second non-null int[] is borrowed during this call.
+            // SAFETY: the non-null seed array is borrowed until this call returns.
             Some(words(&unsafe { IntArray::open(&env, input) }.ok()?)?)
         };
         let mut slots = [MaybeUninit::uninit(); super::catalog::SPEC_WORDS];
-        let spec = source
-            .read(0, slots.get_mut(..source.length() as usize)?)
-            .ok()?;
-        let selected = super::session::resolve_wheel(spec, seed.as_ref());
-        let layout = super::catalog::Layout::new(spec)?;
-        let result = super::session::configure(&layout, seed.as_ref(), threshold_c.clamp(0, 35))?;
-        if let Some(flags) = selected {
+        let spec = source.read_all(&mut slots).ok()?;
+        let previous = *spec.get(3)?;
+        let mut bytes = [0; HEX_ROOM];
+        let (name, facts) = registration(spec, seed.as_ref(), threshold_c, &mut bytes)?;
+        target.write(0, &facts).ok()?;
+        if let Some(&flags) = spec.get(3).filter(|&&n| n != previous) {
             source.write(3, &[flags]).ok()?;
         }
-        frame.return_words(&result).ok()
+        frame.return_bytes(name).ok()
     };
     configure().unwrap_or(core::ptr::null_mut())
 }
@@ -134,137 +212,46 @@ pub(crate) unsafe extern "system" fn native_control_snapshot(
     evaluate().unwrap_or(-1)
 }
 
-pub(crate) unsafe extern "system" fn native_control_level(
-    env: JniEnv,
-    _: *mut c_void,
-    slot: i32,
-    input: *mut c_void,
-    previous: i32,
-    vent: i32,
-    steps: i32,
-    display: u8,
-) -> i32 {
-    let read = || -> Option<i32> {
-        let pair = Pair::from_slot(slot)?;
-        match pair {
-            Pair::Units => return Some(super::catalog::CELSIUS),
-            Pair::Ignition => return Some(super::catalog::IGNITION_ON),
-            _ => {}
-        }
-        // SAFETY: input is the current DCC4 int[] argument.
-        let (_guard, source) = unsafe { JniLocalFrameGuard::with_words(&env, input) }.ok()?;
-        let data = words(&source)?;
-        let s = Sample {
-            words: &data,
-            limits: Limits { vent, steps },
-        };
-        Some(if display != 0 {
-            s.display(pair, previous)
-        } else {
-            s.level(pair)
-        })
+#[cfg(test)]
+mod declaration_tests {
+    use super::*;
+    use d_climate_wire::{
+        aa_layout::Spec,
+        dcc4::{self, word},
     };
-    read().unwrap_or(UNKNOWN)
-}
 
-pub(crate) unsafe extern "system" fn native_control_plan(
-    env: JniEnv,
-    _: *mut c_void,
-    slot: i32,
-    target: i32,
-    input: *mut c_void,
-    vent: i32,
-    steps: i32,
-    output: *mut c_void,
-) -> i32 {
-    let plan = || -> Option<i32> {
-        let pair = Pair::from_slot(slot)?;
-        // SAFETY: input is the current DCC4 int[] argument.
-        let (_guard, source) = unsafe { JniLocalFrameGuard::with_words(&env, input) }.ok()?;
-        let data = words(&source)?;
-        let s = Sample {
-            words: &data,
-            limits: Limits { vent, steps },
-        };
-        // SAFETY: the output command plan is a live int[] argument.
-        let dst = unsafe { IntArray::open(&env, output) }.ok()?;
-        if pair == Pair::MaxAc && dst.length() == 8 {
-            let mut previous = [MaybeUninit::uninit(); 2];
-            let [before, expected]: [i32; 2] = dst.read(5, &mut previous).ok()?.try_into().ok()?;
-            let (reason, plan) = match s.max_ac_plan(target, before, expected) {
-                Ok(plan) => (0, plan),
-                Err(reason) => (reason, [0; 8]),
+    #[test]
+    fn frozen_max_choice_tracks_this_seed_and_never_leaks_across_connections() {
+        let mut spec = [0, 1 << 17, 0, d_climate_wire::aa_layout::SMART_WHEEL, 17, 4];
+        let mut bytes = [0; HEX_ROOM];
+        let mut reply = [0; dcc4::REPLY_WORDS];
+        reply[word::OPERABLE] = dcc4::SMART_MAX_AC | dcc4::SMART_VALID;
+        let mut fingerprint = None;
+        for (n, ok) in [true, false, true, false].into_iter().enumerate() {
+            let seed = match n {
+                1 => None,
+                3 => {
+                    reply[word::STATUS] = 2;
+                    Some(&reply)
+                }
+                _ => Some(&reply),
             };
-            dst.write(0, &plan).ok()?;
-            return Some(reason);
+            let (raw, row) = registration(&mut spec, seed, 18, &mut bytes).unwrap();
+            assert_eq!(&raw[..6], PREFIX);
+            assert_eq!(raw.len(), 6 + 2 * row[6] as usize);
+            assert_eq!(row[3] & (1 << 21) != 0, ok);
+            assert_eq!(row[3] & (1 << 17) == 0, ok);
+            assert_eq!(row[5] & (1 << 26) != 0, ok);
+            assert_eq!(row[4], row[2] & row[3]);
+            assert_eq!(row[9], *fingerprint.get_or_insert(row[9]));
+            assert_eq!(row[10..12], [1, 1]);
         }
-        if dst.length() == 5 {
-            let (reason, result) = s.inspection(pair, target);
-            dst.write(0, &result).ok()?;
-            return Some(reason);
+        for id in 1..=7 {
+            let mut spec = Spec::preset(id).unwrap().words().to_vec();
+            let (_, row) = registration(&mut spec, None, 80, &mut bytes).unwrap();
+            assert_eq!(row[8], i32::from(id));
+            assert_eq!(row[10] + row[11], spec.len() as i32 - 4);
+            assert_eq!(row[14..], [-1, dcc4::AMBIENT_UNKNOWN, 35]);
         }
-        if dst.length() != 3 {
-            return None;
-        }
-        match s.plan(pair, target) {
-            Err(why) => Some(why),
-            Ok(commands) => {
-                dst.write(0, &commands).ok()?;
-                Some(0)
-            }
-        }
-    };
-    plan().unwrap_or(NO_POLICY)
-}
-
-pub(crate) extern "system" fn native_control_target(
-    _: JniEnv,
-    _: *mut c_void,
-    slot: i32,
-    kind: i32,
-    raw: i32,
-    vent: i32,
-    steps: i32,
-) -> i32 {
-    Pair::from_slot(slot).map_or(OUT_OF_RANGE, |p| {
-        Limits { vent, steps }.target(p, kind, raw)
-    })
-}
-
-pub(crate) extern "system" fn native_control_limit(
-    _: JniEnv,
-    _: *mut c_void,
-    slot: i32,
-    vent: i32,
-    steps: i32,
-) -> i32 {
-    Pair::from_slot(slot).map_or(0, |p| Limits { vent, steps }.limit(p))
-}
-
-pub(crate) unsafe extern "system" fn native_control_catalog(
-    env: JniEnv,
-    _: *mut c_void,
-    output: *mut c_void,
-) -> u8 {
-    let fill = || {
-        // SAFETY: output is the catalog int[] for this entry.
-        let (_guard, target) = unsafe { JniLocalFrameGuard::with_words(&env, output) }.ok()?;
-        let mut table = [0; 3 * (ACTUATORS.len() + 3)];
-        for (slot, row) in table.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            let pair = Pair::from_slot(slot as i32)?;
-            *row = [pair.id(), pair.bits(), pair.value_kind()];
-        }
-        target.write(0, &table).ok()?;
-        if target.length() >= (table.len() as i32).saturating_add(3) {
-            let pair = Pair::MaxAc;
-            target
-                .write(
-                    table.len() as i32,
-                    &[pair.id(), pair.bits(), pair.value_kind()],
-                )
-                .ok()?;
-        }
-        Some(())
-    };
-    u8::from(fill().is_some())
+    }
 }

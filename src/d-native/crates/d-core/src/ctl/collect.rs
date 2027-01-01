@@ -573,7 +573,7 @@ impl<W: Write> Write for Digest<W> {
 fn digest_file(f: File) -> io::Result<(u64, [u8; 32])> {
     digest_read(f, COPY_BLOCK)
 }
-fn digest_read(mut f: impl Read, block_size: usize) -> io::Result<(u64, [u8; 32])> {
+pub(super) fn digest_read(mut f: impl Read, block_size: usize) -> io::Result<(u64, [u8; 32])> {
     let mut sink = Digest::new(io::sink());
     let mut block = vec![0u8; block_size];
     loop {
@@ -820,10 +820,25 @@ struct Export {
     incidents: Vec<incidents::Slot>,
     failed_times: Vec<(PathBuf, FileTime)>,
     unsafe_files: u32,
+    // Aggregate only. A rejected entry's name may itself contain private data.
+    excluded: [u32; 4],
     failed: bool,
     source_dirs: Vec<PathBuf>,
 }
+enum Excluded {
+    Path,
+    Binary,
+    Unknown,
+    Capsule,
+}
+
 impl Export {
+    fn exclude(&mut self, reason: Excluded) {
+        self.unsafe_files = self.unsafe_files.saturating_add(1);
+        let bucket = &mut self.excluded[reason as usize];
+        *bucket = bucket.saturating_add(1);
+    }
+
     fn new() -> io::Result<Self> {
         Ok(Self {
             stage: Prepared::spill_file()?,
@@ -832,6 +847,7 @@ impl Export {
             incidents: Vec::new(),
             failed_times: Vec::new(),
             unsafe_files: 0,
+            excluded: [0; 4],
             failed: false,
             source_dirs: Vec::new(),
         })
@@ -847,15 +863,22 @@ impl Export {
     fn trace_files(&self, trace: &mut String) {
         let files = self.files.iter().map(|m| (&m.relative, &m.time, true));
         let failed = self.failed_times.iter().map(|(path, time)| (path, time, false));
-        let mut slow = Vec::new();
+        // Only the eight slowest files are printed. Inserting after
+        // equal durations preserves export order even on a full tie.
+        let mut slow: Vec<(usize, &PathBuf, &FileTime)> = Vec::with_capacity(8);
         for (i, (rel, time, ok)) in files.chain(failed).enumerate() {
             trace.push_str(if ok { "FILE " } else { "FILE_FAILED " });
             trace.push_str(&timed_row(rel, time, i));
-            slow.push((i, rel, time));
+            let at = slow.partition_point(|(_, _, other)| other.total >= time.total);
+            if at < 8 {
+                if slow.len() == 8 {
+                    slow.pop();
+                }
+                slow.insert(at, (i, rel, time));
+            }
         }
-        slow.sort_by_key(|(_, _, t)| std::cmp::Reverse(t.total));
         trace.push_str("TOP_SLOW_FILES\n");
-        for (i, rel, time) in slow.into_iter().take(8) {
+        for (i, rel, time) in slow {
             trace.push_str("SLOW ");
             trace.push_str(&timed_row(rel, time, i));
         }
@@ -863,7 +886,7 @@ impl Export {
     fn copy(&mut self, src: PathBuf, relative: PathBuf, fmt: Format) {
         let start = Instant::now();
         if !clean(&src) || fs::symlink_metadata(&src).is_ok_and(|m| !m.is_file()) {
-            self.unsafe_files += 1;
+            self.exclude(Excluded::Path);
             return;
         }
         let mut time = FileTime::default();
@@ -938,7 +961,7 @@ impl Export {
     }
     fn dir(&mut self, src: &Path, relative: &Path, own: bool) -> io::Result<()> {
         if !safe_dir(src) {
-            self.unsafe_files += 1;
+            self.exclude(Excluded::Path);
             return Ok(());
         }
         for path in listed(src)? {
@@ -952,7 +975,7 @@ impl Export {
             let fmt = if state::raw_capture(&path) {
                 Format::Bytes
             } else if path.extension().is_some_and(|ext| ext.as_encoded_bytes().eq_ignore_ascii_case(b"bin")) {
-                self.unsafe_files += 1;
+                self.exclude(Excluded::Binary);
                 continue;
             } else if name.ends_with(".gz") {
                 if own { Format::OwnGz } else { Format::DetailGz }
@@ -963,7 +986,7 @@ impl Export {
             } else if trace_name(&target, 0) != "member-0" {
                 Format::Bytes
             } else {
-                self.unsafe_files += 1;
+                self.exclude(Excluded::Unknown);
                 continue;
             };
             self.copy(path.clone(), target, fmt);
@@ -1126,6 +1149,8 @@ fn wait_until(deadline: Instant) -> io::Result<()> {
         std::thread::sleep(left.min(Duration::from_millis(50)));
     }
 }
+// Keep USB I/O and recovery out of the already large ARM archive path.
+#[inline(never)]
 fn usb_log(src: &Path, name: &str) -> io::Result<(Vec<u8>, FileTime)> {
     let start_time = Instant::now();
     let mut f = open_file(src)?;
@@ -1237,7 +1262,7 @@ fn write_payload(exp: &mut Export, base: &Path, upper: Option<u64>, trace: &mut 
     trace_step(trace, "prepare_spool", prepare);
     for d in segments {
         if !safe_dir(&d) {
-            exp.unsafe_files += 1;
+            exp.exclude(Excluded::Path);
             continue;
         }
         if state::empty_segment(&d) && listed(&d)?.is_empty() {
@@ -1361,6 +1386,7 @@ fn commit_archive(receipt: &str) -> io::Result<()> {
     File::open(runfile(""))?.sync_all()
 }
 
+#[inline(never)]
 fn reclaim(exp: Export, lost: &Path, lost_stamp: Option<Stamp>, collect: Instant, trace: &mut String) -> bool {
     let start = Instant::now();
     let mut pending = incidents::reclaim(&path(LOG), &exp.incidents);
@@ -1454,6 +1480,17 @@ fn archive(usb: &Usb, block_io: Option<&BlockIo>, always: bool, session: bool, s
         stats.dropped, stats.lag, up_raw(), prepare.elapsed().as_millis(),
         sysinfo_time.as_millis(), started.elapsed().as_millis(),
     );
+    if partial {
+        let mut reasons = Vec::new();
+        if stats.unclean > 0 { reasons.push("unclean"); }
+        if stats.gaps > 0 { reasons.push("ring_gap"); }
+        if exp.unsafe_files > 0 {
+            reasons.push("excluded");
+            let [path, binary, unknown, capsule] = exp.excluded;
+            report.push_str(&format!("EXCLUDED path={path} binary={binary} unknown={unknown} capsule={capsule}\n"));
+        }
+        report.push_str(&format!("partial_reason={}\n", reasons.join(",")));
+    }
     if !exp.incidents.is_empty() {
         report.push_str(&format!("INCIDENTS included={} window_ms=60000 limit={}\n", exp.incidents.len(), incidents::LIMIT));
     }

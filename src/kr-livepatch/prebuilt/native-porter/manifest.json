@@ -1,7 +1,7 @@
 {
   "elf": {
-    "bytes": 563780,
-    "slot_offset": 21264,
+    "bytes": 566964,
+    "slot_offset": 21296,
     "slot_size": 4096
   },
   "kind": "danpung-native-fingerprint-porter",
@@ -19,8 +19,8 @@
     "src/ev6aac/prebuilt/converter.bin": "25da6f86df00dd8ce392f8977dbaa8122cdf2cb8e7560af4a2f9d062513360b0",
     "src/kr-livepatch/native-porter/Cargo.lock": "3dceaa063ca2977dc68f3321570fd11509da4b01576c45e48a7d4527e3ab47ae",
     "src/kr-livepatch/native-porter/Cargo.toml": "315f017b84b49095815e3ffe702b0c42d3cb6c293c3fa695293b363eea72705c",
-    "src/kr-livepatch/native-porter/src/aa_fingerprints.rs": "7e1e716d16ed75bf80489ab25489ff3f521bb10690dfc2b37fa7ffe5c1b1f91e",
-    "src/kr-livepatch/native-porter/src/aa_receiver.rs": "cd01a317180c142bec661ef45b1b26c5c4822aab4bae301bef85707da18d94a0",
+    "src/kr-livepatch/native-porter/src/aa_fingerprints.rs": "596b927805c270d47ad15b1350e64465d2d674153d1329b50401f4b1e8143fe8",
+    "src/kr-livepatch/native-porter/src/aa_receiver.rs": "69c332f62578f9e21af47c64af9024577e95381a5979a466ef421b88f3a791ca",
     "src/kr-livepatch/native-porter/src/cp_elf.rs": "b016a8a2ee525ca06f04c17c8ae9dc7e43e222ce6e22132cd9f1164804093124",
     "src/kr-livepatch/native-porter/src/cp_fingerprints.rs": "5f9955c39d3099c1da305bcca86cdddd625b8dea432eb0a6b033de080e369eb7",
     "src/kr-livepatch/native-porter/src/cp_projection.rs": "3348e30180731b93b15c1c454f209a27f6e80801f02d32f0ab8c0f416af7dbc4",
@@ -37,9 +37,9 @@
     "tools/aa_pic.py": "99fe2b7f9f779554931ce97c6102aeb3d4bfb557113a857e8be52e73448ae8a1",
     "tools/build-lp-danpung.py": "2d4cb3181441bb82a39edd64e2c86a6c9d4812fcc7be02060f35089a9e4fd785",
     "tools/build-native-porter.py": "454bc1172fdd49f1f1dc60188a71ffb899a120c41c9114920f1dde55d36b2a4f",
-    "tools/build_aa_fingerprints.py": "e3756193d51f8baa1c35be66f62f72c79b241e1b8656e31b1c8359e77cd5077a",
+    "tools/build_aa_fingerprints.py": "edfdf3e69d8499e423d419ee82370708683378ae06c964f1f1155c844087339c",
     "tools/build_cp_fingerprints.py": "42f5914355111caac301f53aacd1f933558481b7b55dba6d9da254b8a311a1d0",
     "tools/native_asm.py": "a792f51c9aa5d9c53310f7e419f5f2700c3d2f59c58dd22e92a4250738dd93a4"
   },
-  "template_sha256": "d38c1098f473f1a816a68d4d8f26d1e81a24de9bcc8742cc3516b648493b6db5"
+  "template_sha256": "d4128f49f154f5b967c82d7f204a5f66fc04a0f5deb49a8ec8a2dace2fffe7df"
 }

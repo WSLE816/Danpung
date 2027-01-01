@@ -2,9 +2,8 @@
 // Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
 package kr.danpung.cpc;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import static kr.danpung.dnative.DCarPlayBridge.vehicle;
 
@@ -13,14 +12,15 @@ final class DCoreCpMap {
     private DCoreCpMap() {}
     static final int HVAC_KNOWN_BIT = 1 << 28, HVAC_ON_BIT = 1 << 29;
     static final int AUTO_OP = 12;
+    static final int SLOTS = 40;
     private static final int WORDS = AaClimateMap.REPLY_WORDS;
-    private static final int READ = 1, GOALS = 2, COMMANDS = 3;
+    private static final int READ = 1, GOALS = 132, COMMANDS = 3;
     private static final int BOOL = 1, LONG = 2, DOUBLE = 3;
 
     static Map<Long,Object> readings(int[] words, int caps) {
         Map<Long,Object> values = new LinkedHashMap<Long,Object>(48);
         if (words == null || words.length != WORDS) return values;
-        int[] table = new int[40 * 4];
+        int[] table = new int[SLOTS * 4];
         System.arraycopy(words, 0, table, 0, WORDS);
         int count = vehicle(READ, caps, 0, 0, table, 0, 0);
         for (int i = 0; i < count * 4; i += 4) {
@@ -36,40 +36,29 @@ final class DCoreCpMap {
         return values;
     }
 
-    static final class Goal {
-        final int op, value;
-        final long zone;
-        final boolean mayStart;
-
-        Goal(int[] rows, int start) {
-            op = rows[start];
-            value = rows[start+1];
-            zone = rows[start+2];
-            mayStart = rows[start+3] != 0;
-        }
-
-        boolean allowed(int[] words, int caps) {
-            return vehicle(5, caps, op, value, words, zone, mayStart ? 1 : 0) == 1;
-        }
-
-        int expected(int current) {
-            return vehicle(7, op, value, current, null, 0, 0);
-        }
-    }
-
-    private static int type(Object v) {
+    static int type(Object v) {
         return v instanceof Boolean ? BOOL : v instanceof Long ? LONG :
                 v instanceof Double ? DOUBLE : v == null ? 0 : 4;
     }
 
-    private static long raw(Object v) {
+    static long raw(Object v) {
         if (v instanceof Long) return (Long)v;
         if (v instanceof Double) return Double.doubleToRawLongBits((Double)v);
         return Boolean.TRUE.equals(v) ? 1 : 0;
     }
 
-    static boolean acceptable(int steps, long iid, Object v) {
-        return iid == (int)iid && vehicle(48, steps, (int)iid, type(v), null, raw(v), 0) == 1;
+    /** Preserve absent/null, the VM number class, and all 64 bits up to the native planner. */
+    static void capture(Map<?,?> values, Object key, int[] out, int at) {
+        Object v = values.get(key);
+        if (v == null && !values.containsKey(key)) return;
+        long bits = v instanceof Integer ? ((Integer)v).longValue() : raw(v);
+        out[at] = v instanceof Integer ? 5 : v == null ? 6 : type(v);
+        out[at+1] = (int)(bits >>> 32);
+        out[at+2] = (int)bits;
+    }
+
+    static int writePlan(int facts, int count, int steps, long iid, Object v) {
+        return vehicle(135, facts | type(v) << 8, count, steps, null, iid, raw(v));
     }
 
     static boolean driverOnlyOperable(int[] words) {
@@ -90,7 +79,8 @@ final class DCoreCpMap {
         int start = offset;
         for (Map.Entry<Long,Object> entry : map.entrySet()) {
             long id = entry.getKey();
-            if (!(id >= 514 && id <= 571 || id >= 1026 && id <= 1047)) continue;
+            if (vehicle(87,0,0,0,null,id,0)<=0) continue;
+            if (offset>rows.length-4) return -1;
             Object v = entry.getValue();
             long bits = raw(v);
             rows[offset++] = (int)id;
@@ -102,27 +92,29 @@ final class DCoreCpMap {
     }
 
     static int[] table(Map<Long,Object> written, Map<Long,Object> now) {
-        int count = Math.min(80, written.size()) + Math.min(80, now.size());
-        return new int[WORDS + 4 * Math.max(40, count)];
+        int size = vehicle(131, written.size(), now.size(), 0, null, 0, 0);
+        return size > 0 ? new int[size] : null;
     }
 
     static int plan(int[] rows, int[] words, Map<Long,Object> written, Map<Long,Object> now,
                     int steps, int mode) {
+        if (rows == null) return -1;
         if (words != null) {
             if (words.length != WORDS) return -1;
             System.arraycopy(words, 0, rows, 0, WORDS);
         }
         int changed = encode(rows, WORDS, written);
+        if (changed<0) return -1;
         int current = encode(rows, WORDS + 4 * changed, now);
+        if (current<0) return -1;
         return vehicle(words == null ? COMMANDS : GOALS, steps, mode, changed, rows, current, 0);
     }
 
-    static List<Goal> goals(Map<Long,Object> written, Map<Long,Object> now, int steps, int[] words) {
-        List<Goal> result = new ArrayList<Goal>();
-        if (words == null) return result;
+    // Header and ordered DCL1 rows come from a single native plan.
+    static int[] goals(Map<Long,Object> written, Map<Long,Object> now, int steps, int[] words) {
+        if (words == null) return null;
         int[] rows = table(written, now);
         int count = plan(rows, words, written, now, steps, 0);
-        for (int i = 0; i < count * 4; i += 4) result.add(new Goal(rows, i));
-        return result;
+        return count > 0 ? Arrays.copyOf(rows, 2 + 4 * count) : null;
     }
 }

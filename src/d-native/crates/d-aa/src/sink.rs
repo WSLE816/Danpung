@@ -32,11 +32,15 @@ pub extern "C" fn sink_result(kind: i32, high: i32) -> i32 {
     result
 }
 
+pub(super) fn counts() -> i64 {
+    SINK.packed()
+}
+
 pub extern "system" fn native_sink_counts(
     _: d_kitkat_rt::jni::JniEnv,
     _: *mut core::ffi::c_void,
 ) -> i64 {
-    SINK.packed()
+    counts()
 }
 
 #[cfg(test)]

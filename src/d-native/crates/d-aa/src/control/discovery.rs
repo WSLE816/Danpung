@@ -12,8 +12,6 @@ use super::{
 };
 
 pub(super) const MAX_ENTRY: usize = 4096;
-/// Local description operation. On the wire the service ID remains 13.
-pub(super) const ENDPOINT: i32 = 14;
 
 /// Check the TX tap's envelope independently of the declaration writer.
 /// The caller checks the mark and every digit, including those outside this prefix.
@@ -75,7 +73,9 @@ pub(super) fn property(w: &mut Writer<'_>, pair: Pair) -> Option<()> {
 fn group(w: &mut Writer<'_>, layout: &Layout, enabled: i32) -> Option<()> {
     for &pair in layout.controls()?.iter().rev() {
         w.message(2, |w| {
-            w.number(6, if layout.driver(pair) { 2 } else { 1 })?;
+            // Side affinity 1 is unaligned: the phone balances these controls
+            // between rails. Use explicit affinities independently of seat bits.
+            w.number(6, if layout.driver(pair) { 2 } else { 3 })?;
             if layout.smart(pair) {
                 w.number(5, 1)?;
             }
@@ -182,7 +182,7 @@ pub(super) fn write(
     match operation {
         1 => group(w, layout, session.enabled),
         2 => descriptor(w, layout, session),
-        13 | ENDPOINT => w.message(1, |w| {
+        13 => w.message(1, |w| {
             w.message(15, |w| descriptor(w, layout, session))?;
             w.number(1, 13)
         }),

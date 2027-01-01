@@ -1,5 +1,7 @@
 package kr.danpung.dnative;
 
+import kr.danpung.test.RuntimeFixture;
+
 import java.io.File;
 import java.io.IOException;
 import java.io.BufferedReader;
@@ -39,7 +41,7 @@ public final class HostDAaTest {
             put(new File(proc, "self/cmdline"), "com.google.android.projection.sink\0");
             put(new File(proc, "sys/kernel/random/boot_id"), "boot-a\n");
             put(new File(proc, "uptime"), "2.500 10.000\n");
-            DAaBridge.resetForTest(this);
+            RuntimeFixture.bridge(DAaBridge.class, this);
         }
         boolean libraryPresent() { checks++; return present; }
         boolean isFile(File f) {
@@ -115,7 +117,7 @@ public final class HostDAaTest {
     private static void cp36FilesDir(File root) throws Exception {
         Device d = new Device(new File(root, "create"));
         Files.delete(d.files.toPath());
-        DAaBridge.resetForTest(d);
+        RuntimeFixture.bridge(DAaBridge.class, d);
         DAaBridge.onAutoReceiverLoaded();
         check(d.files.isDirectory() && d.loads == 1 && d.binds == 1 && read(d.file("starts")).equals("boot-a 2500 1\n"),
                 "cp36: GPM creates files/ and binds");
@@ -126,14 +128,14 @@ public final class HostDAaTest {
         File parent = orphan.files.getParentFile();
         Files.delete(orphan.files.toPath());
         Files.delete(parent.toPath());
-        DAaBridge.resetForTest(orphan);
+        RuntimeFixture.bridge(DAaBridge.class, orphan);
         DAaBridge.onAutoReceiverLoaded();
         check(!parent.exists() && orphan.loads == 0, "cp36: no package directory, no mkdirs()");
 
         Device plain = new Device(new File(root, "plain"));
         Files.delete(plain.files.toPath());
         put(plain.files, "not a directory");
-        DAaBridge.resetForTest(plain);
+        RuntimeFixture.bridge(DAaBridge.class, plain);
         DAaBridge.onAutoReceiverLoaded();
         check(plain.files.isFile() && plain.loads == 0, "cp36: a regular file named files is refused");
 
@@ -141,14 +143,14 @@ public final class HostDAaTest {
             Device off = new Device(new File(root, "off-" + name));
             Files.delete(off.files.toPath());
             put(new File(off.control, name), "");
-            DAaBridge.resetForTest(off);
+            RuntimeFixture.bridge(DAaBridge.class, off);
             DAaBridge.onAutoReceiverLoaded();
             check(!off.files.exists() && off.loads == 0, "cp36: " + name + " leaves GPM's package directory untouched");
         }
         Device other = new Device(new File(root, "other"));
         Files.delete(other.files.toPath());
         put(new File(other.proc, "self/cmdline"), "com.daudio.app.dipo\0");
-        DAaBridge.resetForTest(other);
+        RuntimeFixture.bridge(DAaBridge.class, other);
         DAaBridge.onAutoReceiverLoaded();
         check(!other.files.exists() && other.loads == 0, "cp36: another process never creates GPM's files/");
 
@@ -157,7 +159,7 @@ public final class HostDAaTest {
         Files.createDirectories(outside.toPath());
         Files.delete(linked.files.toPath());
         if (link(linked.files, outside)) {
-            DAaBridge.resetForTest(linked);
+            RuntimeFixture.bridge(DAaBridge.class, linked);
             DAaBridge.onAutoReceiverLoaded();
             check(linked.loads == 0 && outside.list().length == 0, "cp36: a symlinked files/ is refused");
             Device up = new Device(new File(root, "parent"));
@@ -165,14 +167,14 @@ public final class HostDAaTest {
             Files.move(pkg.toPath(), moved.toPath());
             check(link(pkg, moved), "cp36: parent link");
             Files.delete(new File(moved, "files").toPath());
-            DAaBridge.resetForTest(up);
+            RuntimeFixture.bridge(DAaBridge.class, up);
             DAaBridge.onAutoReceiverLoaded();
             check(up.loads == 0 && moved.list().length == 0, "cp36: a symlinked package directory is refused");
             Device dangling = new Device(new File(root, "dangling"));
             File nowhere = new File(dangling.files.getParentFile(), "nowhere");
             Files.delete(dangling.files.toPath());
             check(link(dangling.files, nowhere), "cp36: dangling link");
-            DAaBridge.resetForTest(dangling);
+            RuntimeFixture.bridge(DAaBridge.class, dangling);
             DAaBridge.onAutoReceiverLoaded();
             check(dangling.loads == 0 && !nowhere.exists() && Files.isSymbolicLink(dangling.files.toPath()),
                     "cp36: a dangling files/ link is neither followed nor replaced");
@@ -315,7 +317,7 @@ public final class HostDAaTest {
 
         Device rapid = new Device(new File(root, "starts"));
         for (int i = 0; i < 3; i++) {
-            DAaBridge.resetForTest(rapid);
+            RuntimeFixture.bridge(DAaBridge.class, rapid);
             DAaBridge.onAutoReceiverLoaded();
         }
         check(rapid.loads == 2 && rpc(600) == null && read(rapid.file("starts")).equals("boot-a 2500 3\n"),
@@ -333,11 +335,11 @@ public final class HostDAaTest {
         DAaBridge.sessionEnd(first);
         check(!sess.file("sess_guard").exists() && !DAaBridge.controlsReady(first), "정상 종료");
         DAaBridge.sessionStart(first);
-        DAaBridge.resetForTest(sess); // 정상 종료 없이 재시작
+        RuntimeFixture.bridge(DAaBridge.class, sess); // 정상 종료 없이 재시작
         DAaBridge.onAutoReceiverLoaded();
         DAaBridge.sessionStart(new Object());
         check(read(sess.file("sess_guard")).equals("boot-a 2 2500\n"), "두 번째 세션 보호");
-        DAaBridge.resetForTest(sess);
+        RuntimeFixture.bridge(DAaBridge.class, sess);
         DAaBridge.onAutoReceiverLoaded();
         check(read(sess.file("sess_guard")).equals("boot-a 2 0\n") && rpc(600) == null, "연속 크래시 퓨즈");
         Device healthy = new Device(new File(root, "healthy"));
@@ -380,7 +382,59 @@ public final class HostDAaTest {
         }
         return b;
     }
+    /** The receiver owns the destination. A malformed UTF-16 unit cannot
+     * alias an ASCII hex digit or publish a prefix of a rejected chunk. */
+    private static void chunkContract() {
+        int[] state = new int[36];
+        byte[] bytes = new byte[]{0x41, 0x42, 0x43, 0x44};
+        int sum = crc(bytes);
+        state[0] = 0x8006;
+        state[1] = bytes.length;
+        state[2] = sum;
+        long epoch = (1L << 32) - 1;
+        check(DAaBridge.projection(0x70, state, null, epoch, 0) == 1, "direct chunk start");
+        state[1] = 0;
+        byte[] body = new byte[]{7, 7, 7, 7};
+        int[] first = state.clone();
+        for (String text : new String[] {null, "", "4", "XX", "414243\u01344", "4\u0000",
+                "\ud800\udc00", "4142434445", hex(new byte[257], 0, 257)}) {
+            state[3] = text == null ? 0 : text.length();
+            int[] before = state.clone();
+            check(DAaBridge.nativeRouteChunk(state, body, text, epoch + 1) == -1
+                    && java.util.Arrays.equals(before, state) && java.util.Arrays.equals(body, new byte[]{7,7,7,7}),
+                    "bad chunk must leave both arrays untouched");
+        }
+        state[3] = 4;
+        for (int len : new int[]{0, 15, 35, 37, 160}) {
+            int[] malformed = java.util.Arrays.copyOf(state, len);
+            check(DAaBridge.nativeRouteChunk(malformed, body, "4142", epoch + 1) == -1, "state length");
+        }
+        int[] damaged = state.clone();
+        damaged[30] = 2;
+        check(DAaBridge.nativeRouteChunk(damaged, body, "4142", epoch + 1) == -1, "invalid route boolean");
+        check(java.util.Arrays.equals(body, new byte[]{7,7,7,7}), "invalid states leave no bytes");
+        check(DAaBridge.nativeRouteChunk(state, null, "4142", epoch + 1) == -1, "null destination");
+        check(DAaBridge.nativeRouteChunk(state, new byte[5], "4142", epoch + 1) == -1, "foreign length");
+        check(DAaBridge.nativeRouteChunk(first, body, "4142", epoch + 1) == -1, "character count");
+        check(DAaBridge.nativeRouteChunk(state, body, "4142", epoch - 1) == -1, "earlier time");
+        check(DAaBridge.nativeRouteChunk(state, body, "4142", epoch + 2001) == -1, "expired");
+        check(DAaBridge.nativeRouteChunk(state, body, "4142", epoch + 1) == 1
+                && java.util.Arrays.equals(body, new byte[]{0x41,0x42,7,7}), "valid prefix");
+        state[0] = 0x8006;
+        state[1] = 0;
+        check(DAaBridge.nativeRouteChunk(state, body, "FFFF", epoch + 2) == -1
+                && java.util.Arrays.equals(body, new byte[]{0x41,0x42,7,7}), "replayed offset");
+        state[1] = 2;
+        check(DAaBridge.nativeRouteChunk(state, body, "4344", epoch + 2000) == 1
+                && java.util.Arrays.equals(bytes, body), "valid tail at the deadline");
+        state[0] = 0x8006;
+        state[1] = bytes.length;
+        state[3] = 0;
+        check(DAaBridge.projection(0x72, state, body, epoch + 2000, 1) == 1, "commit assembled bytes");
+    }
+
     private static void nav() {
+        chunkContract();
         Object receiver = new Object();
         for (int kind : new int[] {0x8006, 0x8007}) {
             for (int n : new int[] {1, 256, 257, 16384}) {
@@ -483,11 +537,69 @@ public final class HostDAaTest {
                 "DClimate.off 킬스위치: FAIL_CONNECT, DCL1 송신 0회");
         Files.delete(new File(d.control, "DClimate.off").toPath());
         // 수신기 미바인딩(libDAA 미결속): 레일이 없으면 null, 대체 LocalSocket 연결 시도 0회.
-        DAaBridge.resetForTest(new DAaBridge.Platform());
+        RuntimeFixture.bridge(DAaBridge.class, new DAaBridge.Platform());
         reply = (int[])exchange.invoke(null, null, 0, -1, why, 350);
         check(reply == null && why[0] == failConnect && why[1] == -1 && d.calls == 2, "미바인딩 DAaBridge FAIL_CONNECT");
         check(Class.forName("android.net.LocalSocket").getField("connects").getInt(null) == 0,
                 "어떤 경로도 LocalSocket.connect를 호출하지 않음");
+    }
+
+    private static void gal() {
+        long counts = DAaBridge.nativeSinkCounts();
+        String expected = " kind=32789 ok=" + (counts >>> 32) + " fail=" + (counts & 0xffffffffL);
+        for (int event : new int[]{1,2}) {
+            check(("aasink v=1 ev=" + event + expected).equals(DAaBridge.record(235, event)),
+                    "AA process counts from the receiver");
+            check(DAaBridge.record(235, event, 0) == null && DAaBridge.record(235, 0) == null,
+                    "no stale report after a malformed event");
+        }
+        int[] media = new int[32];
+        int initial = DAaBridge.projection(215,media,null,0,2000);
+        check(initial>0 && (initial & 1)==0 && media[8]==0, "no sync without MediaOptions");
+        check("aapark v=1 link=7 moving=0 p=1 brake=0 epb=0 reg=0".equals(
+                DAaBridge.record(232,7,0,1,0,0,0)), "park without EPB is an observation");
+        check("aapark v=1 link=7 moving=1 p=-1 brake=-1 epb=1 reg=-1".equals(
+                DAaBridge.record(232,7,58,-1,2,1,-1)), "unknown facts stay unknown");
+        check(DAaBridge.record(232,7,0,1,1,1)==null,"short parking sample rejected");
+        check(DAaBridge.projection(215,media,null,0,2250)>0 && media[8]==0
+                && DAaBridge.record(218,media).startsWith("aaav v=2 "), "logging cannot grant sync");
+
+        int[] a=new int[64];
+        a[0]=a[1]=a[3]=a[12]=1;
+        a[4]=2; a[5]=38; a[8]=9530;
+        check(DAaBridge.projection(224,a,null,0,0)==1,"radio admitted");
+        check(DAaBridge.projection(226,a,null,1300,0)==5,"read station list on open");
+        check(DAaBridge.projection(227,a,null,1310,1300)==0,"no unsolicited action");
+        byte[] out=new byte[640];
+        for (int id : new int[]{26,27}) {
+            int size=DAaBridge.projection(229,a,out,1310,0);
+            check(size>4 && out[0]==(byte)128 && out[1]==id,"radio update "+id);
+        }
+        byte[] tune={(byte)128,30,10,8,10,6,8,1,16,(byte)0xb4,(byte)0x97,6};
+        check(DAaBridge.projection(225,a,tune,1500,0)==1,"tune accepted");
+        check(DAaBridge.projection(227,a,null,1520,1510)==5 && a[29]==10130,"101.3 MHz");
+        check(DAaBridge.projection(228,a,null,1530,1)==1 && DAaBridge.projection(229,a,out,1530,0)==0,
+                "the return from directTune is insufficient");
+        a[8]=10130;
+        check(DAaBridge.projection(227,a,null,1550,1540)==0 && DAaBridge.projection(229,a,out,1550,0)==4
+                && out[1]==31 && out[3]==1,"acknowledge after readback");
+        a[0]=0;
+        check(DAaBridge.projection(226,a,null,1551,0)==-1,"permission revoked");
+        check(DAaBridge.projection(219,new int[27],null,0,1)==-1,"old report layout");
+        int[] battery=new int[35];
+        check(DAaBridge.projection(219,battery,null,0,10)==0,"no battery access without opt-in");
+        battery[0]=battery[1]=battery[2]=1;
+        check(DAaBridge.projection(219,battery,null,0,11)==1,"battery trial");
+        battery[0]=Float.floatToIntBits(75.5f);battery[1]=321;battery[2]=38700;
+        battery[28]++;
+        check(DAaBridge.projection(220,battery,null,11,29)==0,"wrong energy permission generation");
+        battery[28]--;
+        check(DAaBridge.projection(220,battery,null,11,30)==1 &&
+                DAaBridge.projection(221,battery,null,0,31)==1,"energy report");
+        String line=DAaBridge.record(222,battery);
+        check(line!=null && line.contains("soc=75500 range=321000 cap=77400 wh=58437"),"actual energy wire units");
+        check(line.endsWith(" nack=0 retry=0 radv=0 ropen=0 rrx=0 rdo=0 rok=0 rbad=0") && line.contains(" sub=0 tx=0 "),"queue outcomes only");
+        check(DAaBridge.projection(223,battery,null,0,33)==1,"end radio and sensors");
     }
 
     public static void main(String[] args) throws Exception {
@@ -498,7 +610,8 @@ public final class HostDAaTest {
                 System.out.println("HostDAaTest cp36 files/ passed=" + assertions);
                 return;
             }
-            if (args.length == 1 && args[0].equals("--climate-only")) {
+            if (args.length == 2 && args[0].equals("--climate-only")) {
+                System.load(args[1]);
                 routes(new File(root, "routes"));
                 fuses(new File(root, "fuses"));
                 climateRail(new File(root, "rail"));
@@ -510,6 +623,7 @@ public final class HostDAaTest {
             cp36FilesDir(new File(root, "cp36"));
             nav();
             nativeNavigation(args.length == 0 ? new File(".") : new File(args[0]));
+            gal();
             if (args.length == 2 && args[1].equals("--android-rail")) climateRail(new File(root, "rail"));
             System.out.println("HostDAaTest passed=" + assertions);
         } finally {

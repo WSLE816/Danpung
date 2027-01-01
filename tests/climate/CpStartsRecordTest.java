@@ -281,6 +281,11 @@ final class CpStartsRecordTest {
             if (i > 2) twelve += line(i, 1, 1, 1) + "\n";
         }
         check(new String(Files.readAllBytes(file.toPath()), StandardCharsets.US_ASCII).equals(twelve), "the file holds the last twelve");
+        int count = written.size();
+        check(!CpLayoutDiag.writeStarts("1 2 malformed", dir), "reject malformed replacement row");
+        check(!CpLayoutDiag.writeStarts(line(1, 1, 1, 1) + "\n" + line(2, 1, 1, 1), dir), "reject multiple incoming rows");
+        check(count == written.size() && new String(Files.readAllBytes(file.toPath()), StandardCharsets.US_ASCII).equals(twelve),
+                "invalid input never evicts a valid startup row or reaches the sink");
         check(Files.getPosixFilePermissions(file.toPath()).size() == 2 && !new File(dir, CpLayoutDiag.REC_STARTS + ".tmp").exists(),
                 "for its owner only, no temporary file");
         file.delete();

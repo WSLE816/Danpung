@@ -2,7 +2,7 @@
 from pathlib import Path
 import re
 
-from tests.core.log_roundtrip import LogRoundTrip, java_rows
+from tests.core.log_roundtrip import ROOT, LogRoundTrip, java_rows
 
 
 SEED = """package kr.danpung;
@@ -23,13 +23,17 @@ public final class LaneHeaderSeed {
 
 
 def lane_rows():
-    return java_rows("LaneHeaderSeed", SEED)
+    # Frame diagnostics now use the same Rust decoder as the vehicle.
+    fixtures = ROOT / "tests/lanes"
+    return java_rows("LaneHeaderSeed", SEED,
+                     [fixtures / "HostNativeRunner.java", fixtures / "HostLaneLibrary.java", fixtures / "RuntimeFixture.java"], lane_jni=True)
 
 
 class LaneHeaderRoundTripTest(LogRoundTrip):
     def test_a_lane_file_leads_to_the_release_that_wrote_it(self):
         written = [text for _, tag, text in lane_rows() if tag == "File"]
         self.assertEqual(len(written), 2, written)
+        self.assertTrue(written[1].endswith(" mode=-1 len=81 b0=f1 n=0 st= ar= other=-"), written)
         # 새 버전을 설치했지만 차를 다시 켜지 않은 상태. 앱은 아직 이전 버전으로 돈다.
         car, boot = self.car, Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         car.install_package("1.0.3-r4", "10000000-0000-4000-8000-000000000001")

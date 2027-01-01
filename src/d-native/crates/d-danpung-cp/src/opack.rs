@@ -983,8 +983,13 @@ impl<'a> OpackWriter<'a> {
         self.write_raw(s.as_bytes())
     }
 
+    /// Use when the data already follows the reserved header in the same buffer.
+    pub fn write_data_header(&mut self, length: usize) -> Result<(), OpackError> {
+        self.write_len(0x70, length)
+    }
+
     pub fn write_data(&mut self, data: &[u8]) -> Result<(), OpackError> {
-        self.write_len(0x70, data.len())?;
+        self.write_data_header(data.len())?;
         self.write_raw(data)
     }
 }

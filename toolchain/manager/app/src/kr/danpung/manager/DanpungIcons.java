@@ -59,7 +59,12 @@ final class DanpungIcons {
     }
 
     static Drawable dot(int sizePx, int color, boolean glow) {
-        return new DotDrawable(Math.max(1, sizePx), color, glow);
+        return new DotDrawable(Math.max(1, sizePx), color, glow, null);
+    }
+
+    static Drawable marker(int height, boolean fresh, boolean compact) {
+        String label = fresh ? (compact ? "N" : "NEW") : (compact ? "M" : "MOD");
+        return new DotDrawable(Math.max(1, height), fresh ? 0xffc62828 : 0xff1559ba, false, label);
     }
 
     static Drawable cardSurface(float density, int fillColor, int borderColor, float radiusDp, boolean topHighlight) {
@@ -558,13 +563,18 @@ final class DanpungIcons {
         private final boolean glow;
         private final State constantState;
         private final Paint fill = createFillPaint();
+        private final RectF face = new RectF();
         private int alpha = 0xff;
 
-        DotDrawable(int sizePx, int color, boolean glow) {
+        DotDrawable(int sizePx, int color, boolean glow, String label) {
             this.sizePx = sizePx;
             this.color = color;
             this.glow = glow;
-            this.constantState = new State(sizePx, color, glow);
+            this.constantState = new State(sizePx, color, glow, label);
+            if (label != null) {
+                fill.setTextAlign(Paint.Align.CENTER);
+                fill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            }
         }
 
         @Override public void draw(Canvas canvas) {
@@ -573,7 +583,20 @@ final class DanpungIcons {
             float side = Math.min(b.width(), b.height());
             float cx = b.left + b.width() * 0.5f;
             float cy = b.top + b.height() * 0.5f;
-            if (glow) {
+            String label = constantState.label;
+            if (label != null) {
+                boolean small = label.length() == 1;
+                fill.setColor(applyAlpha(color, alpha));
+                if (small) canvas.drawCircle(cx, cy, side * .5f, fill);
+                else {
+                    face.set(b.left, b.top, b.right, b.bottom);
+                    canvas.drawRoundRect(face, side * .25f, side * .25f, fill);
+                }
+                float px = side * (small ? .66f : .56f);
+                fill.setColor(applyAlpha(0xffffffff, alpha));
+                fill.setTextSize(px);
+                canvas.drawText(label, cx, cy + px * .36f, fill);
+            } else if (glow) {
                 int halo = (0x38 << 24) | (color & 0x00ffffff);
                 fill.setColor(applyAlpha(halo, alpha));
                 canvas.drawCircle(cx, cy, side * 0.48f, fill);
@@ -586,7 +609,7 @@ final class DanpungIcons {
         }
 
         @Override public int getIntrinsicWidth() {
-            return sizePx;
+            return constantState.label != null && constantState.label.length() > 1 ? 2 * sizePx : sizePx;
         }
 
         @Override public int getIntrinsicHeight() {
@@ -618,14 +641,17 @@ final class DanpungIcons {
             private final int sizePx, color;
             private final boolean glow;
 
-            State(int sizePx, int color, boolean glow) {
+            private final String label;
+
+            State(int sizePx, int color, boolean glow, String label) {
                 this.sizePx = sizePx;
                 this.color = color;
                 this.glow = glow;
+                this.label = label;
             }
 
             @Override public Drawable newDrawable() {
-                return new DotDrawable(sizePx, color, glow);
+                return new DotDrawable(sizePx, color, glow, label);
             }
 
             @Override public Drawable newDrawable(Resources res) {

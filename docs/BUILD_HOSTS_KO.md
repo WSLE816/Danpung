@@ -204,7 +204,7 @@ python -B tools/build-d-native.py --verify --fixtures "$vault/runtime-fixtures" 
 
 QEMU로 하는 링커 시험(G-ELF5)과 `DCore selftest`는 Linux에서만 실행합니다. `build-receipt.json`의 `host_os`는 빌드한 호스트이고 `qemu_tests`는 그 호스트가 직접 실행한 시험입니다. Native의 [시험 단계](#d-정식-출고)는 이 기록과 관계없이 두 시험을 다시 실행합니다.
 
-출력된 해시 하위 디렉터리에서 `bin/DCore`, DSO, `SHA256SUMS`, `build-receipt.json`을 함께 보존합니다. `1.0.4-r6`의 [DSO 4개](../tools/package_format.py)는 `libDLanes.so`, `libDCarPlay.so`, `libDAA.so`, `libDWireless.so`입니다. 정식 `0.9.8-r11`에는 앞의 세 개만 들어갑니다. 조립에 다시 쓸 때는 해당 디렉터리를 `DANPUNG_D_NATIVE_DIR`로 지정합니다.
+출력된 해시 하위 디렉터리에서 `bin/DCore`, DSO, `SHA256SUMS`, `build-receipt.json`을 함께 보존합니다. `1.0.5-r9`의 [DSO 4개](../tools/package_format.py)는 `libDLanes.so`, `libDCarPlay.so`, `libDAA.so`, `libDWireless.so`입니다. 정식 `0.9.8-r11`에는 앞의 세 개만 들어갑니다. 조립에 다시 쓸 때는 해당 디렉터리를 `DANPUNG_D_NATIVE_DIR`로 지정합니다.
 
 ### B. 기존 ZIP의 네이티브 5종만 검사할 때
 

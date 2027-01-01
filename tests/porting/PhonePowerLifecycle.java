@@ -121,6 +121,22 @@ public final class PhonePowerLifecycle {
         sample(second, second.power, 7, "1");
         DanpungPendingSwitch.detachDevices(second);
         second.assertCount(0);
+        // onDestroy can run in the first registerReceiver call. No later
+        // receiver may be registered or announced for the retiring service.
+        final Registration retiring = new WirelessPhoneProjectionService();
+        retiring.nested = new Runnable() {
+            public void run() { DanpungPendingSwitch.destroyed(retiring); }
+        };
+        DanpungPendingSwitch.attachDevices(retiring);
+        retiring.assertCount(0);
+        check(retiring.ready == 0 && retiring.registered == 1, "late receiver after destroy");
+        DanpungPendingSwitch.attachDevices(retiring);
+        retiring.assertCount(0);
+        Registration replacement = attach();
+        DanpungPendingSwitch.destroyed(retiring);
+        replacement.assertCount(3);
+        DanpungPendingSwitch.destroyed(replacement);
+        replacement.assertCount(0);
     }
 
     static void repair() {

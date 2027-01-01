@@ -1,4 +1,4 @@
-# ids=cp01..cp39,f01..f12
+# ids=cp01..cp40,f01..f12
 # 공개 합성 입력 인수 항목. 한 줄은 한 사건의 독립 판정값이다.
 # 시험 메서드명은 test_ 뒤에 이 이름을 사용한다. 부분 시험은 별도로 실행한다.
 cp01_one_selection_first_frame
@@ -76,6 +76,7 @@ cp38_active_session_only_observes_ap
 cp38_first_pair_builtin_5703
 cp39_trip_floor_3154_3100_keeps_turn
 cp39_trip_real_passage_3154_3090_clears
+cp40_carplay_service_knob_boolean_arguments
 f01_grace_caps_and_cancel
 f01_decode_failure_error_code_filter
 f01_screen_timeout_fair_comparison_vs_upstream38

@@ -107,42 +107,64 @@ pub(super) fn cp_retry(msg: &[u8]) -> bool {
     let body = body
         .strip_prefix(b"TccCarPlayAudioTinyALSA_ThreadPlayback() : ")
         .unwrap_or(body);
-    matches!(
-        body,
-        b"pcm_write failed retry(0)" | b"pcm_write failed retry(1)"
-    )
+    crate::is_one_of(body, &[b"pcm_write failed retry(0)", b"pcm_write failed retry(1)"])
+}
+
+// OEM display callbacks may precede a radio timeout by many seconds.
+// Return only event code and numeric detail. Never copy a Surface token.
+pub(crate) fn cp_display(body: &[u8]) -> Option<(i32, i32, &'static str)> {
+    Some(match body {
+        part if part == b"hideDisplay()" => (16, 0, "cp_hide"),
+        part if part == b"onNotifyDecodeFailure() : type(1)" => (17, 1, "cp_decode_1"),
+        part if part == b"onNotifyDecodeFailure() : type(2)" => (17, 2, "cp_decode_2"),
+        part if part == b"onNotifyDecodeFailure() : type(3)" => (17, 3, "cp_decode_3"),
+        _ => {
+            let token = body.strip_prefix(b"showDisplay() : Surface(name=null)/@0x")?;
+            if !(1..=8).contains(&token.len()) || !token.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            (16, 1, "cp_show")
+        }
+    })
 }
 
 pub(crate) fn signal(tag: &[u8], msg: &[u8]) -> Option<&'static str> {
     let msg = msg.strip_suffix(b"\n").unwrap_or(msg);
     let msg = msg.strip_suffix(b"\r").unwrap_or(msg);
     Some(match tag {
-        b"DanpungPCM" if crate::supervisor::Xrun::parse(msg).is_some() => "pcm_xrun",
-        b"ActivityManager" => match msg.strip_prefix(b"Start proc ")? {
+        part if part == b"DanpungPCM" && crate::supervisor::Xrun::parse(msg).is_some() => "pcm_xrun",
+        part if part == b"DanpungLane" => return crate::logd::aa_sync_signal(msg),
+        part if part == b"dalvikvm" && msg == b"Verifier rejected class Lcom/daudio/app/dipo/telechips/CarPlayService;" => "cp_service_rejected",
+        part if part == b"AndroidRuntime" && crate::is_one_of(msg, &[
+            b"java.lang.VerifyError: com/daudio/app/dipo/telechips/CarPlayService",
+            b"java.lang.VerifyError: com.daudio.app.dipo.telechips.CarPlayService",
+        ]) => "cp_service_rejected",
+        part if part == b"ActivityManager" => match msg.strip_prefix(b"Start proc ")? {
             s if s.starts_with(b"com.google.android.projection.sink for ") => "aa_process_start",
             s if s.starts_with(b"com.android.bluetooth for ") => "bt_process_start",
             _ => return None,
         },
-        b"BTCMService" => match msg {
-            b"<> mbtcmReceiver::: ACTION_STATE_CHANGED 12" => "bt_adapter_on",
-            b"Bluetooth Connection Manager Service is ready" => "bt_service_ready",
+        part if part == b"BTCMService" => match msg {
+            part if part == b"<> mbtcmReceiver::: ACTION_STATE_CHANGED 12" => "bt_adapter_on",
+            part if part == b"Bluetooth Connection Manager Service is ready" => "bt_service_ready",
             _ => return None,
         },
-        b"GalReceiver" => match msg {
+        part if part == b"GalReceiver" => match msg {
             DISPATCH => "dispatch32789",
             CODEC => "codec_create_error",
-            b"[VideoSink]resumed Renderer" => "renderer_resumed",
-            b"[GalMediaCodec]flush()" => "codec_flush",
-            b"[GalMediaCodec]stop()" => "codec_stop",
-            b"[AudioPlayer]OnStart streamType=3" => "media_start",
-            b"[PcmPlayThread]run - start StreamType=3,mShouldQuit=0" => "media_thread_start",
-            b"[PcmPlayThread]run - stop , StreamType=3" => "media_thread_stop",
-            b"[AudioPlayer]OnStop streamType=3" => "media_stop",
-            b"[AudioPlayer]OnStart streamType=14" => "nav_audio_start",
-            b"[PcmPlayThread]run - start StreamType=14,mShouldQuit=0" => "nav_thread_start",
-            b"[PcmPlayThread]run - stop , StreamType=14" => "nav_thread_stop",
-            b"[AudioPlayer]OnStop streamType=14" => "nav_audio_stop",
-            b"[AudioPlayer]~AudioPlayer mAudioTrack " | b"[AudioPlayer]~AudioPlayer mAudioTrack" => "aa_player_destroy",
+            part if part == b"[VideoSink]resumed Renderer" => "renderer_resumed",
+            part if part == b"[GalMediaCodec]flush()" => "codec_flush",
+            part if part == b"[GalMediaCodec]stop()" => "codec_stop",
+            part if part == b"[AudioPlayer]OnStart streamType=3" => "media_start",
+            part if part == b"[PcmPlayThread]run - start StreamType=3,mShouldQuit=0" => "media_thread_start",
+            part if part == b"[PcmPlayThread]run - stop , StreamType=3" => "media_thread_stop",
+            part if part == b"[AudioPlayer]OnStop streamType=3" => "media_stop",
+            part if part == b"[AudioPlayer]OnStart streamType=14" => "nav_audio_start",
+            part if part == b"[PcmPlayThread]run - start StreamType=14,mShouldQuit=0" => "nav_thread_start",
+            part if part == b"[PcmPlayThread]run - stop , StreamType=14" => "nav_thread_stop",
+            part if part == b"[AudioPlayer]OnStop streamType=14" => "nav_audio_stop",
+            part if part == b"[AudioPlayer]~AudioPlayer mAudioTrack "
+                || part == b"[AudioPlayer]~AudioPlayer mAudioTrack" => "aa_player_destroy",
             _ if msg
                 .strip_prefix(b"initServer() - listen server socket ok - ")
                 .is_some_and(|rc| rc.trim_ascii_start() == b"0") =>
@@ -159,22 +181,24 @@ pub(crate) fn signal(tag: &[u8], msg: &[u8]) -> Option<&'static str> {
                 "tcp_accept"
             }
             _ => match crate::logd::milestone(msg)? {
-                b"decoder" => "video_decoder",
-                b"surface" => "video_surface",
-                b"config" => "video_config",
+                part if part == b"decoder" => "video_decoder",
+                part if part == b"surface" => "video_surface",
+                part if part == b"config" => "video_config",
                 b"play" => "video_play",
                 b"stop" => "video_stop",
-                b"shutdown" => "video_shutdown",
-                b"focus1" => "video_focus1",
-                b"focus2" => "video_focus2",
+                part if part == b"shutdown" => "video_shutdown",
+                part if part == b"focus1" => "video_focus1",
+                part if part == b"focus2" => "video_focus2",
                 _ => return None,
             },
         },
-        b"AAProjection" => match msg {
+        part if part == b"AAProjection" => match msg {
             _ if aa_ping(msg) => "aa_ping_timeout",
-            b"GalReceiverService : ==> pingTimeOut, session=Wireless" => "aa_ping_wireless",
-            b"GalReceiverService : ==> pingTimeOut, session=USB" => "aa_ping_usb",
-            b"GalReceiver : stop" => "aa_receiver_stop",
+            s if s.strip_prefix(b"GalConnectionSession : playbackStopCallback: ")
+                .is_some_and(|n| unsigned(n, i64::from(i32::MAX))) => "aa_audio_stop_callback",
+            part if part == b"GalReceiverService : ==> pingTimeOut, session=Wireless" => "aa_ping_wireless",
+            part if part == b"GalReceiverService : ==> pingTimeOut, session=USB" => "aa_ping_usb",
+            part if part == b"GalReceiver : stop" => "aa_receiver_stop",
             s if s.starts_with(b"GalReceiverService : ==> onDisconnected retry=") => {
                 let body = std::str::from_utf8(s).ok()?.strip_suffix(" session=Wireless")?;
                 let (retry, errno) = body.rsplit_once(" errno=")?;
@@ -187,43 +211,56 @@ pub(crate) fn signal(tag: &[u8], msg: &[u8]) -> Option<&'static str> {
                     _ => return None,
                 }
             }
-            b"AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = RELEASE(4)" => "aa_focus_release",
-            b"AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = GAIN(1)"
-            | b"AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = GAIN_TRANSIENT(2)"
-            | b"AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = GAIN_TRANSIENT_MAY_DUCK(3)" => "aa_focus_gain",
-            b"d : isModemCalling = true" | b"d : isModemCalling = false" => "aa_modem_checked",
-            b"d : isCalling = true" | b"d : isCalling = false" => "aa_call_checked",
+            part if part == b"AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = RELEASE(4)" => "aa_focus_release",
+            part if part == b"AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = GAIN(1)"
+                || part == b"AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = GAIN_TRANSIENT(2)"
+                || part == b"AudioFocusManager : ==> onAudioFocusRequest (MD->HU), request = GAIN_TRANSIENT_MAY_DUCK(3)" => "aa_focus_gain",
+            part if part == b"d : isModemCalling = true" || part == b"d : isModemCalling = false" => "aa_modem_checked",
+            part if part == b"d : isCalling = true" || part == b"d : isCalling = false" => "aa_call_checked",
             s if s.strip_prefix(b"AudioFocusManager : ==> setPhoneFocusState (HU->MD), focusState = ")
                 .and_then(|s| s.strip_suffix(b", unsolicited = false"))
-                .is_some_and(|s| matches!(s, b"GAIN(1)" | b"GAIN_TRANSIENT(2)" | b"LOSS(3)"
-                    | b"LOSS_TRANSIENT_CAN_DUCK(4)" | b"LOSS_TRANSIENT(5)" | b"GAIN_MEDIA_ONLY(6)"
-                    | b"GAIN_TRANSIENT_GUIDANCE_ONLY(7)")) => "aa_focus_reply",
-            b"GalConnectionSession : guidanceStreamCallback = true" => "guidance_start",
-            b"GalConnectionSession : guidanceStreamCallback = false" => "guidance_stop",
-            b"AudioFocusManager : ==> startAudio, AANAVI(18)" => "nav_focus_start",
-            b"AudioFocusManager : ==> endAudio, AANAVI(18)" => "nav_focus_stop",
-            b"AudioFocusManager : canPhonePlay = true" => "phone_play_allowed",
-            b"AudioFocusManager : canPhonePlay = false" => "phone_play_blocked",
-            b"GalConnectionSession : Wireless << setGpmStatus: 6" => "aa_connected",
-            b"WifiTransport : onDisconnectedCallback call onDisconnected" => "wifi_down",
-            b"WifiTransport : onConnectedCallback call onConnected" => "wifi_up",
+                .is_some_and(|s| crate::is_one_of(s, &[
+                    b"GAIN(1)",
+                    b"GAIN_TRANSIENT(2)",
+                    b"LOSS(3)",
+                    b"LOSS_TRANSIENT_CAN_DUCK(4)",
+                    b"LOSS_TRANSIENT(5)",
+                    b"GAIN_MEDIA_ONLY(6)",
+                    b"GAIN_TRANSIENT_GUIDANCE_ONLY(7)",
+                ])) => "aa_focus_reply",
+            part if part == b"GalConnectionSession : guidanceStreamCallback = true" => "guidance_start",
+            part if part == b"GalConnectionSession : guidanceStreamCallback = false" => "guidance_stop",
+            part if part == b"AudioFocusManager : ==> startAudio, AANAVI(18)" => "nav_focus_start",
+            part if part == b"AudioFocusManager : ==> endAudio, AANAVI(18)" => "nav_focus_stop",
+            part if part == b"AudioFocusManager : canPhonePlay = true" => "phone_play_allowed",
+            part if part == b"AudioFocusManager : canPhonePlay = false" => "phone_play_blocked",
+            part if part == b"GalConnectionSession : Wireless << setGpmStatus: 6" => "aa_connected",
+            part if part == b"WifiTransport : onDisconnectedCallback call onDisconnected" => "wifi_down",
+            part if part == b"WifiTransport : onConnectedCallback call onConnected" => "wifi_up",
             _ => return None,
         },
-        b"CarPlayService" => match msg {
-            b"[ CarPlayService ] onScreenStarted()" => "cp_screen_start",
-            b"[ CarPlayService ] onScreenStopped()" => "cp_screen_stop",
-            b"[ CarPlayService ] onScreenTimeout()" => "cp_screen_timeout",
+        part if part == b"CarPlayService" => match msg {
+            part if part == b"[ CarPlayService ] onSessionStarted() : transportType(1)" => "cp_session_wireless",
+            part if part == b"[ CarPlayService ] onSessionFinalized() : transportType(1)" => "cp_session_wireless_end",
+            part if part == b"[ CarPlayService ] onSessionStarted() : transportType(0)" => "cp_session_wired",
+            part if part == b"[ CarPlayService ] onSessionFinalized() : transportType(0)" => "cp_session_wired_end",
+            part if part == b"[ CarPlayService ] onScreenStarted()" => "cp_screen_start",
+            part if part == b"[ CarPlayService ] onScreenStopped()" => "cp_screen_stop",
+            part if part == b"[ CarPlayService ] onScreenTimeout()" => "cp_screen_timeout",
             s if s.starts_with(b"[ CarPlayService ] onAudioStreamStart() : streamType(") => {
                 "cp_audio_start"
             }
             s if s.starts_with(b"[ CarPlayService ] onAudioStreamStop() : streamType(") => {
                 "cp_audio_stop"
             }
-            _ => return None,
+            _ => cp_display(msg.strip_prefix(b"[ CarPlayService ] ")?)?.2,
         },
-        b"TccCarPlay" if cp_retry(msg) => "cp_pcm_retry",
-        b"DanpungClimate" => {
-            if matches!(msg, b"cpvehicle v=1 ev=4 lane=0 kind=4 flags=0" | b"cpvehicle v=1 ev=4 lane=1 kind=4 flags=0") {
+        part if part == b"TccCarPlay" && cp_retry(msg) => "cp_pcm_retry",
+        part if part == b"DanpungClimate" => {
+            if crate::is_one_of(msg, &[
+                b"cpvehicle v=1 ev=4 lane=0 kind=4 flags=0",
+                b"cpvehicle v=1 ev=4 lane=1 kind=4 flags=0",
+            ]) {
                 "cp_demo_requested"
             } else if msg == b"cpvehicle v=1 ev=8 lane=0 kind=6 flags=0" {
                 "cp_demo_open"
@@ -363,6 +400,43 @@ impl Follow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_tokens_do_not_enter_the_summary() {
+        assert_eq!(cp_display(b"onNotifyDecodeFailure() : type(2)"), Some((17, 2, "cp_decode_2")));
+        assert_eq!(cp_display(b"onNotifyDecodeFailure() : type(3)"), Some((17, 3, "cp_decode_3")));
+        assert!(cp_display(b"onNotifyDecodeFailure() : type(3) note").is_none());
+        assert!(cp_display(b"showDisplay() : Surface(name=null)/@0x").is_none());
+        assert!(cp_display(b"showDisplay() : Surface(name=null)/@0xfeed12345").is_none());
+        assert!(cp_display(b"showDisplay() : Surface(name=null)/@0x1234-T").is_none());
+        assert!(sample(b"CarPlay_", b"[ CarPlayService ] hideDisplay()").is_none());
+        assert_eq!(sample(b"CarPlayService", b"[ CarPlayService ] hideDisplay()"),Some(("cp_hide",None)));
+    }
+
+    #[test]
+    fn nav_reader_stop_and_media_signals_never_include_input_text() {
+        let callback = b"GalConnectionSession : playbackStopCallback: ";
+        for suffix in ["", " -1", "+1", "1 x", "1.0", "2147483648"] {
+            assert_eq!(signal(b"AAProjection", &[&callback[..], suffix.as_bytes()].concat()), None);
+        }
+        assert_eq!(sample(b"AAProjection", b"GalConnectionSession : playbackStopCallback: 1"), Some(("aa_audio_stop_callback", None)));
+        let data = "src=aa aaav v=2 link=2 high=1 ch=4 sync=0 limit=300 vtc=1 min=9 max=17 on=0 gate=1 start=1 opt=0 bad=0 audio=0 video=0 pair=0 paced=0 miss=0 skew=0 lag=0 wait=0 focus=1 hints=1 clock=1 elapsed=0 done=0 abort=0 samples=0 pre=0 post=0 late=0 bound=0";
+        let get = |s: &str| signal(b"DanpungLane", s.as_bytes());
+        assert_eq!(get(data), Some("aa_sync_idle"));
+        let request = format!("12:00:01 t=42 {}", data.replace("sync=0", "sync=1"));
+        assert_eq!(get(&request), Some("aa_sync_requested"));
+        assert_eq!(get(&request.replace("on=0", "on=1")), Some("aa_sync_on"));
+        for invalid in [
+            data.replace("src=aa", "src=cp"),
+            data.replace("sync=0", "sync=2"),
+            data.replace("on=0", "on=1"),
+            data.replace("done=0", "done=1 private"),
+        ] {
+            assert_eq!(get(&invalid), None);
+        }
+        assert_eq!(signal(b"dalvikvm", b"Verifier rejected class Lcom/daudio/app/dipo/telechips/CarPlayService;"), Some("cp_service_rejected"));
+        assert_eq!(signal(b"dalvikvm", b"Verifier rejected class Lcom/daudio/app/dipo/telechips/CarPlayService; private"), None);
+    }
 
     #[test]
     fn followup_stops_at_deadline_without_wrapping_or_untrusted_output() {

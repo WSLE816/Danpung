@@ -207,6 +207,19 @@ fn live_session() -> String {
 }
 
 // CpLayoutDiag가 같은 세션에 기록한 시작/재확인 및 SETUP 승인 비트를 읽는다.
+// A reply that appeared after SETUP can prepare the next connection. It
+// cannot retroactively add UI Sync (bit 3) to the current receiver.
+fn live_theme_state(state: &'static str, mode: &str, layout: &str) -> &'static str {
+    if mode != "S2" || state != "ready" { return state; }
+    let Some(row) = numeric_row(layout, 22) else { return state };
+    match (number(row[17],15), number(row[18],15)) {
+        (Some(offer), Some(en)) if en & !offer == 0 && en & 8 == 0 => {
+            if offer & 8 == 0 { "no_offer" } else { "no_sync" }
+        }
+        _ => state,
+    }
+}
+
 fn mode_live(session_row: &str, layout_row: &str) -> &'static str {
     let guarded = p("sys.danpung.d.carplay") == "0" || p("sys.danpung.cpstd.guard") == "1";
     session_mode(session_row, layout_row, guarded)
@@ -532,6 +545,7 @@ pub(in crate::ctl) fn ui() {
     );
     let cp = toggle(schema::CP_CLIMATE);
     toggle(schema::MEDIA_AUTO_POPUP);
+    toggle(schema::KNOB_FOCUS);
     toggle(schema::CP_DEMO);
     toggle(schema::MUSIC_RESUME);
     toggle(schema::NAV_FOCUS);
@@ -548,8 +562,10 @@ pub(in crate::ctl) fn ui() {
     let info = p("sys.danpung.cplayout");
     // During a restart the two properties can refer to different connections.
     // Do not project a stale mode, screen or transport onto the new session.
+    let mut live = "unknown";
     if session == p("sys.danpung.cpsess") {
-        replyln!("cp_mode_live={}", mode_live(&session, &info));
+        live = mode_live(&session, &info);
+        replyln!("cp_mode_live={live}");
         if let Some((link, w, h)) = cp_observation(&session, &info) {
             replyln!("cp_transport={link}");
             if w != 0 && h != 0 {
@@ -578,7 +594,7 @@ pub(in crate::ctl) fn ui() {
     replyln!(
         "cp_theme_gate={}\ncp_theme_state={}",
         on(regular(&control("cptheme.on"))),
-        view_state(&view, theme_state(theme))
+        view_state(&view, live_theme_state(theme_state(theme), live, &info))
     );
     replyln!(
         "cp_climate_gate={}\ncp_climate_state={}",
@@ -607,6 +623,10 @@ pub(in crate::ctl) fn ui() {
         }
     );
     let dev = dev_on();
+    if dev {
+        replyln!("ev_module={}", u8::from(super::super::ev::installed()));
+        super::super::lab::summary();
+    }
     if dev
         && p(super::super::actions::LIGHT_TEST)
             .parse::<i64>()
@@ -657,6 +677,21 @@ mod observed_display_tests {
 
     const SESSION: &str = "v1;3;1;1;9;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0";
     const LAYOUT: &str = "v1;3;1;1;0;0;0;0;1920;720;1;1;1;0;0;0;0;1;3;3;1;1;1";
+
+    #[test]
+    fn theme_local_ready_and_live_sync_are_independent() {
+        let session = "v1;1;2;1;42503;3;0;1;1;1;1;-1;1;0;5;0;-1;0;0;0";
+        let layout = "v1;1;2;1;17376;2;1;2;1920;720;292;110;2;1;1;1;0;1;7;7;1;1;11";
+        let state = |s, l: &str| live_theme_state(s,session_mode(session,l,false),l);
+        assert_eq!(session_mode(session,layout,false),"S2");
+        assert_eq!(state("ready",layout),"no_offer");
+        assert_eq!(state("guarded",layout),"guarded");
+        assert_eq!(state("off",layout),"off");
+        assert_eq!(state("ready",&layout.replace(";7;7;",";15;7;")),"no_sync");
+        assert_eq!(state("ready",&layout.replace(";7;7;",";15;15;")),"ready");
+        assert_eq!(state("ready",&layout.replace(";1;2;1;",";2;2;1;")),"ready");
+        assert_eq!(state("ready",&layout.replace(";7;7;",";7;15;")),"ready");
+    }
 
     fn sample(changes: &[(&str, &str)]) -> Option<DemoSession> {
         demo_snapshot(|key| {

@@ -74,8 +74,13 @@ class NativeContract(unittest.TestCase):
             None, None, (ROOT / "packaging/runtime/files/settings-default.conf").read_bytes())
         self.assertEqual(shipped["public_defaults"], settings["defaults"])
         self.assertEqual(shipped["retired_properties"], settings["retired"])
-        self.assertEqual((len(settings["public"]), len(settings["retired"])), (30, 24))
-        self.assertEqual(shipped["cleanup_property_count"], 61)
+        self.assertEqual((len(settings["public"]), len(settings["retired"])), (31, 24))
+        self.assertEqual(shipped["cleanup_property_count"], 62)
+        for field, value in (("defaults", "on"), ("public", "persist.danpung.nav.focus")):
+            broken = copy.deepcopy(settings)
+            broken[field]["knob_focus"] = value
+            with self.assertRaisesRegex(ValueError, "지도 노브"):
+                contract.validate_settings(broken)
         for field, value in (("defaults", "off"), ("public", "persist.danpung.proj.x")):
             broken = copy.deepcopy(settings)
             broken[field]["projection_climate"] = value
@@ -102,19 +107,19 @@ class NativeContract(unittest.TestCase):
         self.assertEqual(settings["retired"]["cp_vehicle"], "persist.danpung.cp.vehicle")
         bad_missing = copy.deepcopy(doc_r3)
         bad_missing["settings"]["retired"].pop("detail_log")
-        with self.assertRaisesRegex(ValueError, "30/6/24"):
+        with self.assertRaisesRegex(ValueError, "31/6/24"):
             contract.validate_settings(bad_missing["settings"])
         bad_unretired = copy.deepcopy(doc_r3)
         bad_unretired["settings"]["public"]["cp_vehicle"] = bad_unretired["settings"]["retired"].pop("cp_vehicle")
         bad_unretired["settings"]["defaults"]["cp_vehicle"] = "on"
-        with self.assertRaisesRegex(ValueError, "30/6/24"):
+        with self.assertRaisesRegex(ValueError, "31/6/24"):
             contract.validate_settings(bad_unretired["settings"])
         bad_wrong_key = copy.deepcopy(doc_r3)
         bad_wrong_key["settings"]["public"]["detail_log"] = bad_wrong_key["settings"]["retired"].pop("detail_log")
         bad_wrong_key["settings"]["defaults"]["detail_log"] = "off"
         bad_wrong_key["settings"]["retired"]["log"] = bad_wrong_key["settings"]["public"].pop("log")
         bad_wrong_key["settings"]["defaults"].pop("log")
-        with self.assertRaisesRegex(ValueError, "30/6/24"):
+        with self.assertRaisesRegex(ValueError, "31/6/24"):
             contract.validate_settings(bad_wrong_key["settings"])
 
     def test_contract_rejects_existing_client_op_drift(self):
@@ -128,6 +133,7 @@ class NativeContract(unittest.TestCase):
     def test_climate_hello_build_hash(self):
         literal = "0x" + contract.climate_hash()
         self.assertIn(f"BUILD_HASH = {literal}L;", contract.CLIENT.read_text(encoding="utf-8"))
+        self.assertIn(f"BUILD_HASH = {literal}L;", contract.BINDER.read_text(encoding="utf-8"))
         self.assertIn(f"BUILD_HASH: u64 = {literal};", contract.CONTRACT_RUST.read_text(encoding="utf-8"))
 
     def test_climate_hash_follows_the_server_sources_only(self):
@@ -148,6 +154,7 @@ class NativeContract(unittest.TestCase):
                 self.assertEqual(contract.climate_hash(root), now, rel)
             server = ("src/d-native/schema/danpung_contract.toml", "src/d-native/crates/d-climate-wire/src/lib.rs",
                       "src/d-native/crates/d-core/src/climate/server.rs",
+                      "src/d-native/crates/d-wireless/src/climate_binder.rs", contract.BINDER_SOURCE,
                       "src/dp-climate-binder/kr/danpung/dclimate/DClimateOem.java")
             for rel in server:
                 path = root / rel
@@ -211,14 +218,31 @@ class NativeContract(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "BUILD_HASH"):
                     contract.render()
 
+    def test_binder_stamp_is_verified_but_never_hashes_itself(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / contract.BINDER.name
+            text = contract.BINDER.read_text(encoding="utf-8")
+            target.write_bytes(text.replace(contract.climate_hash(), "0123456789abcdef").encode("utf-8"))
+            with patch.object(contract, "BINDER", target):
+                with self.assertRaisesRegex(ValueError, "DClimateProtocol.java"):
+                    contract.generate(check=True)
+                self.assertEqual(contract.render()[target], text)
+
     def test_dcb1_methods_match_java_oem_bindings(self):
         # 차량의 독립 Binder가 결속하는 DClimateProtocol.METHODS와
         # d-climate-wire MethodId 표가 같은 순서(HELLO.abi_ok_mask 비트 순서)·이름·서명이어야 한다.
         java = (ROOT / "src/dp-climate-binder/kr/danpung/dclimate/DClimateProtocol.java").read_text(encoding="utf-8")
-        body = java.split("static final Method[] METHODS = {", 1)[1].split("};", 1)[0]
+        # Independent frozen oracle. BinderJvmTest verifies the *actual*
+        # JNI rows in this order, including their Java descriptors.
+        frozen = (ROOT / "tests/climate/dcb/oem_v2.tsv").read_text(encoding="ascii")
         expected = [(int(mid, 16), name, sig) for mid, name, sig in
-                    re.findall(r'new Method\(0x([0-9a-f]{4}),\s*"(\w+)",\s*"([^"]+)"\)', body)]
-        self.assertIn("frame(HELLO, 16).putLong(abi).putLong(services)", java)
+                    (line.split("\t") for line in frozen.splitlines())]
+        self.assertIn("static final Method[] METHODS = catalog();", java)
+        self.assertIn("write(3,24,0,null,abi,services)", java)
+        binding = (contract.NATIVE / "crates/d-wireless/src/climate_binder.rs").read_text(encoding="utf-8")
+        self.assertIn("abi_ok_mask: x as u64", binding)
+        self.assertIn("service_caps: y as u64", binding)
+        self.assertIn("Dcb1::decode(packet)", binding)
         rust = (contract.NATIVE / "crates/d-climate-wire/src/oem.rs").read_text(encoding="utf-8")
         table = rust.split("method_table! {", 1)[1].split("\n}", 1)[0]
         actual = []
@@ -533,7 +557,7 @@ class CasperDisplayContract(unittest.TestCase):
         lib = (contract.NATIVE / "crates/d-common/src/lib.rs").read_text(encoding="utf-8")
         self.assertIn("pub mod contract_generated;", lib.splitlines())
         rendered = contract.render()
-        self.assertEqual(set(rendered), {contract.HEADER, contract.RUST, contract.CONTRACT_RUST, contract.CLIENT})
+        self.assertEqual(set(rendered), {contract.HEADER, contract.RUST, contract.CONTRACT_RUST, contract.CLIENT, contract.BINDER})
         text = rendered[contract.CONTRACT_RUST]
         for module in ("settings", "settings_txn", "dcc4", "climate_wire", "carplay", "d_modules"):
             self.assertRegex(text, rf"(?m)^pub mod {module} \{{$")
@@ -667,7 +691,8 @@ class DCoreBuildLabel(unittest.TestCase):
                 sys.modules["build"] = prior_build
             else:
                 sys.modules.pop("build", None)
-        self.assertEqual(cli_mod.MAX_DCORE_BYTES, 1_536 * 1024)
+        self.assertEqual(cli_mod.MAX_DCORE_BYTES, 1_480 * 1024)
+        self.assertEqual(cli_mod.MAX_PRODUCT_BYTES, 2_096 * 1024)
         cli = (ROOT / "tools/build-d-native.py").read_text(encoding="utf-8")
         for removed in ("--build-peer", "--windows-python", "DANPUNG_WINDOWS_PYTHON", "G-ELF4"):
             self.assertNotIn(removed, cli)

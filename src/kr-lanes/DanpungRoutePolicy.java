@@ -14,47 +14,46 @@ import android.os.SystemProperties;
 final class DanpungRoutePolicy {
     static final String KEY = "sys.danpung.nav";
     static final int ORIGINAL = 0, BOUNDED = 1, UNTIL_PASSED = 2;
-    static final DanpungRoutePolicy OFF = new DanpungRoutePolicy("", new int[]{
-        0,8,40,1000,100,1500,12000,0,30,0,-120,80,0
-    });
-    private static String last = "";
-    private static DanpungRoutePolicy policy = OFF;
+    // A callback can precede the first receiver bind. This marker has no
+    // policy. Never cache it across a successful DAA load.
+    private static final DanpungRoutePolicy UNBOUND = new DanpungRoutePolicy("", new int[15]);
+    static volatile DanpungRoutePolicy OFF = UNBOUND;
+    private static String last;
+    private static DanpungRoutePolicy policy;
 
     final String revision;
     final boolean paired, confirm, alternateFork;
-    final int margin, base, longFrom, extra, pairMs, holdMs, gap, gapSeconds;
-    final int minDelta, maxDelta;
+    final int pairMs, gap, gapSeconds, minDelta, maxDelta, trace;
+    private final int[] filter;
 
     private DanpungRoutePolicy(String rev, int[] v) {
         revision = rev;
-        paired = v[0] == 1;
-        margin = v[1]; base = v[2]; longFrom = v[3]; extra = v[4];
-        pairMs = v[5]; holdMs = v[6]; gap = v[7]; gapSeconds = v[8]; confirm = v[9] == 1;
-        minDelta = v[10]; maxDelta = v[11]; alternateFork = v[12] == 1;
+        filter = java.util.Arrays.copyOf(v, 11);
+        paired = v[0] == 1; confirm = v[1] == 1;
+        pairMs = v[6]; gap = v[8]; gapSeconds = v[9];
+        minDelta = v[11]; maxDelta = v[12]; alternateFork = v[13] == 1; trace = v[14];
     }
+    void fill(int[] frame) { System.arraycopy(filter, 0, frame, 17, filter.length); }
 
     static synchronized DanpungRoutePolicy current() {
         String value;
         try { value = SystemProperties.get(KEY, ""); }
         catch (Throwable denied) { value = ""; }
-        if (!last.equals(value)) {
-            int[] data = DLanesBridge.property(value, 0);
-            int status = parse(data);
-            policy = status == 1 ? new DanpungRoutePolicy(value.substring(2, 18), data) : OFF;
-            // A callback can precede the first receiver bind. Do not cache
-            // an unavailable native policy across that transition.
-            last = status < 0 ? "" : value;
+        if (value == null) value = "";
+        if (!value.equals(last)) {
+            policy = decode(value);
+            last = policy == UNBOUND ? null : value;
         }
         return policy;
     }
 
-    private static int parse(int[] data) {
-        return data == null || data.length == 0 ? 0 : DAaBridge.projection(50, data, null, 0, 0);
-    }
-
-    static DanpungRoutePolicy decode(String value) {
+    static synchronized DanpungRoutePolicy decode(String value) {
         int[] data = DLanesBridge.property(value, 0);
-        return parse(data) == 1
-                ? new DanpungRoutePolicy(value.substring(2, 18), data) : OFF;
+        if (data == null || data.length < 15) data = new int[15];
+        int status = DAaBridge.projection(205, data, null, 0, 0);
+        if (status < 0) return UNBOUND;
+        if (status == 1) return new DanpungRoutePolicy(value.substring(2, 18), data);
+        if (OFF == UNBOUND) OFF = new DanpungRoutePolicy("", data);
+        return OFF;
     }
 }

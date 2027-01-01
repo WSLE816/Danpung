@@ -41,6 +41,21 @@ public final class IapNativeHealthTest {
         expect(dir, "interrupted", marker);
         IapNativeHealth.end(dir, 0, gen);
         expect(dir, "pending", null);
+        Files.write(record(dir,"pending").toPath(),marker.getBytes(StandardCharsets.US_ASCII));
+        IapNativeHealth.end(dir,0,gen);
+        expect(dir,"pending",marker);
+        IapNativeHealth.begin(dir,gen);
+        IapNativeHealth.begin(dir,gen);
+        IapNativeHealth.abandon();
+        IapNativeHealth.end(dir,0,gen);
+        expect(dir,"pending",marker);
+        IapNativeHealth.begin(dir,gen);
+        IapNativeHealth.end(dir,0,gen);
+        expect(dir,"pending",null);
+        IapNativeHealth.begin(dir,"short");
+        expect(dir,"pending","v2 unknown 1\n");
+        IapNativeHealth.end(dir,0,"short");
+        expect(dir,"pending",null);
         expect(dir, "fault", marker);
         expect(dir, "tmp", null);
         if (IapNativeHealth.classify(new InvocationTargetException(new UnsatisfiedLinkError())) != 2 ||

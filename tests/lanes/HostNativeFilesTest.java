@@ -40,6 +40,15 @@ public final class HostNativeFilesTest {
         }
         put(file, "\0unused");
         check(NativeFiles.token(file, 0).isEmpty(), "empty first argument");
+        byte[] binary = new byte[] {0,-1,10,1,2};
+        Files.write(file.toPath(),binary);
+        check(Arrays.equals(NativeFiles.prefix(file,8),binary), "binary prefix ignores delimiters");
+        check(Arrays.equals(NativeFiles.prefix(file,3),Arrays.copyOf(binary,3)), "exact prefix");
+        check(Arrays.equals(NativeFiles.recordBytes(file,5),binary), "exact record");
+        try {
+            NativeFiles.recordBytes(file,4);
+            throw new AssertionError("truncated binary record accepted");
+        } catch (IOException expected) { checks++; }
         File up = new File(root, "uptime");
         check(NativeFiles.uptimeMillis(root) == -1, "missing uptime");
         put(up, "12.50 21.00\n");
@@ -81,9 +90,55 @@ public final class HostNativeFilesTest {
         }
     }
 
+    private static class MarkerOnly extends NativeFiles {
+        MarkerOnly(String prefix) { super(prefix); }
+        @Override int loadAbi() { throw new AssertionError("unexpected load"); }
+    }
+
+    private static void loadProtocol(File root) throws Exception {
+        final class Fixture extends NativeFiles {
+            int loads, binds, abi = 2, reply;
+            boolean guarded;
+            Fixture() { super("preload."); files=root; }
+            @Override int loadAbi() {
+                loads++;
+                try { guarded = "v=1 boot=B".equals(readMarker("loading")); }
+                catch (IOException invalid) { guarded = false; }
+                if (abi < 0) throw new UnsatisfiedLinkError();
+                return abi;
+            }
+            @Override int bind() {
+                binds++;
+                if (reply < 0) throw new UnsatisfiedLinkError();
+                return reply;
+            }
+        }
+        Fixture f = new Fixture();
+        Object io = new Object();
+        for (int abi : new int[] {1, -1, 2}) {
+            f.clearMarker("starts");
+            f.abi = abi;
+            f.guarded = false;
+            int result = f.load(io, "B", false, false, false);
+            check(result == (abi == 2 ? NativeFiles.READY : NativeFiles.BAD_ABI), "preload ABI " + abi);
+            check(f.guarded && f.readMarker("loading").isEmpty(), "bracketed load " + abi);
+        }
+        check(f.loads == 3 && f.binds == 0, "ABI-only");
+        for (int reply : new int[] {0, 1, 2, -1}) {
+            f.reply = reply;
+            int result = f.load(io, "B", true, false, true);
+            check(result == (reply == 0 || reply == 1 ? reply : NativeFiles.BAD_BIND), "bind " + reply);
+            check(f.readMarker("loading").isEmpty() && f.counter("starts", "B")[1] == 1, "retry marker");
+        }
+        f.writeMarker("loading", "v=1 boot=B");
+        check(f.load(io, "B", true, false, true) == NativeFiles.FUSED, "loading guard");
+        check(f.loads == 3 && f.binds == 4, "fused before native call");
+        check(f.load(io, "next", false, false, false) == NativeFiles.READY, "new boot");
+    }
+
     private static void independentBridges(File root) throws Exception {
-        NativeFiles lanes = new NativeFiles("d_lanes.") {};
-        NativeFiles car = new NativeFiles("d_carplay.") {};
+        NativeFiles lanes = new MarkerOnly("d_lanes.") {};
+        NativeFiles car = new MarkerOnly("d_carplay.") {};
         try {
             lanes.guardLock().close();
             throw new AssertionError("missing app directory");
@@ -111,11 +166,40 @@ public final class HostNativeFilesTest {
         }
     }
 
+    private static void lateHealth(File root) throws Exception {
+        final long[] mono={4000};
+        NativeFiles app=new MarkerOnly("test.") {
+            @Override long now(){return 17L;}
+            @Override long monoMs(){return mono[0];}
+        };
+        Object monitor=new Object(), io=new Object();
+        synchronized (monitor) {
+            app.files=root;
+            check(app.armSession("boot",io),"first session");
+            mono[0]+=5000;
+            String stale=app.awaitHealth(monitor);
+            check("boot 1 17".equals(stale),"original due record");
+            app.endSession(io);
+            check(app.armSession("boot",io),"next session");
+            app.checkHealth(monitor,io,stale);
+            check(app.armed() && stale.equals(app.readMarker("sess_guard")),
+                    "stale worker cannot remove identical new bytes");
+            mono[0]-=1;
+            app.confirm(io);
+            check(app.armed(),"monotonic rollback");
+            mono[0]+=5001;
+            app.confirm(io);
+            check(!app.armed() && app.readMarker("sess_guard").isEmpty(),"matching owner retires guard");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         File root = Files.createTempDirectory(new File(".").toPath(), "preload-").toFile();
         readTokens(root);
         checkCounters(root);
         independentBridges(root);
+        loadProtocol(root);
+        lateHealth(root);
         File dir = new File(root, "files");
         check(NativeFiles.ownFilesDir(dir) && NativeFiles.ownFilesDir(dir), "existing leaf");
         check(!NativeFiles.ownFilesDir(new File(root, "absent/files")), "do not create parent");

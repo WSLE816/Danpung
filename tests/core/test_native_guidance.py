@@ -216,6 +216,7 @@ esac
         self.assertIn("park", self.call("backup-save ko", False))
         self.park()
         self.call("set nav_focus on")
+        self.call("set knob_focus on")
         self.call("set aa_split_cc on")
         self.call("set aa_split_dpi 180")
         self.call("set cp_demo on")
@@ -239,6 +240,7 @@ esac
         def preview():
             raw=self.call("backup-preview 1 en")
             self.assertIn("change nav_focus off on",raw)
+            self.assertIn("change knob_focus off on",raw)
             self.assertIn("change projection_climate on off",raw)
             self.assertIn("change language en ko",raw)
             return raw.splitlines()[1].split()[1]
@@ -253,13 +255,13 @@ esac
         s=self.state()
         for k,value in {"cc_split":"3","cpcc_layout":"v2:16777217","nav_slot":"3",
                         "aa_split_cc":"on","aa_split_dpi":"180","projection_climate":"off",
-                        "cp_demo":"on","nav_focus":"on","music_resume":"off",
+                        "cp_demo":"on","nav_focus":"on","knob_focus":"on","music_resume":"off",
                         "aa_buffer":"normal","cc_preset_1":"5"}.items():
             self.assertEqual(s[k],value,k)
         undo=self.call("backup-undo-preview ko").splitlines()[1].split()[1]
         self.assertIn("restored en",self.call("backup-undo "+undo+" ko"))
         s=self.state()
-        self.assertEqual((s["nav_slot"],s["aa_buffer"],s["nav_focus"]),("2","large","off"))
+        self.assertEqual((s["nav_slot"],s["aa_buffer"],s["nav_focus"],s["knob_focus"]),("2","large","off","off"))
         self.assertEqual(s["cc_preset_1"],"")
         self.assertEqual(s["projection_climate"], "on")
         self.assertEqual(s["cc_split"],"")

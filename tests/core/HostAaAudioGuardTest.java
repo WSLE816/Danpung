@@ -40,6 +40,7 @@ public final class HostAaAudioGuardTest {
     }
 
     public static void main(String[] args) throws Exception {
+        System.load(args[0]);
         // No observer in the normal, already joined, wired and AAC cases.
         DanpungAaAudio.playbackStarted(PCM[1], 24);
         join(stop(PCM));
@@ -122,6 +123,8 @@ public final class HostAaAudioGuardTest {
         check(Log.LINES.size() == 1);
         DanpungAaAudio.priorityChecked(3, 4100);
         check(Log.LINES.size() == 2 && Log.LINES.get(1).endsWith("aapriority v=1 ev=3 ms=100"));
+        DanpungAaAudio.callChecked(9, -0x100000000L);
+        check(Log.LINES.size() == 3 && Log.LINES.get(2).endsWith("aafocus v=1 ev=0 ms=99999"));
         System.out.println("AA PCM guard and call query timing passed");
     }
 }

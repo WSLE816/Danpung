@@ -3,7 +3,6 @@
 // modified 2026-11-11 for Danpung (package kr.danpung.cpc; climate only). Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
 package kr.danpung.cpc;
 
-import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import kr.danpung.dnative.DCarPlayBridge;
@@ -41,7 +40,7 @@ final class OpackCodec {
         }
     }
 
-    /** a value already in OPACK */
+    /** Owned immutable OPACK, such as the filtered accessory catalogue. */
     static final class Raw {
         final byte[] b;
 
@@ -54,23 +53,34 @@ final class OpackCodec {
     // the expansion budget and trailing bytes before any container is built.
     private static final int NIL = 0, YES = 1, NO = 2, INTEGER = 3, DECIMAL = 4, UUID = 5,
             TEXT = 6, DATA = 7, ARRAY = 8, MAP = 9, REF = 10, RAW = 11;
+    // Scalar equality stays with the JVM (Integer and Long are distinct).
+    // Structural comparison, raw bytes and ordered entries belong to Rust.
+    private Map<Object, Integer> labels;
+    private int wordLimit = MAX_VISITS * 3;
+    private int byteLimit = MAX_OUTPUT_BYTES;
     private int[] nodes;
     private int at;
     private final byte[] packet;
     private final Object[] objects;
-    private final ByteArrayOutputStream pool;
+    // Two transfer words followed by complete triples. The backing arrays
+    // stay local to this synchronous call, including when there is spare space.
+    private static final int HEADER = 2;
+    private static final byte[] EMPTY = new byte[0];
+    private byte[] pool = EMPTY;
+    private int used;
 
     private OpackCodec(int[] nodes, byte[] packet) {
         this.nodes = nodes;
         this.packet = packet;
         objects = packet == null ? null : new Object[nodes.length / 3];
-        pool = packet == null ? new ByteArrayOutputStream() : null;
     }
 
-    static Object decode(byte[] packet) {
+    static Object decode(byte[] packet) { return decode(packet, null); }
+
+    static Object decode(byte[] packet, int[] envelope) {
         if (packet == null) throw new IllegalArgumentException("null");
-        if (packet.length > MAX_OUTPUT_BYTES) throw new IllegalArgumentException("opack output budget exceeded");
-        int[] nodes = DCarPlayBridge.opackDecode(packet);
+        if (envelope == null && packet.length > MAX_OUTPUT_BYTES) throw new IllegalArgumentException("opack output budget exceeded");
+        int[] nodes = DCarPlayBridge.opackDecode(packet, envelope);
         if (nodes != null && nodes.length == 1) {
             if (nodes[0] == -2) throw new IllegalArgumentException("opack visit budget exceeded");
             if (nodes[0] == -3) throw new IllegalArgumentException("opack output budget exceeded");
@@ -106,33 +116,74 @@ final class OpackCodec {
         }
     }
 
-    static byte[] encode(Object value) {
-        OpackCodec adapter = new OpackCodec(new int[96], null);
+    static byte[] encode(Object value) { return encode(value, false); }
+
+    static byte[] encode(Object value, boolean plugin) {
+        OpackCodec adapter = new OpackCodec(new int[HEADER + 48], null);
         adapter.add(value, 1);
-        byte[] result = DCarPlayBridge.opackEncode(Arrays.copyOf(adapter.nodes, adapter.at), adapter.pool.toByteArray());
+        if (plugin) adapter.nodes[HEADER] |= 1 << 8;
+        return adapter.finish();
+    }
+
+    static byte[] reply(int kind, Object ticket, Object values, Object errors) {
+        OpackCodec adapter = new OpackCodec(new int[HEADER + 48], null);
+        adapter.node(13 | (1 << 8), kind, 0);
+        adapter.add(ticket, 2);
+        adapter.add(values, 2);
+        adapter.add(errors, 2);
+        return adapter.finish();
+    }
+
+    private int[] transfer() {
+        nodes[0] = 0x44500000 | at;
+        nodes[1] = used;
+        return nodes;
+    }
+
+    private byte[] finish() {
+        byte[] result = DCarPlayBridge.opackEncode(transfer(), pool);
         if (result == null) throw new IllegalArgumentException("invalid OPACK value or opack output budget exceeded");
         return result;
     }
 
     private void node(int type, int a, int b) {
-        if (at == MAX_VISITS * 3) throw new IllegalArgumentException("opack visit budget exceeded");
-        if (at == nodes.length) nodes = Arrays.copyOf(nodes, Math.min(nodes.length * 2, MAX_VISITS * 3));
-        nodes[at++] = type;
-        nodes[at++] = a;
-        nodes[at++] = b;
+        if (at == wordLimit) throw new IllegalArgumentException("opack visit budget exceeded");
+        if (at + HEADER == nodes.length)
+            nodes = Arrays.copyOf(nodes, HEADER + Math.min(at * 2, wordLimit));
+        nodes[HEADER + at++] = type;
+        nodes[HEADER + at++] = a;
+        nodes[HEADER + at++] = b;
     }
 
     private void bytes(int type, byte[] data) {
-        if (data == null || data.length > MAX_OUTPUT_BYTES - pool.size())
+        if (data == null || data.length > byteLimit - used)
             throw new IllegalArgumentException("opack output budget exceeded");
-        node(type, pool.size(), data.length);
-        pool.write(data, 0, data.length);
+        node(type, used, data.length);
+        int end = used + data.length;
+        // Use the immutable catalogue directly for a numeric ticket. The next
+        // nonempty span always grows the array before writing into it.
+        if (used == 0 && type == RAW) {
+            pool = data;
+            used = end;
+            return;
+        }
+        if (end > pool.length)
+            pool = Arrays.copyOf(pool, Math.min(byteLimit, Math.max(end, Math.max(32, pool.length * 2))));
+        System.arraycopy(data, 0, pool, used, data.length);
+        used = end;
     }
 
     private void add(Object v, int depth) {
         // Bound even a cyclic object graph before calling native code.
         if (depth > MAX_DEPTH) throw new IllegalArgumentException("deep");
-        if (v == null) node(NIL, 0, 0);
+        if (labels != null && !(v instanceof Map || v instanceof List || v instanceof byte[])) {
+            Integer label = labels.get(v);
+            if (label == null) {
+                label = labels.size();
+                labels.put(v, label);
+            }
+            node(12, label, 0);
+        } else if (v == null) node(NIL, 0, 0);
         else if (v instanceof Boolean) node((Boolean) v ? YES : NO, 0, 0);
         else if (v instanceof Integer || v instanceof Long) {
             long n = ((Number) v).longValue();
@@ -141,7 +192,7 @@ final class OpackCodec {
             long n = Double.doubleToLongBits(((Number) v).doubleValue());
             node(DECIMAL, (int) n, (int) (n >>> 32));
         } else if (v instanceof String) {
-            if (((String) v).length() > MAX_OUTPUT_BYTES - pool.size())
+            if (((String) v).length() > MAX_OUTPUT_BYTES - used)
                 throw new IllegalArgumentException("opack output budget exceeded");
             bytes(TEXT, ((String) v).getBytes(UTF8));
         } else if (v instanceof byte[]) bytes(DATA, (byte[]) v);
@@ -159,6 +210,36 @@ final class OpackCodec {
                 add(e.getValue(), depth + 1);
             }
         } else throw new IllegalArgumentException("can't write " + v.getClass().getName());
+    }
+
+    private byte[] view(int mode) {
+        return DCarPlayBridge.opackView(mode, transfer(), pool);
+    }
+
+    static boolean same(Object a, Object b) {
+        if (a == b) return true;
+        if (!(a instanceof Map || a instanceof List || a instanceof byte[])) return a != null && a.equals(b);
+        try {
+            OpackCodec adapter = new OpackCodec(new int[HEADER + 48], null);
+            adapter.labels = new java.util.HashMap<Object, Integer>();
+            adapter.add(a, 1);
+            int split = adapter.at;
+            // Each operand has its own budget. The right operand cannot
+            // exceed the left in an equal pair, even for large byte strings.
+            adapter.wordLimit = split * 2;
+            adapter.byteLimit = adapter.used * 2;
+            adapter.add(b, 1);
+            byte[] answer = adapter.view(split);
+            return answer != null && answer.length == 1 && answer[0] == 1;
+        } catch (IllegalArgumentException invalid) { return false; }
+    }
+
+    static byte[] describe(Object value, boolean summary) {
+        try {
+            OpackCodec adapter = new OpackCodec(new int[HEADER + 48], null);
+            adapter.add(value, 1);
+            return adapter.view(summary ? -1 : 0);
+        } catch (IllegalArgumentException invalid) { return null; }
     }
 
     static Long asLong(Object v) {

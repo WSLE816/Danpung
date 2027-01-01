@@ -25,6 +25,10 @@ public final class BinderCompatibilityTest {
         int getTemperatureUnit();
         final class Stub { static final int TRANSACTION_getTemperatureUnit = 73; }
     }
+    public static class StaticGetter {
+        public static int getTemperatureUnit() { return 0; }
+        public static final class Stub { static final int TRANSACTION_getTemperatureUnit = 73; }
+    }
     public interface MockV040 {
         int getTemperatureUnit();
         final class Stub { static final int TRANSACTION_getTemperatureUnit = 75; }
@@ -96,7 +100,8 @@ public final class BinderCompatibilityTest {
 
     static byte[] request(int role, int id, int... args) {
         DClimateProtocol.Method m = DClimateProtocol.METHODS[DClimateProtocol.methodIndex(id)];
-        ByteBuffer b = DClimateProtocol.frame(DClimateProtocol.CALL, 42);
+        ByteBuffer b = java.nio.ByteBuffer.allocate(50).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .put(new byte[]{'D','C','B','1',2,0x40,42,0});
         b.putInt(123).put((byte)role).put((byte)m.service).putShort((short)id);
         b.put((byte)(m.write() ? 1 : 0)).put((byte)m.argc);
         for (int v : args) b.putInt(v);
@@ -121,8 +126,8 @@ public final class BinderCompatibilityTest {
         byte[] cp = request(DClimateProtocol.CP, 0x0802, 1);
         MockOem oem = new MockOem();
         expect(oem, aa, true);
-        require(oem.reads == 10, "AA 동기 10개");
-        for (int i = 1; i <= 10; i++) { oem.failAt = i; expect(oem, aa, false); }
+        require(oem.reads == 12, "AA 동기 조회 10개와 쓰기 직전 재검사 2개");
+        for (int i = 1; i <= 12; i++) { oem.failAt = i; expect(oem, aa, false); }
         oem.failAt = 0;
         for (int role : new int[] {DClimateProtocol.AA, DClimateProtocol.CP}) {
             byte[] frame = request(role, 0x0309, 6);
@@ -147,7 +152,14 @@ public final class BinderCompatibilityTest {
         expect(oem, request(DClimateProtocol.AA, 0x020b, 3, 3, 3, 15, 15, 15, 15, 3), false);
         expect(oem, request(DClimateProtocol.AA, 0x020b, 1, 3, 3, 6, 15, 15, 15, 3), false);
         expect(oem, request(DClimateProtocol.AA, 0x020b, 3, 3, 3, 6, 15, 15, 15, 0), false);
-        expect(oem, request(DClimateProtocol.AA, 0x0104, 999, 0, 0), false);
+        for (int role : new int[]{DClimateProtocol.AA, DClimateProtocol.CP}) {
+            expect(oem, request(role, 0x0104, 999, 0, 0), false);
+            expect(oem, request(role, 0x0105, 65536 + 24, 0), false);
+            expect(oem, request(role, 0x020a, -1, -1, -1, -1), false);
+            expect(oem, request(role, 0x020b, 3, 3, 3, 15, 15, 15, 15, 3), false);
+            expect(oem, request(role, 0x020b, 0, 3, 3, 6, 15, 15, 15, 3), false);
+            expect(oem, request(role, 0x0104, 9, 1, 0), true);
+        }
         oem.available = false; expect(oem, aa, false);
     }
 
@@ -155,13 +167,17 @@ public final class BinderCompatibilityTest {
         for (int service = 1; service <= 2; service++) {
             final int[] registered = {0};
             DClimateListeners.Slot slot = new DClimateListeners.Slot(service) {
-                @Override void register(IBinder next, Registration registration) { registered[0]++; }
+                @Override void register(IBinder next, Registration registration) {
+                    registered[0]++;
+                    registration.confirmed = true;
+                }
             };
             Peer first = new Peer(), second = new Peer();
             int kind = (service << 8) + 1;
             require(slot.attach(first.binder), "최초 등록");
             slot.event(first.binder, kind, new int[service == 1 ? 8 : 2]);
             byte[] cached = slot.snapshot()[0];
+            require(cached != null && slot.listening(), "최초 등록과 수신 확인");
             for (int i = 0; i < 16; i++) {
                 require(!slot.attach(first.binder) && slot.snapshot()[0] == cached, "재접속 시 스냅샷 보존");
             }
@@ -189,6 +205,7 @@ public final class BinderCompatibilityTest {
                 @Override void register(IBinder next, Registration registration) {
                     registration.callback = next;
                     registration.token = next;
+                    registration.confirmed = true;
                 }
                 @Override void unregister(IBinder binder, Registration registration) {
                     require(registration.callback == binder && registration.token == binder, "unregister 등록 쌍");
@@ -246,6 +263,7 @@ public final class BinderCompatibilityTest {
             slots[s] = new DClimateListeners.Slot(s + 1) {
                 @Override void register(IBinder peer, Registration registration) {
                     registrations[service - 1]++;
+                    registration.confirmed = true;
                     event(peer, (service << 8) + 1, new int[service == 1 ? 8 : 2]);
                 }
             };
@@ -306,6 +324,7 @@ public final class BinderCompatibilityTest {
                     registered[service - 1]++;
                     registration.callback = peer;
                     registration.token = peer;
+                    registration.confirmed = true;
                 }
                 @Override void unregister(IBinder binder, Registration registration) {
                     unregistered[service - 1]++;
@@ -352,6 +371,7 @@ public final class BinderCompatibilityTest {
             @Override void register(IBinder peer, Registration registration) {
                 registration.callback = peer;
                 registration.token = peer;
+                registration.confirmed = true;
             }
             @Override void unregister(IBinder binder, Registration registration) { idleUnregistered[0]++; }
         };
@@ -429,6 +449,12 @@ public final class BinderCompatibilityTest {
         require(DClimateOem.ops(0x020b, new int[] {3, 3, 3, 6, 7, 8, 2, 3}) == all, "8인자 프로필 4좌석 합집합");
         require(DClimateOem.ops(0x020b, new int[] {3, 3, 3, 15, 7, 15, 2, 3}) == (DClimateOem.ops(0x030a, new int[] {7})
                 | DClimateOem.ops(0x030c, new int[] {2})), "8인자 프로필 일부 좌석 요청");
+        require(DClimateCarApi.code(StaticGetter.class.getName(), "getTemperatureUnit", "()I") < 0,
+                "정적 메서드는 순정 Binder 호출이 아니다");
+        require(DClimateProtocol.listenerCount(1) == 7 && DClimateProtocol.listenerCount(2) == 55
+                && DClimateProtocol.listenerCount(3) < 0, "리스너별 호출 수");
+        for (int type : new int[]{1,2}) for (int n : new int[]{0,1,269,270,271,1821,1822,1823})
+            require(!DClimateProtocol.listenerMatches(type, new byte[n]), "일치하지 않는 리스너 보류");
         require(DClimateCarApi.code(MockV039.class.getName(), "getTemperatureUnit", "()I") == 73
                 && DClimateCarApi.code(MockV040.class.getName(), "getTemperatureUnit", "()I") == 75
                 && DClimateCarApi.code(MockV040.class.getName(), "getTemperatureUnit", "()Z") < 0, "동적 시그니처 확인");

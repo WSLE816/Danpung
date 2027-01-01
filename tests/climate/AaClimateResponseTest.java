@@ -131,19 +131,20 @@ final class AaClimateResponseTest {
     }
 
     private static boolean following(DanpungCarControl c) throws Exception {
-        Field f = optional("following");
-        return f != null && f.getBoolean(c);
+        synchronized(optional("lock").get(c)){
+            return (((int[])optional("noticesState").get(c))[0]&1)!=0;
+        }
     }
 
-    /** What the notice thread does when DCore's notice arrives. threads() checks that thread itself. */
-    private static void notice(DanpungCarControl c, long at) {
+    /** Synchronous cars use the same two transitions as the actual polling thread. */
+    private static void notice(DanpungCarControl c,long at) {
         try {
-            if (c == null || !following(c)) return;
-            Field changed = optional("changed");
-            if (changed.getBoolean(c)) return;
-            changed.setBoolean(c, true);
-            optional("changedAt").setLong(c, at);
-        } catch (Exception impossible) { throw new AssertionError(impossible); }
+            if(c==null||!following(c))return;
+            int[] state=(int[])optional("noticesState").get(c);
+            int action=DAaBridge.projection(210,state,null,0,0);
+            if(action==2)action=DAaBridge.projection(210,state,null,0,0);
+            if(action==3)DAaBridge.projection(210,state,null,8,at);
+        } catch(Exception impossible) {throw new AssertionError(impossible);}
     }
 
     private static final class Drive {
@@ -175,14 +176,15 @@ final class AaClimateResponseTest {
         void tap(long after, int pair, int level) { taps.add(new Object[]{now() + after, set(pair, level)}); }
 
         void run(long ms) throws Exception {
-            Field wake = AaListenRefreshTest.field("carWake"), changed = optional("changed");
+            int[] timing=(int[])AaListenRefreshTest.field("timing").get(phone);
+            int[] subscription=(int[])AaListenRefreshTest.field("noticesState").get(phone);
             for (long end = now() + ms; now() < end; ) {
                 car.step();
                 while (!taps.isEmpty() && ((Long)taps.get(0)[0]).longValue() <= now()) {
                     AaListenRefreshTest.invoke(phone, "message", (byte[])taps.remove(0)[1]);
                     collect();
                 }
-                if (wake.getLong(phone) <= now() || changed != null && changed.getBoolean(phone)) {
+                if (AaListenRefreshTest.deadline(timing,0) <= now() || (subscription[0]&2)!=0) {
                     AaListenRefreshTest.invoke(phone, "car", null);
                     collect();
                 }
@@ -205,8 +207,8 @@ final class AaClimateResponseTest {
 
     private static byte[] value(int pair, int level) {
         byte[] property = DanpungCcProto.property(pair, 0);
-        return DanpungCcProto.changeEvent(property, 0, property.length, DanpungCcProto.kind(pair),
-                DanpungCcProto.raw(pair, level), DanpungCcProto.AVAILABLE);
+        return DanpungCcProto.changeEvent(property, 0, property.length, AaCodecProbe.kind(pair),
+                AaCodecProbe.raw(pair, level), DanpungCcProto.AVAILABLE);
     }
 
     private static byte[] set(int pair, int level) {
@@ -218,7 +220,7 @@ final class AaClimateResponseTest {
     private static byte[] answer(int pair, int level, boolean done) {
         byte[] message = set(pair, level);
         int[] parsed = new int[DanpungCcProto.S_WORDS];
-        if (!DanpungCcProto.setRequest(message, parsed)) throw new AssertionError("SET");
+        if (!AaCodecProbe.setRequest(message, parsed)) throw new AssertionError("SET");
         return DanpungCcProto.setResponse(message, parsed, done ? DanpungCcProto.OK : DanpungCcProto.SET_FAILED);
     }
 
@@ -461,13 +463,13 @@ final class AaClimateResponseTest {
 
     /** ms until the next one-second read */
     private static long untilRead(Drive d) throws Exception {
-        return AaListenRefreshTest.field("readAt").getLong(d.phone) - now();
+        return AaListenRefreshTest.deadline((int[])AaListenRefreshTest.field("timing").get(d.phone),2) - now();
     }
 
     /** What the phone may use while words is the state of the car. */
     private static byte[] group(DanpungCarControl c, int[] words) throws Exception {
         return DanpungCcProto.groupUpdate((int[])AaListenRefreshTest.field("layoutSpec").get(c),
-                DAaBridge.controlSnapshot(words[7], words, 0, AaListenRefreshTest.field("vent2StepMask").getInt(c), -1, null)
+                DAaBridge.nativeControlSnapshot(words[7], words, 0, AaListenRefreshTest.field("vent2StepMask").getInt(c), -1, null)
                         & AaListenRefreshTest.field("shownMask").getInt(c), 0);
     }
 
@@ -576,6 +578,57 @@ final class AaClimateResponseTest {
         }
     }
 
+    /** The DCore waiter can finish after a close and a new LISTEN on the
+     * same service. Neither an old success nor an old error belongs to it. */
+    private static void lateNotice(final Activity screen,final int oldReply) throws Exception {
+        final Car car=new Car();
+        final java.util.concurrent.CountDownLatch held=new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);
+        final AtomicInteger polls=new AtomicInteger(),stops=new AtomicInteger(),reads=new AtomicInteger();
+        AaClimateBridgeFixture.daemon=(op,expected)->{
+            if(op==0)reads.incrementAndGet();
+            return car.reply(op,expected);
+        };
+        AaClimateBridgeFixture.notices=new AaClimateBridgeFixture.Notices(){
+            public int await(int timeoutMs) throws Exception {
+                if(polls.incrementAndGet()==1){
+                    held.countDown();
+                    if(!release.await(6,java.util.concurrent.TimeUnit.SECONDS))throw new AssertionError("late reply not released");
+                    return oldReply;
+                }
+                Thread.sleep(12);return 0;
+            }
+            public void stop(){stops.incrementAndGet();}
+        };
+        Constructor<GalReceiver> make=GalReceiver.class.getDeclaredConstructor();
+        make.setAccessible(true);
+        GalReceiver receiver=make.newInstance();
+        final DanpungCarControl phone=start(receiver,screen);
+        try{
+            phone.onChannelOpened();
+            phone.onMessage(AaListenRefreshTest.request(FAN));
+            if(!held.await(5,java.util.concurrent.TimeUnit.SECONDS))throw new AssertionError("first wait");
+            int delivered=phone.sent.size(), seen=reads.get();
+            phone.onChannelClosed();
+            phone.onChannelOpened();
+            phone.onMessage(AaListenRefreshTest.request(FAN));
+            until(()->phone.sent.size()>delivered && reads.get()>seen && following(phone),"reopened with listener");
+            int before=reads.get();
+            release.countDown();
+            until(()->polls.get()>=2 || stops.get()>0,"old response retired");
+            // A failure used to switch off the fresh connection. An old
+            // success caused an unsolicited read at the frozen clock.
+            check(following(phone)&&reads.get()==before,
+                "expired notice="+oldReply+" newFollowing="+following(phone)+" extraReads="+(reads.get()-before));
+        } finally {
+            release.countDown();
+            DanpungCarControl.stop(receiver);
+            VendorExtensionBase.registered=null;
+            until(()->!noticeThread(),"delayed notice worker exit");
+            AaClimateBridgeFixture.notices=null;
+        }
+    }
+
     /** The real two threads. The clock stands still, so nothing but a notice can make the worker read. */
     private static void threads(final Activity activity) throws Exception {
         final Car car = new Car();
@@ -639,15 +692,38 @@ final class AaClimateResponseTest {
         }
     }
 
+    private static void lostReads(Activity activity) throws Exception {
+        Drive d=new Drive(activity);
+        Field cached=AaListenRefreshTest.field("values");
+        check(cached.get(d.phone)!=null, "listener did not receive initial climate state");
+        d.car.mute=true;
+        d.car.known[0]=3;
+        d.run(2500);
+        check(cached.get(d.phone)!=null && d.count(5)==0,"cached state expired at or before 2500 ms");
+        d.run(1);
+        check(cached.get(d.phone)==null,"periodic failures retained stale AA climate state at 2501 ms");
+        int removed=d.count(5);
+        check(removed==SHOWN.length && d.car.writes==0,"missing withdrawal or an OEM write on read expiry");
+        d.run(1000);
+        check(d.count(5)==removed,"withdrawn values repeated on the next failure");
+        System.out.println("lost poll at 2501 ms, withdrawn="+removed+" repeated="+(d.count(5)-removed));
+        d.car.known[0]=0;
+        d.run(1000);
+        check(cached.get(d.phone)!=null && following(d.phone) && d.count(5)==2*removed
+                && d.car.writes==0,"fresh value after failure was not recovered");
+    }
+
     static void run(Activity activity) throws Exception {
         taps(activity);
         quickTaps(activity);
         busy(activity);
         ignored(activity);
         carSide(activity);
+        lostReads(activity);
         permission(activity);
         listenLoop(activity);
         AaListenRefreshTest.field("current").set(null, null);
+        for(int reply:new int[]{1,-1})lateNotice(activity,reply);
         try { threads(activity); }
         catch (AssertionError failed) { failures.add(failed.getMessage()); }
         if (!failures.isEmpty()) throw new AssertionError(failures.size() + " failed: " + new java.util.TreeSet<String>(failures));

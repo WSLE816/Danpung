@@ -25,6 +25,10 @@ public class View {
         return true;
     }
 
+    public boolean postDelayed(Runnable action, long delay) {
+        return post(action);
+    }
+
     public boolean removeCallbacks(Runnable action) {
         while (pending.remove(action)) { }
         return true;

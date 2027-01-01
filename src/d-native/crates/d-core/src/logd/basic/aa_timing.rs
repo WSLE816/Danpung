@@ -12,15 +12,22 @@ struct Pair {
 
 impl Pair {
     fn end(&mut self, now: i32) {
+        self.finish(now);
+    }
+
+    fn finish(&mut self, now: i32) -> Option<i32> {
         if let Some(start) = self.start.take() {
             let dt = now.saturating_sub(start);
             // A clock step, midnight, or an orphaned start is not a sample.
             if (0..=10_000).contains(&dt) {
                 self.count = self.count.saturating_add(1);
                 self.max_ms = self.max_ms.max(dt);
+                return Some(dt);
             }
         }
+        None
     }
+
     fn write(&self, output: &mut B, samples: &str, peak: &str) {
         if self.count > 0 {
             kvn(output, samples, self.count);
@@ -30,7 +37,82 @@ impl Pair {
 }
 
 #[derive(Default)]
+struct ReaderStop {
+    worker: i32,
+    reader: i32,
+    pcm_end: Option<i32>,
+    callback: Pair,
+    slow: i32,
+    split: i32,
+    to_pcm: i32,
+    from_pcm: i32,
+}
+
+impl ReaderStop {
+    fn cancel(&mut self) {
+        self.worker = 0;
+        self.reader = 0;
+        self.pcm_end = None;
+        self.callback.start = None;
+    }
+
+    // The guide focus message is emitted by a worker. Only the matching
+    // GalReader return bounds the read-side pause. Report its PCM split
+    // only when the same guide worker was seen both starting and stopping.
+    fn observe(&mut self, mark: &str, tid: i32, now: i32) {
+        match mark {
+            "nav_audio_start" | "media_start" | "media_stop" | "tcp_accept"
+            | "aa_connected" | "aa_receiver_stop" | "aa_ping_timeout"
+            | "aa_disconnect_retry" | "aa_disconnect_no_retry" => self.cancel(),
+            "nav_thread_start" => {
+                self.cancel();
+                self.worker = tid;
+            }
+            "nav_audio_stop" => {
+                self.reader = tid;
+                self.pcm_end = None;
+                self.callback.start = Some(now);
+            }
+            "nav_thread_stop" if tid > 0 && tid == self.worker => {
+                self.worker = 0;
+                self.pcm_end = Some(now);
+            }
+            "aa_audio_stop_callback" if tid > 0 && tid == self.reader => {
+                if let Some(start) = self.callback.start {
+                    if let Some(elapsed) = self.callback.finish(now) {
+                        if elapsed >= 2_000 {
+                            self.slow = self.slow.saturating_add(1);
+                        }
+                        if let Some(end) = self.pcm_end.filter(|&end| (start..=now).contains(&end)) {
+                            self.split = self.split.saturating_add(1);
+                            self.to_pcm = self.to_pcm.max(end.saturating_sub(start));
+                            self.from_pcm = self.from_pcm.max(now.saturating_sub(end));
+                        }
+                    }
+                }
+                self.cancel();
+            }
+            _ => {}
+        }
+    }
+
+    fn fields(&self, mut emit: impl FnMut(&str, i32)) {
+        if self.callback.count > 0 {
+            emit("aa_nav_stop_callback_pairs", self.callback.count);
+            emit("aa_nav_stop_callback_max_ms", self.callback.max_ms);
+            emit("aa_nav_stop_callback_ge2s", self.slow);
+        }
+        if self.split > 0 {
+            emit("aa_nav_stop_pcm_pairs", self.split);
+            emit("aa_nav_stop_pcm_max_ms", self.to_pcm);
+            emit("aa_nav_pcm_callback_max_ms", self.from_pcm);
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Monitor {
+    stop: ReaderStop,
     shutdown: crate::incident::AaShutdown,
     shutdown_pings: i32,
     pid: i32,
@@ -60,6 +142,7 @@ impl Monitor {
     }
 
     fn reset_pending(&mut self) {
+        self.stop.cancel();
         self.cadence.start = None;
         self.media.start = None;
         self.nav_start.start = None;
@@ -76,7 +159,7 @@ impl Monitor {
     }
 
     pub(super) fn observe(&mut self, line: &Ln) {
-        if !matches!(line.tag, b"GalReceiver" | b"AAProjection") {
+        if !crate::is_one_of(line.tag, &[b"GalReceiver", b"AAProjection"]) {
             return;
         }
         if self.shutdown.observe(line.tag, num(line.pid), line.msg, millis(line.stamp) as u32) {
@@ -90,6 +173,17 @@ impl Monitor {
             self.reset_focus();
         }
         let Some(mark) = crate::incident::signal(line.tag, line.msg) else {
+            // An unrecognized audio stream or malformed completion must
+            // never donate another reader event to a pending guide stop.
+            if (line.tag == b"GalReceiver"
+                && (line.msg.starts_with(b"[AudioPlayer]OnStart")
+                    || line.msg.starts_with(b"[AudioPlayer]OnStop")))
+                || (line.tag == b"AAProjection"
+                    && line.msg.starts_with(b"GalConnectionSession : playbackStopCallback:")
+                    && num(line.tid) == self.stop.reader)
+            {
+                self.stop.cancel();
+            }
             return;
         };
         let pid = num(line.pid);
@@ -101,6 +195,7 @@ impl Monitor {
             self.pid = pid;
         }
         let now = millis(line.stamp);
+        self.stop.observe(mark, num(line.tid), now);
         match mark {
             // Request and solicited reply are on the GalReader. A timeout
             // and disconnect on another thread may precede the late reply.
@@ -182,7 +277,15 @@ impl Monitor {
         }
     }
 
+    pub(super) fn append_pre_stop(&self, out: &mut String) {
+        use std::fmt::Write;
+        self.stop.fields(|key, value| {
+            let _ = writeln!(out, "pre_{key}={value}");
+        });
+    }
+
     pub(super) fn append(&self, out: &mut B) {
+        self.stop.fields(|key, value| kvn(out, key, value));
         if self.shutdown_pings > 0 {
             kvn(out, "aa_ping_after_poweroff", self.shutdown_pings);
         }
@@ -227,6 +330,75 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use crate::logd::{BasicFilter, Filter, Start};
+
+    #[test]
+    fn nav_reader_stop_counts_completed_reader_pairs_only() {
+        let mut m = super::Monitor::default();
+        let nav = "[AudioPlayer]OnStop streamType=14";
+        let pcm = "[PcmPlayThread]run - stop , StreamType=14";
+        let cb = "GalConnectionSession : playbackStopCallback: 2";
+        let mut see = |time: &str, pid: &str, tid: &str, msg: &str| {
+            m.observe(&super::Ln {
+                stamp: format!("12-31 08:37:{time}").as_bytes(),
+                pid: pid.as_bytes(),
+                tid: tid.as_bytes(),
+                tag: if msg.starts_with('[') { b"GalReceiver" } else { b"AAProjection" },
+                msg: msg.as_bytes(),
+                ..Default::default()
+            });
+        };
+        let (p, reader) = ("37", "86");
+        see("28.160", p, reader, "[AudioPlayer]OnStart streamType=14");
+        see("28.180", p, "55", "[PcmPlayThread]run - start StreamType=14,mShouldQuit=0");
+        see("29.110", p, reader, nav);
+        see("29.300", p, "51", pcm); // another worker
+        see("29.400", p, "57", cb); // a different reader
+        see("30.000", p, "58", "GalConnectionSession : playbackStopCallback: 2 private");
+        see("31.370", p, "55", pcm);
+        see("31.520", p, "55", "AudioFocusManager : ==> endAudio, AANAVI(18)");
+        see("31.520", p, reader, cb);
+        see("31.800", p, reader, cb); // duplicate
+        see("32.000", p, reader, nav);
+        see("32.430", p, reader, cb); // no worker observations
+        for boundary in [
+            "[AudioPlayer]OnStart streamType=14",
+            "[AudioPlayer]OnStop streamType=3",
+            "[AudioPlayer]OnStop streamType=5",
+            "GalConnectionSession : playbackStopCallback: 2 private",
+            "GalReceiverService : ==> onDisconnected retry=true errno=0 session=Wireless",
+            "WifiTransport : onDisconnectedCallback call onDisconnected",
+            "GalReceiver : AA ping timed out!! [3000]ms has been passed.",
+            "GalReceiver : stop",
+            "GalConnectionSession : Wireless << setGpmStatus: 6",
+        ] {
+            see("33.000", p, reader, nav);
+            see("33.150", p, reader, boundary);
+            see("35.990", p, reader, cb);
+        }
+        see("36.000", p, reader, nav);
+        see("37.000", "38", reader, cb);
+        see("38.000", p, reader, nav);
+        see("37.000", p, reader, cb);
+        see("39.000", p, reader, nav);
+        see("49.001", p, reader, cb);
+        see("50.000", p, "0", nav);
+        see("52.000", p, "0", cb);
+        see("53.000", p, reader, nav);
+        see("55.000", p, reader, cb);
+        let mut v = Vec::new();
+        m.append(&mut v);
+        let stats = String::from_utf8(v).unwrap();
+        for item in [
+            "aa_nav_stop_callback_pairs=3",
+            "aa_nav_stop_callback_max_ms=2410",
+            "aa_nav_stop_callback_ge2s=2",
+            "aa_nav_stop_pcm_pairs=1",
+            "aa_nav_stop_pcm_max_ms=2260",
+            "aa_nav_pcm_callback_max_ms=150",
+        ] {
+            assert!(stats.lines().any(|s| s == item), "{item}: {stats}");
+        }
+    }
 
     #[test]
     fn distinguish_standby_ping_in_segment_counters() {

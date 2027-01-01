@@ -79,7 +79,11 @@ public final class MotionEvent {
         out.toolType = props[index].toolType;
     }
 
+    public static Runnable readingForTest;
     public void getPointerCoords(int index, PointerCoords out) {
+        Runnable event = readingForTest;
+        readingForTest = null;
+        if (event != null) event.run();
         PointerCoords src = coords[index];
         out.x = src.x;
         out.y = src.y;

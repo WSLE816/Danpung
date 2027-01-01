@@ -1,5 +1,7 @@
 package kr.danpung;
 
+import kr.danpung.usbexisting.WirelessPolicy;
+
 /**
  * Bounded, structural CarPlay input observations. This class never decides whether a
  * message, lane, frame, capability or connection is accepted. Hook callers supply
@@ -7,7 +9,7 @@ package kr.danpung;
  * All observations are optional and failures stay inside this class.
  */
 public final class DanpungCpInput {
-    // Per synchronous laneOne call only: normalized status, lengths, valid marker.
+    // Per synchronous laneOne call only: status and lengths, or three absent values.
     // No OEM object or input array is retained, and consumption removes the value.
     private static ThreadLocal<int[]> laneScratch;
 
@@ -19,65 +21,23 @@ public final class DanpungCpInput {
         return laneScratch;
     }
 
-    private static int count(int value, int maximum) {
-        return value < 0 ? 0 : value > maximum ? maximum : value;
+    static void record(int stage,int... fields) {
+        if(!DanpungLog.metrics())return;
+        String line=WirelessPolicy.cpObservation(DanpungLog.cpSequence,stage,fields);
+        if(line!=null)DanpungLog.metric("DanpungCpLanes",line);
     }
 
-    private static int optionalCount(int value, int maximum) {
-        return value < 0 ? -1 : value > maximum ? maximum : value;
-    }
-
-    private static int flag(int value) {
-        return value == 0 || value == 1 ? value : -1;
-    }
-
-    private static int member(int value, int first, int second) {
-        return value == first || value == second ? value : -1;
-    }
-
-    static void emit(int stage, String fields) {
-        DanpungLog.cpDiagnostic(stage, fields);
-    }
-
-    /** Stage 1/event 1: local capability construction, never phone acceptance. */
-    public static void capability(int value, int ids, int limit, int slots, int result) {
-        try {
-            emit(1, " event=1 value=" + flag(value)
-                    + " ids=" + member(ids, 0, 3)
-                    + " limit=" + member(limit, 0, 64)
-                    + " slots=" + flag(slots) + " result=" + flag(result));
-        } catch (Throwable ignored) { }
-    }
-
-    /** Native identification/start submission is attempted; result/acceptance remain unknown. */
     public static void submit() {
-        try {
-            emit(1, " event=2 value=-1 ids=-1 limit=-1 slots=-1 result=-1");
-        } catch (Throwable ignored) { }
+        try { DanpungIapMetric.observe(1,2); } catch(Throwable ignored) { }
     }
-
-    /** Stage 2: 1=iAP2, 2=DiPO handler, 3=apply entry; object 3 means uninspected. */
-    public static void receive(int boundary, int objectKind, int ready) {
-        try {
-            receiveRecord(boundary, objectKind, ready);
-        } catch (Throwable ignored) { }
-    }
-
-    // Keep formatting behind the public catch boundary: D8 may hoist a string
-    // constant before this body's own protected range.
-    private static void receiveRecord(int boundary, int objectKind, int ready) {
-        try {
-            if (boundary < 1 || boundary > 3) return;
-            int object = objectKind >= 0 && objectKind <= 3 ? objectKind : 3;
-            int mask = ready >= -1 && ready <= 15 ? ready : -1;
-            emit(2, " boundary=" + boundary + " code=122 object=" + object + " ready=" + mask);
-        } catch (Throwable ignored) { }
+    public static void receive(int boundary,int objectKind,int ready) {
+        try { record(2,boundary,122,objectKind,ready); } catch(Throwable ignored) { }
     }
 
     /** Existing iAP2 notification code/object, without inspecting the supplied object. */
     public static void iapEntry(int code, Object object) {
         try {
-            if (code == 122) receive(1, object == null ? 0 : 3, -1);
+            if (code == 122) DanpungIapMetric.observe(2,1,122,object == null ? 0 : 3,-1);
         } catch (Throwable ignored) { }
     }
 
@@ -95,104 +55,46 @@ public final class DanpungCpInput {
         } catch (Throwable ignored) { }
     }
 
-    /** Stage 4: counts only; lanes=-1 denotes an absent/unread array. */
-    public static void group(int items, int matches, int lanes) {
+    public static void group(int items,int matches,int lanes) {
+        try { record(4,items,matches,lanes); } catch(Throwable ignored) { }
+    }
+    public static void lane(int index,int status,int angles,int highlights) {
+        try { record(5,index,status,angles,highlights); } catch(Throwable ignored) { }
+    }
+    static void laneRaw(int index,int status,int position,int[] angles,int first,int na,
+                        int[] highlights,int marked,int nh,boolean ok) {
         try {
-            emit(4, " items=" + count(items, 65535) + " matches=" + count(matches, 65535)
-                    + " lanes=" + optionalCount(lanes, 65535));
-        } catch (Throwable ignored) { }
+            if(!DanpungLog.metrics())return;
+            int[] row = {index,status,position,na,0,0,0,nh,0,0,0,ok?1:0,0,0};
+            row[12] = copyAngles(angles, first, na, row, 4);
+            row[13] = copyAngles(highlights, marked, nh, row, 8);
+            record(11,row);
+        } catch(Throwable ignored) { }
     }
 
-    /** Stage 5: status -1=absent, 0/1/2=known, 3=other; details stop at lane 16. */
-    public static void lane(int index, int status, int angles, int highlights) {
-        try {
-            if (index < 0 || index >= 16) return;
-            StringBuilder line = DanpungLog.cpLine(5, 96);
-            if (line == null) return;
-            int kind = status >= -1 && status <= 2 ? status : 3;
-            DanpungLog.cpDiagnostic(line.append(" index=").append(index).append(" status=").append(kind)
-                    .append(" angles=").append(optionalCount(angles, 65535))
-                    .append(" highlights=").append(optionalCount(highlights, 65535)));
-        } catch (Throwable ignored) { }
+    private static int copyAngles(int[] values,int first,int count,int[] row,int at) {
+        if(values == null || first < 0 || first >= values.length || count <= 0) return 0;
+        int n = Math.min(Math.min(count,3),values.length-first);
+        System.arraycopy(values,first,row,at,n);
+        return n;
     }
 
-    static void laneRaw(int index, int status, int position, int[] angles, int first, int na,
-                        int[] highlights, int marked, int nh, boolean ok) {
-        try {
-            if (index < 0 || index >= 16) return;
-            StringBuilder b = DanpungLog.cpLine(11, 160);
-            if (b == null) return;
-            b.append(" index=").append(index)
-                    .append(" st=").append(status < 0 ? -1 : Math.min(status, 65535))
-                    .append(" pos=").append(position < 0 ? -1 : Math.min(position, 65535))
-                    .append(" na=").append(count(na, 3));
-            for (int i = 0; i < 3; i++) b.append(" a").append(i).append('=').append(angle(angles, first, na, i));
-            b.append(" nh=").append(count(nh, 3));
-            for (int i = 0; i < 3; i++) b.append(" h").append(i).append('=').append(angle(highlights, marked, nh, i));
-            DanpungLog.cpDiagnostic(b.append(" ok=").append(ok ? 1 : 0));
-        } catch (Throwable ignored) { }
-    }
-
-    private static int angle(int[] values, int start, int n, int i) {
-        if (values == null || i >= n || start < 0 || start >= values.length - i) return 32767;
-        int v = values[start + i];
-        return v < -32768 ? -32768 : v > 32766 ? 32766 : v;
-    }
-
-    public static void frame(int lanes, int directions, int recommended, int gate) {
-        try {
-            emit(6, " lanes=" + count(lanes, 16) + " directions=" + count(directions, 48)
-                    + " recommended=" + count(recommended, 48) + " gate=" + flag(gate));
-        } catch (Throwable ignored) { }
-    }
-
-    /** Stage 15: transition-only CP turn gate decision (kind 0..5, why 0..4). */
-    public static void turnDecision(int comp, int index, int kind, int inIcon, int outIcon, int why) {
-        try {
-            turnDecisionRecord(comp, index, kind, inIcon, outIcon, why);
-        } catch (Throwable ignored) { }
-    }
-
-    private static void turnDecisionRecord(int comp, int index, int kind, int inIcon, int outIcon, int why) {
-        try {
-            if (!DanpungLog.metrics()) return;
-            emit(15, " comp=" + optionalCount(comp, 65535)
-                    + " index=" + optionalCount(index, 65535)
-                    + " kind=" + count(kind, 5)
-                    + " in=" + optionalCount(inIcon, 65535)
-                    + " out=" + count(outIcon, 65535)
-                    + " why=" + count(why, 4));
-        } catch (Throwable ignored) { }
+    public static void turnDecision(int comp,int index,int kind,int inIcon,int outIcon,int why) {
+        try { record(15,comp,index,kind,inIcon,outIcon,why); } catch(Throwable ignored) { }
     }
 
     /** Called after the existing capability group additions completed. */
     public static void capBuilt(int effective) {
-        try {
-            if (effective == 0) capability(0, 0, 0, 0, 1);
-            else capability(1, 3, 64, 1, 1);
-        } catch (Throwable ignored) { }
+        try { DanpungIapMetric.observe(1,1,effective); } catch (Throwable ignored) { }
     }
 
-    /** The existing property branch selected no lane capability additions. */
-    public static void capOff() {
-        try {
-            capability(0, 0, 0, 0, 1);
-        } catch (Throwable ignored) { }
-    }
+    public static void capOff() { capBuilt(0); }
 
-    /** Presence only: ready bit 2 (value 4) is sNavi. No object type/getter is read. */
     public static void applyEntry(Object nav, Object message) {
         try {
             receive(3, message == null ? 0 : 3, nav == null ? 0 : 4);
             if (nav == null) stop(3, 3);
             else if (message == null) stop(3, 1);
-        } catch (Throwable ignored) { }
-    }
-
-    /** One already-matched group-array getter result; never reads array members. */
-    public static void groupArray(int items, Object[] lanes) {
-        try {
-            group(items, 1, lanes == null ? -1 : lanes.length);
         } catch (Throwable ignored) { }
     }
 
@@ -203,25 +105,17 @@ public final class DanpungCpInput {
         } catch (Throwable ignored) { }
     }
 
-    /** Existing getter results only; no angle/highlight value is inspected or retained. */
-    public static void laneObserved(int index, int[] angles, int[] highlights, int status) {
-        try {
-            lane(index, status, angles == null ? -1 : angles.length,
-                    highlights == null ? -1 : highlights.length);
-        } catch (Throwable ignored) { }
-    }
-
     /** Reset immediately before each original laneOne call, including early returns. */
     public static void laneBegin() {
         try {
             ThreadLocal<int[]> local = scratch(true);
             local.remove();
-            local.set(new int[] {-1, -1, -1, 0});
+            local.set(new int[] {-1, -1, -1});
         } catch (Throwable ignored) { }
     }
 
     /**
-     * Capture only normalized scalars from the original laneOne locals. An unpaired
+     * Capture only numeric scalars from the original laneOne locals. An unpaired
      * call cannot create a pending observation. Computing a new value before set()
      * also keeps an interrupted capture from exposing a partially updated summary.
      */
@@ -229,10 +123,7 @@ public final class DanpungCpInput {
         try {
             ThreadLocal<int[]> local = scratch(false);
             if (local == null || local.get() == null) return;
-            int kind = status >= -1 && status <= 2 ? status : 3;
-            int angleCount = angles == null ? -1 : count(angles.length, 65535);
-            int highlightCount = highlights == null ? -1 : count(highlights.length, 65535);
-            local.set(new int[] {kind, angleCount, highlightCount, 1});
+            local.set(new int[] {status, angles==null?-1:angles.length, highlights==null?-1:highlights.length});
         } catch (Throwable ignored) { }
     }
 
@@ -243,19 +134,15 @@ public final class DanpungCpInput {
             if (local == null) return;
             int[] value = local.get();
             local.remove();
-            if (value == null) return;
-            if (value.length == 4 && value[3] == 1) lane(index, value[0], value[1], value[2]);
-            else lane(index, -1, -1, -1);
+            if (value != null) lane(index, value[0], value[1], value[2]);
         } catch (Throwable ignored) { }
     }
 
     public static void frameBytes(byte[] bytes, int gate) {
         try {
-            int facts = DanpungPhoneFrame.summary(bytes);
-            if (facts < 0 || (facts & 0x1000000) != 0) { stop(8, 8); return; }
-            int lanes = bytes[1] & 255;
-            int directions = (facts >>> 8) & 255, recommended = (facts >>> 16) & 255;
-            frame(lanes, directions, recommended, gate);
+            if(!DanpungLog.metrics())return;
+            String line=kr.danpung.dnative.DLanesCodec.observation(DanpungLog.cpSequence,bytes,gate);
+            if(line!=null)DanpungLog.metric("DanpungCpLanes",line);
         } catch (Throwable ignored) { }
     }
 }

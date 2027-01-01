@@ -11,22 +11,58 @@ SONAME = "libautoreceiver_infobank.so"
 NAV = "_ZN24NavigationStatusEndpoint12routeMessageEhtRK10shared_ptrI8IoBufferE"
 TURN = "_ZN24NavigationStatusEndpoint29handleNavigationNextTurnEventERK23NavigationNextTurnEvent"
 NAV_STATUS_ENUM = "_Z45NavigationStatus_NavigationStatusEnum_IsValidi"
+
+# Relative to the named worker. The four call sites and the original
+# destinations are checked on both the source builder and the device.
+MEDIA = {
+    "video-input": ("_ZN17DecodeInputThread3runEv", 0xe6, "video_queue"),
+    "video-output": ("_ZN18DecodeOutputThread3runEv", 0x58, "video_release"),
+    "aac-output": ("_ZN13AacPlayThread3runEv", 0x1b2, "track_write_plt"),
+    "pcm-output": ("_ZN13PcmPlayThread3runEv", 0xcc, "track_write_plt"),
+}
 NAMES = ("version-request", "send-priority", "format-default", "upstream-nav-route", "send-clear",
-         "send-protected", "control-channel", "message-route", "upstream-maneuver-enum")
+         "send-protected", "control-channel", "message-route", "upstream-maneuver-enum", *MEDIA)
 ANCHOR_IDS = {
     "version-request": "VersionRequest", "send-priority": "SendPriority",
     "format-default": "SinkDefault", "upstream-nav-route": "UpstreamNav",
     "send-clear": "SendClear", "send-protected": "SendProtected",
     "control-channel": "ControlChannel", "message-route": "MessageRoute",
     "upstream-maneuver-enum": "ManeuverEnum",
+    "video-input": "VideoInput", "video-output": "VideoOutput",
+    "aac-output": "AacOutput", "pcm-output": "PcmOutput",
 }
-ALIAS = {"log_plt":"__android_log_buf_print", "errno_plt":"__errno"}
-SYM = {"route_original":"_ZN13MessageRouter12routeMessageEhRK10shared_ptrI8IoBufferE",
+ALIAS = {"track_write_plt":"_ZN7android10AudioTrack5writeEPKvj", "log_plt":"__android_log_buf_print", "errno_plt":"__errno"}
+SYM = {"video_queue":"_ZN7android13GalMediaCodec16queueInputBufferEjjjxjPNS_7AStringE",
+       "video_release":"_ZN7android13GalMediaCodec19releaseOutputBufferEjb",
+       "route_original":"_ZN13MessageRouter12routeMessageEhRK10shared_ptrI8IoBufferE",
        "phone_status_route":"_ZN19PhoneStatusEndpoint12routeMessageEhtRK10shared_ptrI8IoBufferE",
        "nav_status_route":NAV, "queue_outgoing":"_ZN14ChannelManager13queueOutgoingEibPvjb",
        "route_channel_control":"_ZN13MessageRouter22routeChannelControlMsgERK10shared_ptrI5FrameEPvj"}
 CB = ["_ZThn16_N25NavigationStatusCallbacks26navigationNextTurnCallbackERKSsiiS1_ii",
       "_ZThn16_N25NavigationStatusCallbacks34navigationNextTurnDistanceCallbackEiii45NavigationNextTurnDistanceEvent_DistanceUnits"]
+
+
+def media_sites(data):
+    e = Elf(data)
+    locations, addresses = {}, {}
+    for label,(owner, offset, role) in MEDIA.items():
+        start,size,kind = e.sym[owner]
+        if kind != 2 or not start & 1 or offset+4>size:
+            raise ValueError("AA media worker signature changed")
+        pc = (start & ~1) + offset
+        code = data[pc:pc+4]
+        hi, lo = struct.unpack("<HH", code)
+        actual = arm_branch(code, pc)
+        if role in ALIAS:
+            addr = e.bindings["plt:"+ALIAS[role]]
+            valid = lo & 0xd001 == 0xc000 and actual-((pc+4)&3) == addr
+        else:
+            addr = e.sym[SYM[role]][0]
+            valid = lo & 0xd000 == 0xd000 and addr == actual | 1
+        if not valid or hi & 0xf800 != 0xf000:
+            raise ValueError("incorrect AA media destination " + label)
+        locations[label], addresses[role] = pc, addr
+    return locations, addresses
 
 
 def generate(stock, folder, zero, rels):
@@ -37,6 +73,9 @@ def generate(stock, folder, zero, rels):
         raise ValueError("AA reference input differs from source-stage receipt")
     e = Elf(data)
     rows = {r["name"]:r for r in plan["sites"]}
+    media, _ = media_sites(data)
+    if any(rows[name]["offset"]!=at for name,at in media.items()):
+        raise ValueError("AA media reference site drift")
     edits = {n for key in NAMES for n in range(rows[key]["offset"],
              rows[key]["offset"]+len(bytes.fromhex(rows[key]["write_hex"])))}
     text = e.sections[".text"]
@@ -45,6 +84,11 @@ def generate(stock, folder, zero, rels):
         "version-request": [(-8, "_Znaj"), (28, "_ZdaPv")],
         "send-priority": [(-14, "_ZdaPv"), (6, "__android_log_buf_print")],
         "format-default": [(-4, "__android_log_buf_print")],
+        "AA ABI "+SYM["video_queue"]: [
+            (10, "veneer:_ZN7android10MediaCodec16queueInputBufferEjjjxjPNS_7AStringE")],
+        "AA ABI "+SYM["video_release"]: [
+            (4, "veneer:_ZN7android10MediaCodec28renderOutputBufferAndReleaseEj"),
+            (8, "veneer:_ZN7android10MediaCodec19releaseOutputBufferEj")],
         "inline allocator entry": [(22, "_Znwj")],
         "inline deallocator entry": [(12, "veneer:_ZdlPv"), (16, "veneer:_ZNSt12__node_alloc13_M_deallocateEPvj")],
         "upstream-nav-route": [(-6, "sym:_ZN31NavigationNextTurnDistanceEventD1Ev")],
@@ -91,10 +135,15 @@ def generate(stock, folder, zero, rels):
         row = rows[key]
         at = row["offset"]
         n = len(bytes.fromhex(row["write_hex"]))
-        owner = NAV_STATUS_ENUM if key==NAMES[-1] else e.owner(at-text[4]+text[3],".text")
+        owner = NAV_STATUS_ENUM if key=="upstream-maneuver-enum" else e.owner(at-text[4]+text[3],".text")
         v,size,_ = e.sym[owner]
         lo = (v&~1) - text[3]+text[4]
-        anchor(key,at,max(lo,at-12), min(lo+size,at+n+12),owner)
+        if key in MEDIA:
+            if owner != MEDIA[key][0] or at != lo+MEDIA[key][1] or n != 4:
+                raise ValueError("AA media call outside its worker")
+            anchor(key, at, at-12, at+n+8, owner)
+        else:
+            anchor(key,at,max(lo,at-12), min(lo+size,at+n+12),owner)
         expected.append(digest(data[at:at+n]))
     caller = (e.sym[TURN][0] & ~1) - text[3] + text[4]
     for label,offset in [("upstream string assign",66),("upstream string destructor",120)]:
@@ -111,6 +160,9 @@ def generate(stock, folder, zero, rels):
                  e.owner(rows["format-default"]["offset"],".text")):
         v,size,_ = e.sym[name]; at = (v&~1)-text[3]+text[4]
         anchor("AA ABI "+name,at,at,at+min(14,size),name)
+    for label,(owner, _, _) in MEDIA.items():
+        start=(e.sym[owner][0]&~1)-text[3]+text[4]
+        anchor("AA worker "+label,start,start,start+16,owner)
     # Inline implementations also retain their original section-wide ambiguity guards.
     required = len(rust)
     for label,offset in [("inline allocator entry",66),("inline deallocator entry",120)]:
@@ -176,7 +228,12 @@ def generate(stock, folder, zero, rels):
            "pub(super) const CALL_TARGETS: &[(AnchorId, &str)] = &[",
            *['    (AnchorId::%s, %s),' % (site,json.dumps(SYM[name])) for site,name in [
                ("SendClear", "queue_outgoing"), ("SendProtected", "queue_outgoing"),
-               ("ControlChannel", "route_channel_control"), ("MessageRoute", "route_original")]], "];"]
+               ("ControlChannel", "route_channel_control"), ("MessageRoute", "route_original"),
+               ("VideoInput", "video_queue"), ("VideoOutput", "video_release")]], "];"]
+    lines.append("pub(super) const AUDIO_WRITE: &str = "+json.dumps(ALIAS["track_write_plt"])+";")
+    lines += ["pub(super) const WORKERS: &[(AnchorId,&str,u32)] = &[",
+              *[f'    (AnchorId::{ANCHOR_IDS[key]}, "{owner}", {offset}),' for key,(owner,offset,_) in MEDIA.items()],
+              "];"]
     lines += ["pub(super) const IMPORTS: &[(&str,&str,i32,&str)] = &[", *call_rules, "];"]
     lines += ["pub(super) const ABI: &[super::Shape] = &["]
     for shape in graph:

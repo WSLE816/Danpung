@@ -10,7 +10,13 @@ const READ: i32 = 22;
 const YIELD: i32 = 23;
 const CANCEL: i32 = 24;
 const ZONE: i32 = 25;
-const RETAIN: i32 = 26;
+const TICK: i32 = 26;
+const RETRY: i32 = 64;
+const NO_TIMER: i32 = 128;
+const POST: i32 = 256;
+const OWN_RELEASE: i32 = 512;
+const DISTANCE: i32 = 8;
+const RELEASE: i32 = 9;
 
 const EARLY: i64 = 1_200;
 const FRESH: i64 = 2_000;
@@ -36,7 +42,7 @@ const WAKE: i32 = 4;
 const SCHEDULE: i32 = 8;
 const RECHECK: i32 = 16;
 const ACTIVE: i32 = 32;
-const SUSPENDED: i32 = 64;
+const READABLE: i32 = 64;
 
 struct Input {
     now: i64,
@@ -320,6 +326,37 @@ impl Warning {
         }
         actions
     }
+    // A timer consumes only this ignition's range and the latest OEM
+    // record. The VM can reserve a callback, but only a successful cluster
+    // write may update shown. A release may schedule one fresh retry.
+    fn tick(&mut self, i: &Input, shown: &mut i32) -> i32 {
+        let retry = i.on(RETRY);
+        if !retry && self.meters == 0 && i.shown == 0 {
+            return 0;
+        }
+        if self.cycle != i.cycle || (!i.on(PROJECTING) && i.shown == 0) {
+            self.clear();
+            *shown = 0;
+            return 0;
+        }
+        if !i.on(PROJECTING) {
+            self.clear();
+        }
+        let next = if i.on(NO_TIMER) { 0 } else { self.level(i) };
+        if next == 0 && !(self.suspended && self.current(i)) {
+            self.clear();
+        }
+        let schedule = if next > 0 { POST } else { 0 };
+        if !i.on(HAS_RECORD) || !retry && i.shown == next {
+            schedule
+        } else if next > 0 {
+            schedule | DISTANCE
+        } else if retry {
+            RELEASE
+        } else {
+            OWN_RELEASE | RELEASE
+        }
+    }
     fn level(&mut self, i: &Input) -> i32 {
         if self.meters <= 0 || self.suspended || !self.current(i) {
             return 0;
@@ -337,6 +374,7 @@ impl Warning {
 
 /// Request: control words, previous OEM record (22), incoming values
 /// (22), then a private record. Nothing is returned for an invalid request.
+#[inline(never)]
 pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64) -> Option<i32> {
     if op == ZONE {
         return Some(i32::from(zone(v)));
@@ -383,8 +421,8 @@ pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64) -> Option<i32> {
             w.clear();
             0
         }
-        RETAIN => {
-            *output = i32::from(w.suspended && w.current(&i));
+        TICK => {
+            *output = w.tick(&i, shown);
             0
         }
         _ => return None,
@@ -392,8 +430,8 @@ pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64) -> Option<i32> {
     if w.meters > 0 {
         *actions |= ACTIVE;
     }
-    if w.suspended {
-        *actions |= SUSPENDED;
+    if !w.suspended && w.meters > 0 {
+        *actions |= READABLE;
     }
     *out_role = w.path;
     *out_cycle = w.cycle;
@@ -466,6 +504,30 @@ mod tests {
         assert_eq!(w.level(&stopped), 100);
         assert_eq!(w.level(&input(33999)), 100);
         assert_eq!(w.level(&input(34000)), 0);
+    }
+    #[test]
+    fn warning_timers_must_not_restore_a_camera_into_another_cycle() {
+        let mut w = blank();
+        w.cycle = 7;
+        w.meters = 120;
+        w.scale = 350;
+        w.measured = 100;
+        let mut i = input(120);
+        i.flags |= HAS_RECORD;
+        let mut shown = 0;
+        assert_eq!(w.tick(&i, &mut shown), POST | DISTANCE);
+        i.shown = w.level(&i);
+        assert_eq!(w.tick(&i, &mut shown), POST);
+        let mut stopped = w;
+        i.flags |= NO_TIMER;
+        assert_eq!(stopped.tick(&i, &mut shown), OWN_RELEASE | RELEASE);
+        assert_eq!(stopped.meters, 0);
+        i.flags |= RETRY;
+        assert_eq!(stopped.tick(&i, &mut shown), RELEASE);
+        i.cycle = 8;
+        shown = i.shown;
+        assert_eq!(w.tick(&i, &mut shown), 0);
+        assert_eq!((shown, w.meters), (0, 0));
     }
     #[test]
     fn malformed_input_cannot_bind_and_oem_zone_flags_are_exact() {

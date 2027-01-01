@@ -1,8 +1,8 @@
-# 단풍 1.0.4-r6 기능별 구현과 관련 문서
+# 단풍 1.0.5-r9 기능별 구현과 관련 문서
 
 [프로젝트 소개](../../README.md) · [호스트별 개발 절차](../BUILD_HOSTS_KO.md) · [기술 문서 지도](README.md) · [릴리스 변경 기록](../CHANGELOG_KO.md)
 
-단풍 `1.0.4-r6`는 국내형 Gen5W V039·V040에 [Native 범용 설치본](native-dex-porter.md) 하나를 배포합니다. 아이오닉 6 V040과 기아 EV6 V040을 포함해 9개 조합에서 순정 파일로 복원 결과를 대조합니다. `libDWireless.so`는 [무선 연결 정책](connection-establishment.md)과 [CarPlay 주 안내 판정](packet-analysis.md#개발판의-carplay-주-안내-판정)을 처리합니다.
+단풍 `1.0.5-r9`는 국내형 Gen5W V039·V040에 [Native 범용 설치본](native-dex-porter.md) 하나를 배포합니다. 아이오닉 6 V040과 기아 EV6 V040을 포함해 9개 조합에서 순정 파일로 복원 결과를 대조합니다. `libDWireless.so`는 [무선 연결 정책](connection-establishment.md)과 [CarPlay 주 안내 판정](packet-analysis.md#개발판의-carplay-주-안내-판정)을 처리합니다.
 
 [정식 설치본 조립](../BUILD_HOSTS_KO.md#d-정식-출고)에는 `--native-release`를 지정합니다. 현재 개발 소스에서는 Windows에서 조립하고 Linux에서 시험하며, 시험을 통과한 뒤 설치 ZIP이 생깁니다. 새로 설치하면 [공통 공조](climate-103.md)는 켜지고 개발 모드와 로그는 꺼집니다. 무선 CarPlay의 와이드 전체 화면에서 S2를 요청합니다. 업데이트 시 저장한 공통 공조 선택을 보존합니다. 이 옵션을 생략하거나 `--native-test`를 지정하면 [실차 시험본](profiles-package.md#native-정식판과-시험본)을 조립합니다.
 
@@ -20,7 +20,7 @@
 
 표의 순정 열은 V039 기반 비교입니다. 각 구현의 출처와 패치 대상은 [변경 근거 원장](modifications/README.md)에서 추적할 수 있습니다. 등록된 프로필별 검증 결과와 실차에서 확인할 항목은 [검증 범위](../VERIFICATION_KO.md)를 참고하세요.
 
-| 영역 | 국내형 순정 V039 | 상위 프로젝트의 기여 | 단풍 `1.0.4-r6` 변경 및 추가 구현 |
+| 영역 | 국내형 순정 V039 | 상위 프로젝트의 기여 | 단풍 `1.0.5-r9` 변경 및 추가 구현 |
 |---|---|---|---|
 | **1. 설치·복구·호환** | 읽기 전용 순정 시스템, 무선 권한 XML과 차종별 설정 | NEMESIS 1.17.4 LivePatch의 `engine=exec`와 순정 KitKat 최적화기 | `lp-dex-porter`가 세대별 편집 규칙 7개를 적용해 앱 7개를 변환하고 `lp-native-porter`가 라이브러리 5개를 복원합니다. [패키지 계약](profiles-package.md) |
 | **2. 무선 AP·USB Wi-Fi** | 내장 Wi-Fi 미탑재 트림은 유선 프로젝션 전용 | 내장 `wlan0` 또는 특정 외부 핫스팟 중심 | 칩셋·패키지 비종속 **3-Class 범용 USB Wi-Fi**(`builtin` / `usb-wlan0` / 외부 `hostapd`+`DCore netlink-ap` 커널 증명, ACS 채널 역산), [`ApLease`](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/ApLease.java) `3,000 ms` 연결 정보와 프로퍼티·소켓 분리, 콜드부트 `PENDING → READY/STOCK` 경합·서비스 교체 세대 격리·iAP2 100칸 큐 가득 참 유한 재시도·무선 AA 스테일 피어 fail-closed 유휴 확인(`DanpungExistingAp`), 외부 AP CarPlay 테마 확장 |
@@ -49,7 +49,7 @@ flowchart LR
         DIPO["HKMC_DiPO + Iap2ServerApp + libiap2session/CarPlayCore/Audio/Utils (CP 소유자 · 테마/공조 클라이언트)"]
         DCORE["DCore climate + DClimateBinder (독립 공조 단일 서버 · 비공개 DCB1 socketpair)"]
         NAVI["HKMC_Navi_ExSL (naviDataGate · DanpungTrapBar)"]
-        MGR["DanpungManager.apk + dp-logd + dp-native-health (설정 30키와 내부 6키 · 진단 · 링 로그 · 여유 공간)"]
+        MGR["DanpungManager.apk + dp-logd + dp-native-health (설정 31키와 내부 6키 · 진단 · 링 로그 · 여유 공간)"]
     end
 
     subgraph OEM["현대·기아 순정 차량 서비스 (OEM Binder · 자체 CAN 송신 없음)"]
@@ -103,7 +103,7 @@ flowchart LR
 | **길안내 · 계기판** | [AA·CP 패킷 분석과 실제 출력 바이트](packet-analysis.md) · [차선 프레임·회전 렌더링](guidance-rendering.md) · [상태 전이·잔여거리·소유권·AR 막대](system-lifecycle.md) |
 | **무선 연결 · 전환 · 오디오** | [3-Class 무선 AP 제공자](wireless-provider.md) · [증상별 무선 연결 수정 총괄](connection-fixes.md) · [최초 연결·협상·재접속](connection-establishment.md) · [양방향 기기 전환(`AA ↔ CP`)](connection-handover.md) · [화면·오디오 복구 및 `AAC-LC` 버퍼](connection-audio-recovery.md) · [프로젝션 런타임 정책](projection-runtime.md) |
 | **공조 · 테마** | [AA `Hero` 공조(`CarControl`) · CarPlay 공조 · 테마 인터페이스](climate-theme.md) |
-| **관리 앱 · 설정 · 운영** | [관리 앱 · DCore 브리지 · 진단 로그](manager-operations.md) · [설정 30키와 내부 6키 · 은퇴 24키 · 정리 대상 61개](settings-reference.md) · [내부 저장공간 조사·비교](storage-inventory.md) |
+| **관리 앱 · 설정 · 운영** | [관리 앱 · DCore 브리지 · 진단 로그](manager-operations.md) · [설정 31키와 내부 6키 · 은퇴 24키 · 정리 대상 62개](settings-reference.md) · [내부 저장공간 조사·비교](storage-inventory.md) |
 | **포팅 · 빌드 · 연동 · 검증** | [차종 프로필과 LivePatch 패키지 계약](profiles-package.md) · [네이티브 어셈블리 포터](native-assembly-porter.md) · [CarPlay 오디오 포터·코덱 감사](native-audio-porter.md) · [빌드 툴체인 · 바이너리 재현](build-toolchain.md) · [HMG-API · JMK 연동 경계](integration-interfaces.md) · [시험별 입력·기대값·검증 한계](verification.md) |
 
 ### 3. 툴체인 · 외부 연동 · 네이티브 변경 근거

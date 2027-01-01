@@ -13,7 +13,7 @@ import kr.danpung.dnative.DLanesBridge;
 
 /** The navigation Application publishes complete observations, even when
  * recording is off. The first in this ignition cycle survives writer restarts. */
-final class DanpungMapTheme extends BroadcastReceiver {
+final class DanpungMapTheme {
     private static final String MAP_KEY = "sys.danpung.maptheme";
     private static final String FIRST_KEY = "sys.danpung.mtfirst";
     private static final String AA_KEY = "sys.danpung.mtaa";
@@ -21,35 +21,28 @@ final class DanpungMapTheme extends BroadcastReceiver {
     private static final String GEN = "sys.danpung.accgen";
     private static final String READY = "kr.danpung.action.MAP_THEME_READY";
     private static final String PERMISSION = "android.permission.WRITE_SECURE_SETTINGS";
-    private static DanpungMapTheme registered;
-    private int cycle = -1, count;
-    private Intent pending, firstPending;
-
-    private static int integer(String s) {
-        int n = Integer.parseInt(s);
-        if (!Integer.toString(n).equals(s)) throw new NumberFormatException();
-        return n;
-    }
+    private static BroadcastReceiver registered;
 
     static int generation() {
         try {
             String stop = SystemProperties.get("sys.danpung.accstop","");
-            if (!stop.isEmpty() && !"0".equals(stop)) return -1;
-            String s = SystemProperties.get(GEN,"");
-            return s.isEmpty() ? 0 : integer(s);
+            int[] raw = DLanesBridge.property(SystemProperties.get(GEN,""),0);
+            return raw == null ? -1 : DLanesBridge.guidance(146,raw,stop.length(),stop.isEmpty() ? 0 : stop.charAt(0));
         } catch (Throwable unavailable) { return -1; }
     }
 
-    private static void event(String ev,int side,int gen,int seq,int mode,long age,int rc) {
+    static void event(int kind, int side, int gen, int seq, int mode, long age, int rc) {
         try {
-            Log.i("DanpungTheme","maptheme v=1 ev=" + ev + " side=" + side + " gen=" + gen
-                    + " seq=" + seq + " mode=" + mode + " age=" + age + " rc=" + rc);
+            int[] row = new int[128];
+            row[0] = side; row[1] = gen; row[2] = seq; row[3] = mode; row[4] = rc;
+            String line = DLanesBridge.line(67, row, age, kind);
+            if (line != null) Log.i("DanpungTheme", line);
         } catch (Throwable ignored) { }
     }
 
     private static boolean publish(int gen,String value) {
         try {
-            if (gen < 0 || generation() != gen) return false;
+            if (gen < 0 || value == null || generation() != gen) return false;
             SystemProperties.set(MAP_KEY,value);
             return value.equals(SystemProperties.get(MAP_KEY,"")) && generation() == gen;
         } catch (Throwable denied) { return false; }
@@ -58,17 +51,20 @@ final class DanpungMapTheme extends BroadcastReceiver {
     private static boolean rememberFirst(int gen, String row) {
         try {
             if (generation() != gen) return false;
-            if (SystemProperties.get(FIRST_KEY,"").startsWith("v1;" + gen + ";1;1;")) return true;
+            String known = SystemProperties.get(FIRST_KEY,"");
+            int keep = DLanesBridge.guidance(219, DLanesBridge.property(known,0), SystemClock.elapsedRealtime(), gen);
+            if (keep != 0) return keep == 1;
+            if (generation() != gen) return false;
             SystemProperties.set(FIRST_KEY,row);
             return row.equals(SystemProperties.get(FIRST_KEY,"")) && generation() == gen;
         } catch (Throwable denied) { return false; }
     }
 
     /** Runs before the stock boot receiver or service, even without a map window. */
-    static synchronized void attach(Context app,Handler handler) {
+    static synchronized void attachNaviTheme(Context app,Handler handler) {
         if (registered != null || app == null || handler == null) return;
         int gen = generation();
-        DanpungMapTheme receiver = new DanpungMapTheme();
+        Publisher receiver = new Publisher();
         try {
             app.registerReceiver(receiver,new IntentFilter(DanpungProjectionNight.MAP),PERMISSION,handler);
             registered = receiver;
@@ -77,30 +73,11 @@ final class DanpungMapTheme extends BroadcastReceiver {
             app.registerReceiver(receiver,new IntentFilter(READY),PERMISSION,handler);
         } catch (Throwable unavailable) { /* direct observation still works */ }
         // A restarted navigation process must first establish its own observation.
-        boolean ok = publish(gen,"v1;" + gen + ";" + (registered == null ? 0 : 1) + ";0;-1;0;-1;-1;0");
+        int[] hello = new int[128];
+        hello[2] = gen;
+        boolean ok = publish(gen, DLanesBridge.line(147,hello,0,registered == null ? 0 : 1));
         if (!ok && registered != null) receiver.relay(app,gen,-1,0,-1,-1,0,false);
-        event("register",0,Math.max(0,gen),0,-1,-1,registered == null ? 6 : ok ? 0 : 7);
-    }
-
-    // A late PhoneProjection receiver can recover the first observation
-    // without ever replaying that historical value over the latest map mode.
-    private void relay(Context app,int gen,int mode,long ms,int dim,int light,int ui,boolean firstOnly) {
-        if (gen < 0 || gen != generation()) return;
-        try {
-            Intent value = new Intent("kr.danpung.action.MAP_THEME");
-            value.setPackage("com.daudio.app.phoneprojection");
-            value.addFlags(0x40000000); // FLAG_RECEIVER_REGISTERED_ONLY
-            value.putExtra("gen",gen).putExtra("reg",1).putExtra("seq",count).putExtra("mode",mode);
-            value.putExtra("hi",(int)(ms >>> 32)).putExtra("lo",(int)ms);
-            value.putExtra("dim",dim).putExtra("illum",light).putExtra("ui",ui);
-            if (firstOnly) {
-                firstPending = value.putExtra("firstOnly",1);
-            } else {
-                pending = value;
-                if (count == 1) firstPending = value;
-            }
-            app.sendBroadcast(value);
-        } catch (Throwable unavailable) { /* keep the live AA and CP subscriptions */ }
+        event(4,0,Math.max(0,gen),0,-1,-1,registered == null ? 6 : ok ? 0 : 7);
     }
 
     static int value(Intent intent) {
@@ -110,82 +87,97 @@ final class DanpungMapTheme extends BroadcastReceiver {
         return night ? 1 : 0;
     }
 
-    @Override public void onReceive(Context context,Intent intent) {
-        try {
-            synchronized (DanpungMapTheme.class) { if (registered != this) return; }
-            if (intent != null && READY.equals(intent.getAction())) {
-                if (firstPending != null && firstPending != pending
-                        && firstPending.getIntExtra("gen",-2) == generation())
-                    context.sendBroadcast(firstPending.putExtra("firstOnly",1));
-                if (pending != null && pending.getIntExtra("gen",-2) == generation())
-                    context.sendBroadcast(pending);
-                return;
-            }
-            int mode = value(intent), gen = generation();
-            if (mode < 0 || gen < 0 || !DanpungProjectionNight.enabled()) return;
-            long now = SystemClock.elapsedRealtime();
-            Object video = DanpungProjectionNight.liveVideo();
-            int dim = DanpungProjectionNight.dim(video);
-            int light = DanpungProjectionNight.illumination(video,dim);
-            int ui = DanpungProjectionNight.uiMode();
-            if (generation() != gen || now <= 0) return;
-            if (cycle != gen) { cycle = gen; count = 0; firstPending = null; }
-            // Reserve zero for the initial state. The porter treats 0x7f...... literals as resources.
-            if (++count <= 0) count = 1;
-            String row = "v1;" + gen + ";1;" + count + ";" + mode + ";" + now
-                    + ";" + dim + ";" + light + ";" + ui;
-            boolean firstOk = count != 1 || rememberFirst(gen,row);
-            boolean ok = publish(gen,row);
-            if (ok) pending = null;
-            if (!ok || !firstOk) relay(context,gen,mode,now,dim,light,ui,ok);
-            event("receive",0,gen,count,mode,0,ok ? 0 : 7);
-        } catch (Throwable ignored) { /* do not disrupt navigation or the cluster handler */ }
+    // Only NAVIGATION receives the OEM changes and owns pending intents.
+    private static final class Publisher extends BroadcastReceiver {
+        private final int[] observation = new int[128];
+        private Intent pending, firstPending;
+
+        Publisher() {}
+
+        // A late PhoneProjection receiver can recover the first observation
+        // without ever replaying that historical value over the latest map mode.
+        private void relay(Context app,int gen,int mode,long ms,int dim,int light,int ui,boolean firstOnly) {
+            if (gen < 0 || gen != generation()) return;
+            try {
+                Intent value = new Intent("kr.danpung.action.MAP_THEME");
+                value.setPackage("com.daudio.app.phoneprojection");
+                value.addFlags(0x40000000); // FLAG_RECEIVER_REGISTERED_ONLY
+                value.putExtra("gen",gen).putExtra("reg",1).putExtra("seq",observation[1]).putExtra("mode",mode);
+                value.putExtra("hi",(int)(ms >>> 32)).putExtra("lo",(int)ms);
+                value.putExtra("dim",dim).putExtra("illum",light).putExtra("ui",ui);
+                if (firstOnly) {
+                    firstPending = value.putExtra("firstOnly",1);
+                } else {
+                    pending = value;
+                    if (observation[7] != 0) firstPending = value;
+                }
+                app.sendBroadcast(value);
+            } catch (Throwable unavailable) { /* keep the live AA and CP subscriptions */ }
+        }
+
+        @Override public void onReceive(Context context,Intent intent) {
+            try {
+                synchronized (DanpungMapTheme.class) { if (registered != this) return; }
+                if (intent != null && READY.equals(intent.getAction())) {
+                    if (firstPending != null && firstPending != pending
+                            && firstPending.getIntExtra("gen",-2) == generation())
+                        context.sendBroadcast(firstPending.putExtra("firstOnly",1));
+                    if (pending != null && pending.getIntExtra("gen",-2) == generation())
+                        context.sendBroadcast(pending);
+                    return;
+                }
+                int mode = value(intent), gen = generation();
+                if (mode < 0 || gen < 0 || !DanpungProjectionNight.enabled()) return;
+                long now = SystemClock.elapsedRealtime();
+                Object video = DanpungProjectionNight.liveVideo();
+                int dim = DanpungProjectionNight.dim(video);
+                int light = DanpungProjectionNight.illumination(video,dim);
+                int ui = DanpungProjectionNight.uiMode();
+                if (generation() != gen || now <= 0) return;
+                observation[2] = gen; observation[3] = mode;
+                observation[4] = dim; observation[5] = light; observation[6] = ui;
+                String row = DLanesBridge.line(147,observation,now,2);
+                if (row == null) return;
+                if (observation[7] != 0) firstPending = null;
+                boolean firstOk = observation[7] == 0 || rememberFirst(gen,row);
+                boolean ok = publish(gen,row);
+                if (ok) pending = null;
+                if (!ok || !firstOk) relay(context,gen,mode,now,dim,light,ui,ok);
+                event(5,0,gen,observation[1],mode,0,ok ? 0 : 7);
+            } catch (Throwable ignored) { /* do not disrupt navigation or the cluster handler */ }
+        }
     }
 
     /** One attempt per projection scope. Never replay the initial snapshot
      * over a later direct notification or after an input transition. */
-    static final class Initial {
-        int seq, mode = -1, rc = 2;
-        long age = -1;
-        final int gen;
+    static void fetch(int[] p, int side, String key) {
+        p[32] = generation();
+        p[35] = -2;
+        if (p[32] < 0 || !key.equals(DanpungProjectionNight.scope(side))) return;
+        p[35] = -1;
+        try {
+            String raw = SystemProperties.get(MAP_KEY,"");
+            if (raw.length() > p.length - 37) return;
+            p[33] = raw.equals(SystemProperties.get(FIRST_KEY,"")) ? 1 : 0;
+            for (int i = 0; i < raw.length(); i++) p[37 + i] = raw.charAt(i);
+            p[34] = generation();
+            p[35] = raw.length();
+        } catch (Throwable unavailable) { }
+    }
 
-        Initial(int side,String key,long now,int dim,int illum,int ui,int why) {
-            gen = generation();
-            if (gen < 0 || !key.equals(DanpungProjectionNight.scope(side))) { rc = 6; return; }
-            if (why >= 3 || dim == 1 || dim == 2) { rc = 4; return; }
-            if (dim != 0 && dim != 3) { rc = 6; return; }
-            try {
-                String raw = SystemProperties.get(MAP_KEY,"");
-                if (raw.isEmpty()) return;
-                rc = 5;
-                int[] v = DLanesBridge.property(raw,10);
-                if (v == null) return;
-                v[0] = gen;
-                v[1] = dim;
-                v[2] = illum;
-                v[3] = ui;
-                v[4] = why;
-                v[5] = raw.equals(SystemProperties.get(FIRST_KEY,"")) ? 1 : 0;
-                v[7] = v[8] = v[9] = -1;
-                int code = DLanesBridge.guidance(84,v,now,generation());
-                if (code < 0) return;
-                seq = v[6];
-                age = ((long)v[8] << 32) | (v[7] & 0xffffffffL);
-                mode = v[9];
-                rc = code;
-            } catch (Throwable malformed) { rc = 5; }
-        }
-
-        void record(int side,int out,long now) {
-            if (gen < 0 || gen != generation()) return;
-            String value = "v1;" + gen + ";" + seq + ";" + out + ";" + now + ";" + rc;
-            boolean ok = false;
-            try {
-                if (side == 1) SystemProperties.set(AA_KEY,value);
-                else SystemProperties.set(CP_KEY,value);
-                ok = value.equals(SystemProperties.get(side == 1 ? AA_KEY : CP_KEY,""));
-            } catch (Throwable denied) { }
-            event("initial",side,gen,seq,out,age,ok ? rc : 7);
-        }
+    static void record(int[] receipt, int side, int out, long now) {
+        if (receipt[0] != generation()) return;
+        int[] record = new int[128];
+        record[1] = receipt[1]; record[2] = receipt[0]; record[3] = out; record[4] = receipt[4];
+        String value = DLanesBridge.line(147,record,now,3);
+        if (value == null) return;
+        boolean ok = false;
+        try {
+            String property = side == 1 ? AA_KEY : CP_KEY;
+            SystemProperties.set(property,value);
+            ok = value.equals(SystemProperties.get(property,""));
+        } catch (Throwable denied) { }
+        long age = ((long)receipt[3] << 32) | (receipt[2] & 0xffffffffL);
+        event(6,side,receipt[0],receipt[1],out,age,ok ? receipt[4] : 7);
     }
 }

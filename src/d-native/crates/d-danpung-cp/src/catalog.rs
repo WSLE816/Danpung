@@ -38,6 +38,120 @@ fn mask_has_bit(mask: u32, bit: usize) -> bool {
         .is_some_and(|flag| mask & flag != 0)
 }
 
+// Low tags contain a literal run. High tags are 4..=131 bytes copied
+// from a completed prefix (standard) or the decoded standard (variants).
+fn expand(mut input: &[u8], dictionary: Option<&[u8]>, output: &mut [u8]) -> Result<()> {
+    let mut pos = 0usize;
+    while let Some((&tag, rest)) = input.split_first() {
+        let (done, tail) = output
+            .split_at_mut_checked(pos)
+            .ok_or(CatalogError::Layout)?;
+        let run = if tag & 0x80 != 0 {
+            let (raw, next) = rest.split_first_chunk().ok_or(CatalogError::Layout)?;
+            input = next;
+            let start = usize::from(u16::from_le_bytes(*raw));
+            let length = usize::from(tag & 127).saturating_add(4);
+            dictionary
+                .unwrap_or(done)
+                .get(start..)
+                .and_then(|s| s.get(..length))
+                .ok_or(CatalogError::Layout)?
+        } else {
+            if tag == 0 {
+                return Err(CatalogError::Layout);
+            }
+            let (data, next) = rest
+                .split_at_checked(usize::from(tag))
+                .ok_or(CatalogError::Layout)?;
+            input = next;
+            data
+        };
+        let dst = tail.get_mut(..run.len()).ok_or(CatalogError::Layout)?;
+        for (dest, byte) in dst.iter_mut().zip(run) {
+            *dest = *byte;
+        }
+        pos = pos.checked_add(run.len()).ok_or(CatalogError::Layout)?;
+    }
+    (pos == output.len())
+        .then_some(())
+        .ok_or(CatalogError::Layout)
+}
+
+// Reconstruct the exact big-endian object table before any accessor reads it.
+fn restore_offsets(image: &mut [u8]) -> Result<()> {
+    let table = Plist::new(image)?.table;
+    let end = image.len().checked_sub(32).ok_or(CatalogError::Layout)?;
+    let words = image.get_mut(table..end).ok_or(CatalogError::Layout)?;
+    let mut offset = 0u16;
+    let (pairs, tail) = words.as_chunks_mut::<2>();
+    if !tail.is_empty() {
+        return Err(CatalogError::Layout);
+    }
+    for dst in pairs {
+        let gap = u16::from_be_bytes(*dst);
+        offset = offset.checked_add(gap).ok_or(CatalogError::Layout)?;
+        if gap == 0 || offset < 8 || usize::from(offset) >= table {
+            return Err(CatalogError::Layout);
+        }
+        *dst = offset.to_be_bytes();
+    }
+    Ok(())
+}
+
+impl Catalog {
+    /// Encoded size on the wire, independent of the selected controls.
+    pub const fn wire_len(self) -> usize {
+        match self {
+            Self::Standard => STANDARD_VSPI.len(),
+            Self::Ultra => ULTRA_VSPI.len(),
+            Self::UltraDemo => include_bytes!("vspi-demo.bplist").len(),
+        }
+    }
+
+    /// The standard template expands directly into the response. Only
+    /// the two variants borrow a standard-sized dictionary during SETUP.
+    pub const fn scratch_len(self) -> usize {
+        match self {
+            Self::Standard => 0,
+            _ => STANDARD_VSPI.len(),
+        }
+    }
+
+    fn restore(self, image: &mut [u8], scratch: &mut [u8]) -> Result<()> {
+        let standard = include_bytes!(concat!(env!("OUT_DIR"), "/standard.delta"));
+        match self {
+            Self::Standard => expand(standard, None, image)?,
+            Self::Ultra | Self::UltraDemo => {
+                let base = scratch
+                    .get_mut(..STANDARD_VSPI.len())
+                    .ok_or(CatalogError::Capacity)?;
+                expand(standard, None, base)?;
+                let variant: &[u8] = match self {
+                    Self::Ultra => include_bytes!(concat!(env!("OUT_DIR"), "/ultra.delta")),
+                    _ => include_bytes!(concat!(env!("OUT_DIR"), "/demo.delta")),
+                };
+                expand(variant, Some(base), image)?;
+            }
+        }
+        restore_offsets(image)
+    }
+
+    pub fn write_compact(self, mask: i32, out: &mut [u8], scratch: &mut [u8]) -> Result<usize> {
+        let mask = u32::try_from(mask).map_err(|_| CatalogError::Unready)?;
+        let image = out
+            .get_mut(..self.wire_len())
+            .ok_or(CatalogError::Capacity)?;
+        self.restore(image, scratch)?;
+        let mut pending = Pending {
+            changes: [0; EDIT_LIMIT],
+            len: 0,
+        };
+        collect(image, mask, &mut pending)?;
+        pending.apply(image)?;
+        Ok(image.len())
+    }
+}
+
 impl Catalog {
     #[must_use]
     pub const fn bytes(self) -> &'static [u8] {
@@ -56,11 +170,72 @@ impl Catalog {
     }
 }
 
+// The standard session has no expansion allocation. Read the whole image
+// before editing shared temperatures and reference lists. The upper bound
+// counts each writable byte once per possible write (including repeated
+// temperature edits). tests/climate/test_cp_catalog.py verifies all images.
+const EDIT_LIMIT: usize = 192;
+
+trait Edits {
+    fn write(&mut self, at: usize, bytes: &[u8]) -> Result<()>;
+}
+
+// The public reference path may also be used on other valid images.
+impl Edits for [u8] {
+    fn write(&mut self, at: usize, bytes: &[u8]) -> Result<()> {
+        let dst = self
+            .get_mut(at..at.saturating_add(bytes.len()))
+            .ok_or(CatalogError::Layout)?;
+        for (target, byte) in dst.iter_mut().zip(bytes) {
+            *target = *byte;
+        }
+        Ok(())
+    }
+}
+
+struct Pending {
+    changes: [u32; EDIT_LIMIT],
+    len: usize,
+}
+
+impl Edits for Pending {
+    fn write(&mut self, at: usize, bytes: &[u8]) -> Result<()> {
+        let end = self
+            .len
+            .checked_add(bytes.len())
+            .ok_or(CatalogError::Capacity)?;
+        let rows = self
+            .changes
+            .get_mut(self.len..end)
+            .ok_or(CatalogError::Capacity)?;
+        let pos = u16::try_from(at).map_err(|_| CatalogError::Layout)?;
+        for (i, (word, byte)) in rows.iter_mut().zip(bytes).enumerate() {
+            *word = ((u32::from(pos).saturating_add(i as u32)) << 8) | u32::from(*byte);
+        }
+        self.len = end;
+        Ok(())
+    }
+}
+
+impl Pending {
+    fn apply(&self, out: &mut [u8]) -> Result<()> {
+        for &word in self.changes.get(..self.len).ok_or(CatalogError::Capacity)? {
+            *out.get_mut((word >> 8) as usize)
+                .ok_or(CatalogError::Layout)? = word as u8;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn filter_vspi_bytes(src: &[u8], caps_mask: i32, output: &mut [u8]) -> Result<usize> {
     let mask = u32::try_from(caps_mask).map_err(|_| CatalogError::Unready)?;
     let out = output.get_mut(..src.len()).ok_or(CatalogError::Capacity)?;
     out.copy_from_slice(src);
+    collect(src, mask, out)?;
+    Ok(src.len())
+}
 
+fn collect<E: Edits + ?Sized>(src: &[u8], mask: u32, out: &mut E) -> Result<()> {
     let p = Plist::new(src)?;
     let mut integers = [None; 3];
     for id in 0..p.count {
@@ -116,7 +291,7 @@ pub(crate) fn filter_vspi_bytes(src: &[u8], caps_mask: i32, output: &mut [u8]) -
                             .flatten()
                             .ok_or(CatalogError::Layout)?;
                         // 숫자 객체는 공유된다. 이 특성의 maximumValue 참조 하나만 바꾼다.
-                        write_word(out, p.field_ref(ch, b"maximumValue")?, id)?;
+                        out.write(p.field_ref(ch, b"maximumValue")?, &id.to_be_bytes())?;
                     }
                     Ok(true)
                 })
@@ -127,7 +302,7 @@ pub(crate) fn filter_vspi_bytes(src: &[u8], caps_mask: i32, output: &mut [u8]) -
             Ok(kept)
         })?;
     }
-    Ok(src.len())
+    Ok(())
 }
 
 // 아래 판독기는 내장 카탈로그 형식을 검증·편집한다.
@@ -165,21 +340,10 @@ fn read_word(src: &[u8], pos: usize) -> Result<u16> {
     Ok(u16::from_be_bytes(*word))
 }
 
-fn write_word(dst: &mut [u8], pos: usize, word: u16) -> Result<()> {
-    let dst = dst
-        .get_mut(pos..)
-        .and_then(<[u8]>::first_chunk_mut::<2>)
-        .ok_or(CatalogError::Layout)?;
-    *dst = word.to_be_bytes();
-    Ok(())
-}
-
 impl<'a> Plist<'a> {
     fn new(src: &'a [u8]) -> Result<Self> {
         let trailer = src.last_chunk::<32>().ok_or(CatalogError::Layout)?;
-        if !src.starts_with(b"bplist00")
-            || trailer.get(6) != Some(&2)
-            || trailer.get(7) != Some(&2)
+        if !src.starts_with(b"bplist00") || trailer.get(6) != Some(&2) || trailer.get(7) != Some(&2)
         {
             return Err(CatalogError::Layout);
         }
@@ -285,7 +449,7 @@ impl<'a> Plist<'a> {
 
     // Both embedded plists share the two target endpoints across 520/534
     // only. Check the original tag and exact old value before overwriting.
-    fn temperature(&self, ch: u16, mask: u32, out: &mut [u8]) -> Result<()> {
+    fn temperature<E: Edits + ?Sized>(&self, ch: u16, mask: u32, out: &mut E) -> Result<()> {
         let (lo, hi) = match version::temperature_bits(mask) >> 29 {
             1 => (16.5_f64, 27.5_f64),
             2 => (17.0, 32.0),
@@ -305,9 +469,7 @@ impl<'a> Plist<'a> {
             {
                 return Err(CatalogError::Layout);
             }
-            let dst = out.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<8>)
-                .ok_or(CatalogError::Capacity)?;
-            *dst = value.to_be_bytes();
+            out.write(at, &value.to_be_bytes())?;
         }
         Ok(())
     }
@@ -323,90 +485,53 @@ impl<'a> Plist<'a> {
         Ok(false)
     }
 
-    fn stamp_accessory_version(
+    fn stamp_accessory_version<E: Edits + ?Sized>(
         &self,
         accessories_id: u16,
         accessory: u16,
         iid: u16,
         mask: u32,
-        out: &mut [u8],
+        out: &mut E,
     ) -> Result<()> {
         let ver_id = self.field(accessory, b"version")?;
         let ver_entry = self.entries(ver_id, 5)?;
-        if ver_entry.count < 3 {
+        if !(3..=7).contains(&ver_entry.count) {
             return Err(CatalogError::Layout);
         }
-        let mut ver_buf = [0u8; 7];
-        let len = version::format_accessory_version(iid, mask, &mut ver_buf);
-        if ver_entry.count == 7 {
-            if ver_entry.data_offset != ver_entry.tag_offset.saturating_add(1) {
-                return Err(CatalogError::Layout);
-            }
-            let tag_byte = 0x50 | u8::try_from(len).map_err(|_| CatalogError::Layout)?;
-            *out.get_mut(ver_entry.tag_offset)
-                .ok_or(CatalogError::Layout)? = tag_byte;
-            let src_ver = ver_buf.get(..len).ok_or(CatalogError::Layout)?;
-            let dst_end = ver_entry
-                .data_offset
-                .checked_add(len)
-                .ok_or(CatalogError::Layout)?;
-            let slot_end = ver_entry
-                .data_offset
-                .checked_add(7)
-                .ok_or(CatalogError::Layout)?;
-            out.get_mut(ver_entry.data_offset..dst_end)
-                .ok_or(CatalogError::Layout)?
-                .copy_from_slice(src_ver);
-            out.get_mut(dst_end..slot_end)
-                .ok_or(CatalogError::Layout)?
-                .fill(0x0f);
+        let mut buf = [0x0f; 7];
+        let len = version::format_accessory_version(iid, mask, &mut buf);
+        if ver_entry.count < 7
+            && (len > ver_entry.count
+                || self.version_ref_is_shared(accessories_id, accessory, ver_id)?)
+        {
             return Ok(());
         }
-        // 7바이트 미만 슬롯(예: 합성 시험 plist의 "1.0"): 길이가 초과하거나 다른 액세서리와 공유된 참조면 보존한다.
-        if ver_entry.count < 7 {
-            if len > ver_entry.count
-                || self.version_ref_is_shared(accessories_id, accessory, ver_id)?
-            {
-                return Ok(());
-            }
-            if ver_entry.data_offset != ver_entry.tag_offset.saturating_add(1) {
-                return Err(CatalogError::Layout);
-            }
-            let tag_byte = 0x50 | u8::try_from(len).map_err(|_| CatalogError::Layout)?;
-            *out.get_mut(ver_entry.tag_offset)
-                .ok_or(CatalogError::Layout)? = tag_byte;
-            let src_ver = ver_buf.get(..len).ok_or(CatalogError::Layout)?;
-            let dst_end = ver_entry
-                .data_offset
-                .checked_add(len)
-                .ok_or(CatalogError::Layout)?;
-            let slot_end = ver_entry
-                .data_offset
-                .checked_add(ver_entry.count)
-                .ok_or(CatalogError::Layout)?;
-            out.get_mut(ver_entry.data_offset..dst_end)
-                .ok_or(CatalogError::Layout)?
-                .copy_from_slice(src_ver);
-            out.get_mut(dst_end..slot_end)
-                .ok_or(CatalogError::Layout)?
-                .fill(0x0f);
-            return Ok(());
+        if ver_entry.data_offset != ver_entry.tag_offset.saturating_add(1) {
+            return Err(CatalogError::Layout);
         }
-        Err(CatalogError::Layout)
+        let tag = 0x50 | u8::try_from(len).map_err(|_| CatalogError::Layout)?;
+        out.write(ver_entry.tag_offset, &[tag])?;
+        buf.get_mut(len..).ok_or(CatalogError::Layout)?.fill(0x0f);
+        out.write(
+            ver_entry.data_offset,
+            buf.get(..ver_entry.count).ok_or(CatalogError::Layout)?,
+        )
     }
 
-    fn filter_array(
+    fn filter_array<E: Edits + ?Sized>(
         &self,
         id: u16,
-        out: &mut [u8],
-        keep: &mut impl FnMut(u16, &mut [u8]) -> Result<bool>,
+        out: &mut E,
+        keep: &mut impl FnMut(u16, &mut E) -> Result<bool>,
     ) -> Result<bool> {
         let list = self.entries(id, 0xa)?;
         let mut kept = 0usize;
         for i in 0..list.count {
             let child = list.reference(self.src, i)?;
             if keep(child, out)? {
-                write_word(out, word_offset(list.data_offset, kept), child)?;
+                if i != kept {
+                    out.write(word_offset(list.data_offset, kept), &child.to_be_bytes())?;
+                }
                 kept = kept.saturating_add(1);
             }
         }
@@ -416,11 +541,13 @@ impl<'a> Plist<'a> {
             } else {
                 (list.data_offset.saturating_sub(1), 0)
             };
-            *out.get_mut(length_field).ok_or(CatalogError::Layout)? =
-                tag | u8::try_from(kept).map_err(|_| CatalogError::Layout)?;
-            let unused =
-                word_offset(list.data_offset, kept)..word_offset(list.data_offset, list.count);
-            out.get_mut(unused).ok_or(CatalogError::Layout)?.fill(0x0f);
+            out.write(
+                length_field,
+                &[tag | u8::try_from(kept).map_err(|_| CatalogError::Layout)?],
+            )?;
+            for i in kept..list.count {
+                out.write(word_offset(list.data_offset, i), &[0x0f; 2])?;
+            }
         }
         Ok(kept != 0)
     }
@@ -438,10 +565,87 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::bplist::{
-        decode_validate, BplistValue, DEFAULT_BUDGET_BYTES, MAX_DECODED_BYTES,
-    };
+    use crate::bplist::{decode_validate, BplistValue, DEFAULT_BUDGET_BYTES, MAX_DECODED_BYTES};
     use std::vec::Vec;
+
+    #[test]
+    fn packed_variants_serialize_like_originals_without_overwriting_neighbors() {
+        for kind in [Catalog::Standard, Catalog::Ultra, Catalog::UltraDemo] {
+            let n = kind.wire_len();
+            let extra = kind.scratch_len();
+            let mut temp = std::vec![0x5a; extra + 1];
+            let mut compact = std::vec![0xee; n + 1];
+            let mut orig = compact.clone();
+            kind.restore(&mut compact[..n], &mut temp).unwrap();
+            assert_eq!(&compact[..n], kind.bytes());
+            assert_eq!(
+                kind.write_compact(0, &mut compact[..n - 1], &mut temp),
+                Err(CatalogError::Capacity)
+            );
+            assert_eq!(
+                kind.write_compact(-1, &mut compact, &mut temp),
+                Err(CatalogError::Unready)
+            );
+            if extra > 0 {
+                assert_eq!(
+                    kind.write_compact(0, &mut compact, &mut temp[..extra - 1]),
+                    Err(CatalogError::Capacity)
+                );
+            }
+            for mask in [0, 1, 0x003fffff, 0x1fffffff, i32::MAX]
+                .into_iter()
+                .chain((0..31).flat_map(|b| [1 << b, i32::MAX ^ (1 << b)]))
+            {
+                assert_eq!(kind.write_filtered(mask, &mut orig), Ok(n));
+                assert_eq!(kind.write_compact(mask, &mut compact, &mut temp), Ok(n));
+                assert_eq!(compact, orig);
+                assert_eq!(temp[extra], 0x5a);
+                assert_eq!(compact[n], 0xee);
+            }
+        }
+        let mut dst = [0x55; 12];
+        assert_eq!(
+            expand(&[4, 1, 2, 3, 4, 128, 0, 0], None, &mut dst[..8]),
+            Ok(())
+        );
+        assert_eq!(&dst[..8], &[1, 2, 3, 4, 1, 2, 3, 4]);
+        assert_eq!(
+            expand(&[128, 1, 0], Some(&[1, 2, 3, 4, 5]), &mut dst[..4]),
+            Ok(())
+        );
+        assert_eq!(&dst[..4], &[2, 3, 4, 5]);
+        for invalid in [
+            &[][..],
+            &[1],
+            &[0, 0],
+            &[0, 128],
+            &[128, 0],
+            &[128, 255, 255],
+            &[4, 0, 1, 2, 3, 128, 1, 0],
+            &[128, 0, 0],
+            &[2, 0, 1, 2],
+            &[1, 0, 1, 0],
+        ] {
+            assert_eq!(
+                expand(invalid, None, &mut dst[..8]),
+                Err(CatalogError::Layout)
+            );
+            assert_eq!(&dst[8..], &[0x55; 4]);
+        }
+        for pos in [0, 1, u16::MAX] {
+            let [lo, hi] = pos.to_le_bytes();
+            assert_eq!(
+                expand(&[128, lo, hi], Some(&[1, 2, 3]), &mut dst[..4]),
+                Err(CatalogError::Layout)
+            );
+        }
+        for gap in [0u16, 1, 7, u16::MAX] {
+            let mut damaged = STANDARD_VSPI.to_vec();
+            let at = Plist::new(&damaged).unwrap().table;
+            damaged[at..at + 2].copy_from_slice(&gap.to_be_bytes());
+            assert_eq!(restore_offsets(&mut damaged), Err(CatalogError::Layout));
+        }
+    }
 
     /// 2바이트 참조·2바이트 오프셋 테이블을 사용하는 합성 VSPI bplist00 빌더.
     fn build_plist_2x2(objects: &[Vec<u8>], root: u16) -> Vec<u8> {
@@ -545,11 +749,7 @@ mod tests {
         let i_512 = push(int_obj(512));
         let v_512 = push(ascii_obj(ver_512));
         let ss_512 = push(array_obj(&[s_513, s_570]));
-        let acc_512 = push(dict_obj(&[
-            (k_iid, i_512),
-            (k_ver, v_512),
-            (k_srv, ss_512),
-        ]));
+        let acc_512 = push(dict_obj(&[(k_iid, i_512), (k_ver, v_512), (k_srv, ss_512)]));
 
         // Seat 1024: service 1025 -> char 1026 (bit 15).
         let i_1025 = push(int_obj(1025));
@@ -582,7 +782,10 @@ mod tests {
         build_plist_2x2(&objs, root)
     }
 
-    fn read_accessory_version<'a>(doc: &'a crate::bplist::BplistDoc<'a>, target_iid: i64) -> Option<&'a str> {
+    fn read_accessory_version<'a>(
+        doc: &'a crate::bplist::BplistDoc<'a>,
+        target_iid: i64,
+    ) -> Option<&'a str> {
         let root = doc.root();
         let plugins = doc.dict_get(root, "pluginConfigs")?;
         let plugin = doc.array_get(plugins, 0)?;
@@ -605,7 +808,10 @@ mod tests {
         let mut out = std::vec![0u8; src.len()];
 
         // Full 29-bit mask MUST NOT early-return before stamping dynamic versions!
-        assert_eq!(filter_vspi_bytes(&src, 0x1fff_ffff, &mut out), Ok(src.len()));
+        assert_eq!(
+            filter_vspi_bytes(&src, 0x1fff_ffff, &mut out),
+            Ok(src.len())
+        );
         let doc = decode_validate(&out, DEFAULT_BUDGET_BYTES).unwrap();
         assert_eq!(read_accessory_version(&doc, 512), Some("2.63250"));
         assert_eq!(read_accessory_version(&doc, 1024), Some("1.21592"));
@@ -630,14 +836,24 @@ mod tests {
         );
         // Verify trailing 4 bytes of the 7-byte slot were filled with 0x0f.
         let p = Plist::new(&src).unwrap();
-        let plugins = p.entries(p.field(p.root, b"pluginConfigs").unwrap(), 0xa).unwrap();
+        let plugins = p
+            .entries(p.field(p.root, b"pluginConfigs").unwrap(), 0xa)
+            .unwrap();
         let plugin = plugins.reference(&src, 0).unwrap();
-        let accs = p.entries(p.field(plugin, b"accessories").unwrap(), 0xa).unwrap();
+        let accs = p
+            .entries(p.field(plugin, b"accessories").unwrap(), 0xa)
+            .unwrap();
         let acc_512 = accs.reference(&src, 0).unwrap();
         let ver_entry = p.entries(p.field(acc_512, b"version").unwrap(), 5).unwrap();
         assert_eq!(out[ver_entry.tag_offset], 0x53);
-        assert_eq!(&out[ver_entry.data_offset..ver_entry.data_offset + 3], &expected[..3]);
-        assert_eq!(&out[ver_entry.data_offset + 3..ver_entry.data_offset + 7], &[0x0f; 4]);
+        assert_eq!(
+            &out[ver_entry.data_offset..ver_entry.data_offset + 3],
+            &expected[..3]
+        );
+        assert_eq!(
+            &out[ver_entry.data_offset + 3..ver_entry.data_offset + 7],
+            &[0x0f; 4]
+        );
     }
 
     #[test]
@@ -645,7 +861,10 @@ mod tests {
         // 3-byte "1.0" slot leaves version untouched when dynamic version is > 3 bytes.
         let src_3 = synthetic_vspi(b"1.0", b"1.0");
         let mut out_3 = std::vec![0u8; src_3.len()];
-        assert_eq!(filter_vspi_bytes(&src_3, 0x1fff_ffff, &mut out_3), Ok(src_3.len()));
+        assert_eq!(
+            filter_vspi_bytes(&src_3, 0x1fff_ffff, &mut out_3),
+            Ok(src_3.len())
+        );
         let doc_3 = decode_validate(&out_3, DEFAULT_BUDGET_BYTES).unwrap();
         assert_eq!(read_accessory_version(&doc_3, 512), Some("1.0"));
         assert_eq!(read_accessory_version(&doc_3, 1024), Some("1.0"));
@@ -679,7 +898,9 @@ mod tests {
                 let mut seen = std::vec![];
                 for i in 0..d.array_len(list).unwrap() {
                     let a = d.array_get(list, i).unwrap();
-                    if d.dict_get_i64(a, "iid") != Some(512) { continue; }
+                    if d.dict_get_i64(a, "iid") != Some(512) {
+                        continue;
+                    }
                     let services = d.dict_get(a, "services").unwrap();
                     for j in 0..d.array_len(services).unwrap() {
                         let s = d.array_get(services, j).unwrap();
@@ -688,8 +909,12 @@ mod tests {
                             let ch = d.array_get(chars, k).unwrap();
                             if let Some(iid @ (520 | 534)) = d.dict_get_i64(ch, "iid") {
                                 seen.push(iid);
-                                assert!(matches!(d.dict_get_value(ch, "minimumValue"), Some(BplistValue::Real(n)) if n == min));
-                                assert!(matches!(d.dict_get_value(ch, "maximumValue"), Some(BplistValue::Real(n)) if n == max));
+                                assert!(
+                                    matches!(d.dict_get_value(ch, "minimumValue"), Some(BplistValue::Real(n)) if n == min)
+                                );
+                                assert!(
+                                    matches!(d.dict_get_value(ch, "maximumValue"), Some(BplistValue::Real(n)) if n == max)
+                                );
                             }
                         }
                     }
@@ -704,13 +929,19 @@ mod tests {
         for kind in [Catalog::Standard, Catalog::Ultra, Catalog::UltraDemo] {
             let original = kind.bytes();
             let mut bytes = std::vec![0u8; original.len()];
-            assert_eq!(kind.write_filtered(-1, &mut bytes), Err(CatalogError::Unready));
+            assert_eq!(
+                kind.write_filtered(-1, &mut bytes),
+                Err(CatalogError::Unready)
+            );
             assert_eq!(kind.write_filtered(0, &mut []), Err(CatalogError::Capacity));
-            assert_eq!(kind.write_filtered(0x1fff_ffff, &mut bytes), Ok(original.len()));
+            assert_eq!(
+                kind.write_filtered(0x1fff_ffff, &mut bytes),
+                Ok(original.len())
+            );
 
             let orig_doc = decode_validate(original, MAX_DECODED_BYTES).unwrap();
-            let has_7byte_slots = read_accessory_version(&orig_doc, 512)
-                .is_some_and(|v| v.len() == 7);
+            let has_7byte_slots =
+                read_accessory_version(&orig_doc, 512).is_some_and(|v| v.len() == 7);
 
             let full_doc = decode_validate(&bytes, MAX_DECODED_BYTES).unwrap();
             if has_7byte_slots {

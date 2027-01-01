@@ -114,7 +114,8 @@ record!(History {
     latest_native: i32,
     lane_owner: i32,
     last_turn: i32,
-    turn_at: i64
+    turn_at: i64,
+    sequence: i32
 });
 
 fn count(value: &mut i32) {
@@ -379,6 +380,7 @@ impl History {
     }
 }
 
+#[inline(never)]
 pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64, aux: i64) -> Option<i32> {
     let (out, mem) = v.split_first_chunk_mut::<HEADER>()?;
     let mut state = History::get(&mut mem.iter())?;
@@ -398,6 +400,12 @@ pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64, aux: i64) -> Option<i32
                 state.turn(&input, now, out)?
             } else {
                 state.distance(&input, now, out)
+            }
+            // Index the primary callback under the same lock as source
+            // selection, before a replay can synchronously enter Java again.
+            if out[0] <= 1 {
+                count(&mut state.sequence);
+                out[23] = state.sequence;
             }
             1
         }
@@ -446,6 +454,7 @@ pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64, aux: i64) -> Option<i32
             if op == RESET {
                 state = History {
                     counters: state.counters,
+                    sequence: state.sequence,
                     ..History::default()
                 }
             }

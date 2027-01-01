@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.dnative;
 
+import kr.danpung.test.RuntimeFixture;
+
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -15,7 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** DCarPlayBridge: 23개 JNI 선언, CarPlay/공조 레일 분리, <clinit> 바인딩 퓨즈, sys.danpung.d.carplay 게시, 키·정책·스트림·uiSync 경계. */
+/** DCarPlayBridge: 25개 JNI 선언, CarPlay/공조 레일 분리, <clinit> 바인딩 퓨즈, sys.danpung.d.carplay 게시, 키·정책·스트림·uiSync 경계. */
 public final class HostDCarPlayBridgeTest {
     private static int assertions;
 
@@ -31,6 +33,28 @@ public final class HostDCarPlayBridgeTest {
 
     private static String text(File f) throws IOException {
         return new String(Files.readAllBytes(f.toPath()), StandardCharsets.US_ASCII);
+    }
+
+    public interface StreamEngine {
+        int cipherInit(int slot, byte[] keys64);
+        int cipherSeal(int slot, byte[] plain, int plainOff, int plainLen, byte[] out, int outOff);
+        int cipherOpen(int slot, byte[] sealed, int sealedOff, int sealedLen, byte[] out, int outOff);
+        int uiSyncStep(int op, byte[] in, int inOff, int inLen, byte[] out);
+    }
+
+    private static volatile StreamEngine stream;
+
+    public static void installStreams(StreamEngine mock) {
+        stream = mock;
+        if (mock == null) {
+            RuntimeFixture.bridge(DCarPlayBridge.class, new DCarPlayBridge.Platform());
+            return;
+        }
+        try {
+            new Device(fresh("streams"));
+            DCarPlayBridge.onCarPlayAndroidLoaded();
+            if (!DCarPlayBridge.carplayAvailable()) throw new AssertionError("stream test rail");
+        } catch (IOException error) { throw new AssertionError(error); }
     }
 
     static class Device extends DCarPlayBridge.Platform {
@@ -58,7 +82,7 @@ public final class HostDCarPlayBridgeTest {
             put(new File(proc, "self/cmdline"), "com.daudio.app.dipo\0");
             put(new File(proc, "sys/kernel/random/boot_id"), "boot-a\n");
             put(new File(proc, "uptime"), "12.500 1.0\n");
-            DCarPlayBridge.resetForTest(this);
+            RuntimeFixture.bridge(DCarPlayBridge.class, this);
         }
 
         File receipt(String name) { return new File(files, name); }
@@ -101,6 +125,8 @@ public final class HostDCarPlayBridgeTest {
             return takeResult;
         }
         @Override int cipherInit(int slot, byte[] keys64) {
+            StreamEngine mock = stream;
+            if (mock != null) return mock.cipherInit(slot, keys64);
             if (streamThrowsLinkage) throw new UnsatisfiedLinkError("synthetic stream linkage");
             cipherInits++;
             lastSlot = slot;
@@ -108,6 +134,8 @@ public final class HostDCarPlayBridgeTest {
             return 100 + slot;
         }
         @Override int cipherSeal(int slot, byte[] plain, int plainOff, int plainLen, byte[] out, int outOff) {
+            StreamEngine mock = stream;
+            if (mock != null) return mock.cipherSeal(slot, plain, plainOff, plainLen, out, outOff);
             if (streamThrowsLinkage) throw new UnsatisfiedLinkError("synthetic stream linkage");
             cipherSeals++;
             lastSlot = slot;
@@ -117,6 +145,8 @@ public final class HostDCarPlayBridgeTest {
             return plainLen + 18;
         }
         @Override int cipherOpen(int slot, byte[] sealed, int sealedOff, int sealedLen, byte[] out, int outOff) {
+            StreamEngine mock = stream;
+            if (mock != null) return mock.cipherOpen(slot, sealed, sealedOff, sealedLen, out, outOff);
             if (streamThrowsLinkage) throw new UnsatisfiedLinkError("synthetic stream linkage");
             cipherOpens++;
             lastSlot = slot;
@@ -126,6 +156,8 @@ public final class HostDCarPlayBridgeTest {
             return sealedLen - 18;
         }
         @Override int uiSync(int op, byte[] in, int inOff, int inLen, byte[] out) {
+            StreamEngine mock = stream;
+            if (mock != null) return mock.uiSyncStep(op, in, inOff, inLen, out);
             if (streamThrowsLinkage) throw new UnsatisfiedLinkError("synthetic stream linkage");
             uiSyncs++;
             lastUiOp = op;
@@ -133,7 +165,14 @@ public final class HostDCarPlayBridgeTest {
             lastUiInLen = inLen;
             return op == 0 ? 0 : 8;
         }
-        @Override void publishCarPlay(String value) { props.add("sys.danpung.d.carplay=" + value); }
+        boolean rejectPublication;
+        String actual="";
+        @Override String publishedCarPlay(){return actual;}
+        @Override void publishCarPlay(String value) {
+            if(rejectPublication)return;
+            actual=value;
+            props.add("sys.danpung.d.carplay=" + value);
+        }
         @Override boolean replace(File tmp, File dst) throws IOException {
             Files.move(tmp.toPath(), dst.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             return true;
@@ -200,13 +239,18 @@ public final class HostDCarPlayBridgeTest {
             return initialKeys[lane].clone();
         }
 
+        public synchronized void supply(int lane, byte[] next) {
+            if (next.length != 64 || liveSlots[lane] != null) throw new AssertionError("occupied slot");
+            liveSlots[lane] = next.clone();
+        }
+
         public synchronized void rearmLane(int lane) {
             liveSlots[lane] = initialKeys[lane].clone();
         }
 
         @Override
         public void close() {
-            DCarPlayBridge.resetForTest(new DCarPlayBridge.Platform());
+            RuntimeFixture.bridge(DCarPlayBridge.class, new DCarPlayBridge.Platform());
         }
     }
 
@@ -228,10 +272,12 @@ public final class HostDCarPlayBridgeTest {
         want.put("nativePanelEvent", "(II)I");
         want.put("nativeDemoArchive", "(I[B)I");
         want.put("nativeClimateLayout", "([BII)I");
-        want.put("nativeOpackDecode", "([B)[I");
+        want.put("nativeOpackDecode", "([B[I)[I");
         want.put("nativeOpackEncode", "([I[B)[B");
         want.put("nativeVehicle", "(IIII[IJJ)I");
         want.put("nativeClimateFrame", "(I[I[BJ)I");
+        want.put("nativeVehicleFrame", "(I[BII[IJ)I");
+        want.put("nativeOpackView", "(I[I[B)[B");
         want.put("nativeSyncCarPlayPolicy", "([B)I");
         want.put("nativeTakeStreamKey", "(I[B)I");
         want.put("nativeStreamCipherInit", "(I[B)I");
@@ -245,7 +291,7 @@ public final class HostDCarPlayBridgeTest {
             check(Modifier.isPrivate(m.getModifiers()) && Modifier.isStatic(m.getModifiers()), "private static " + m.getName());
             got.put(m.getName(), descriptor(m));
         }
-        check(got.size() == 23 && got.equals(want), "exactly the 23 DCarPlayBridge ACC_NATIVE rows: " + got);
+        check(got.size() == 25 && got.equals(want), "exactly the 25 DCarPlayBridge ACC_NATIVE rows: " + got);
         check(DCarPlayBridge.PROP_CARPLAY.length() == 21 && DCarPlayBridge.PROP_CARPLAY.length() <= 31,
                 "sys.danpung.d.carplay is 21 characters");
     }
@@ -270,6 +316,29 @@ public final class HostDCarPlayBridgeTest {
         File root = Files.createTempDirectory("dcp-" + name).toFile();
         root.deleteOnExit();
         return root;
+    }
+
+    static void missingPublication() throws IOException {
+        Device d=new Device(fresh("lost-property"));
+        d.rejectPublication=true;
+        DCarPlayBridge.onCarPlayAndroidLoaded();
+        check(d.actual.isEmpty()&&d.binds==1,"first publish denied");
+        d.rejectPublication=false;
+        d.tick();
+        boolean live=DCarPlayBridge.carplayAvailable()&&"1".equals(d.actual);
+        d.actual="";
+        d.tick();
+        boolean repaired=DCarPlayBridge.carplayAvailable()&&"1".equals(d.actual);
+        d.actual="1";
+        d.rejectPublication=true;
+        put(new File(d.control,"DCarPlay.off"),"");
+        d.tick();
+        boolean retired=!DCarPlayBridge.carplayAvailable();
+        d.rejectPublication=false;
+        d.tick();
+        boolean cleared=!DCarPlayBridge.carplayAvailable()&&"0".equals(d.actual);
+        check(live && repaired && retired && cleared && d.loads==1 && d.binds==1 && d.unbinds==1,
+                "lost published state: bind="+live+" erased="+repaired+" unbound="+retired+" cleared="+cleared);
     }
 
     static void cleanBindAndRails() throws IOException {
@@ -347,9 +416,9 @@ public final class HostDCarPlayBridgeTest {
     }
 
     static void streamAndUiSyncContract() throws IOException {
-        DCarPlayBridge.setHostStreamEngine(null);
+        stream = null;
         try {
-            // 1. Fail-closed -1 when unbound and hostStreamEngine == null
+            // 1. Fail-closed -1 while unbound
             Device unbound = new Device(fresh("stream-unbound"));
             check(DCarPlayBridge.streamCipherInit(0, new byte[64]) == -1, "unbound cipherInit -> -1");
             check(DCarPlayBridge.streamCipherInit(0, null) == -1, "unbound cipherInit(null) -> -1");
@@ -432,8 +501,8 @@ public final class HostDCarPlayBridgeTest {
                     && d.lastProp().equals("sys.danpung.d.carplay=0"),
                     "LinkageError on stream method marks broken and publishes 0");
         } finally {
-            DCarPlayBridge.setHostStreamEngine(null);
-            DCarPlayBridge.resetForTest(new DCarPlayBridge.Platform());
+            stream = null;
+            RuntimeFixture.bridge(DCarPlayBridge.class, new DCarPlayBridge.Platform());
         }
     }
 
@@ -511,7 +580,7 @@ public final class HostDCarPlayBridgeTest {
         DCarPlayBridge.onCarPlayAndroidLoaded();
         check(crash.loads == 0 && crash.lastProp().endsWith("=0"), "stale loading marker fuses the boot");
         put(crash.receipt("d_carplay.loading"), "v=1 boot=boot-old\n");
-        DCarPlayBridge.resetForTest(crash);
+        RuntimeFixture.bridge(DCarPlayBridge.class, crash);
         DCarPlayBridge.onCarPlayAndroidLoaded();
         check(crash.loads == 1, "a previous boot's marker does not fuse");
 
@@ -526,12 +595,12 @@ public final class HostDCarPlayBridgeTest {
         DCarPlayBridge.onCarPlayAndroidLoaded();
         DCarPlayBridge.sessionStart();
         check(text(s.receipt("d_carplay.sess_guard")).equals("boot-a 1 12500\n"), "session guard armed");
-        DCarPlayBridge.resetForTest(s); // process death
+        RuntimeFixture.bridge(DCarPlayBridge.class, s); // process death
         put(s.receipt("d_carplay.starts"), "boot-a 12500 0\n");
         DCarPlayBridge.onCarPlayAndroidLoaded();
         DCarPlayBridge.sessionStart();
         check(text(s.receipt("d_carplay.sess_guard")).equals("boot-a 2 12500\n"), "second unclean session counted");
-        DCarPlayBridge.resetForTest(s);
+        RuntimeFixture.bridge(DCarPlayBridge.class, s);
         put(s.receipt("d_carplay.starts"), "boot-a 12500 0\n");
         int before = s.loads;
         DCarPlayBridge.onCarPlayAndroidLoaded();
@@ -575,48 +644,40 @@ public final class HostDCarPlayBridgeTest {
 
     /** VsChannel lanes 0/1 take the in-memory key, never the r1 key file on the unit. */
     static void vsChannelKeys() throws Exception {
-        DCarPlayBridge.setHostStreamEngine(null);
+        stream = null;
         Device d = new Device(fresh("vs"));
         Class<?> vs = Class.forName("kr.danpung.cpc.VsChannel");
         java.lang.reflect.Constructor<?> make = vs.getDeclaredConstructor(int.class, File.class,
                 Class.forName("kr.danpung.cpc.VsChannel$Log"), Class.forName("[Lkr.danpung.cpc.VehicleState;"),
                 java.lang.reflect.Array.newInstance(vs, 0).getClass());
         make.setAccessible(true);
-        Method read = vs.getDeclaredMethod("readKeys");
+        Method read = vs.getDeclaredMethod("readKeys", byte[].class, int[].class);
+        byte[] record=new byte[64];
+        int[] layout=new int[3];
         read.setAccessible(true);
-        java.lang.reflect.Field files = vs.getDeclaredField("hostKeyFiles");
-        files.setAccessible(true);
         put(new File(d.files, "cpc-vs-1.key"), "r1 key file that must not be read on the unit");
         Object lane1 = make.newInstance(1, d.files, null, null, null);
-        check(read.invoke(lane1) == null && d.takes == 0, "unbound and no host seam: no key, no file read");
+        check(!((Boolean)read.invoke(lane1,record,layout)) && d.takes == 0, "unbound and no host seam: no key, no file read");
         DCarPlayBridge.onCarPlayAndroidLoaded();
         d.streamLayout = (37 << 22) | 0x42;
-        byte[] record = (byte[]) read.invoke(lane1);
-        check(record != null && record.length == 76 && d.takes == 1, "in-memory key record");
-        for (int i = 8; i < 72; i++) check(record[i] == 0x41, "key byte " + i);
-        int mask = (record[72] & 255) | (record[73] & 255) << 8 | (record[74] & 255) << 16 | (record[75] & 255) << 24;
-        check(mask == d.streamLayout, "native key and full packed layout from the same session");
+        check((Boolean)read.invoke(lane1,record,layout) && d.takes==1,"in-memory key record");
+        for(int i=0;i<64;i++)check(record[i]==0x41,"key byte "+i);
+        check(layout[0]==d.streamLayout,"native key and full packed layout from the same session");
         d.streamLayout = 0;
         Object lane0 = make.newInstance(0, d.files, null, null, null);
-        byte[] zero = (byte[]) read.invoke(lane0);
-        check(zero[8] == 0x40 && d.takes == 2 && zero[72] == 0 && zero[73] == 0
-                && zero[74] == 0 && zero[75] == 0, "empty layout is a successful lane 0 key");
+        check((Boolean)read.invoke(lane0,record,layout)&&record[0]==0x40&&d.takes==2&&layout[0]==0,
+                "empty layout is a successful lane 0 key");
         d.streamLayout = -1;
-        byte[] legacy = (byte[]) read.invoke(lane0);
-        int oldMask = (legacy[72] & 255) | (legacy[73] & 255) << 8
-                | (legacy[74] & 255) << 16 | (legacy[75] & 255) << 24;
         // First reject the tagged and layout-aware forms, then consume the legacy slot once.
-        check(d.takes == 5 && legacy.length == 76 && oldMask == 0x1FC1FFFF, "older DSO keeps the original 64-byte API");
+        check((Boolean)read.invoke(lane0,record,layout)&&d.takes==5&&layout[0]==0x1FC1FFFF,
+                "older DSO keeps the original 64-byte API");
         Object lane3 = make.newInstance(3, d.files, null, null, null);
-        d.takeResult = 0;
-        check(read.invoke(lane3) == null, "an empty slot gives no key");
-        files.setBoolean(null, true);
-        try {
-            check(read.invoke(lane1) == null, "the host seam reads only a complete 76-byte r1 file");
-        } finally {
-            files.setBoolean(null, false);
-            DCarPlayBridge.setHostStreamEngine(null);
-        }
+        check(!((Boolean)read.invoke(lane3,record,layout)) && d.takes==5,
+                "a VS reader cannot consume the UI theme slot");
+        d.takeResult=0;
+        check(!((Boolean)read.invoke(lane0,record,layout)), "an empty slot gives no key");
+        Files.write(new File(d.files, "cpc-vs-1.key").toPath(), new byte[76]);
+        check(!((Boolean)read.invoke(lane1,record,layout)), "even a complete legacy file cannot replace an empty slot");
         Method ended = Class.forName("kr.danpung.cpc.CarPlayPolicy").getDeclaredMethod("sessionEnded");
         ended.setAccessible(true);
         ended.invoke(null);
@@ -639,7 +700,7 @@ public final class HostDCarPlayBridgeTest {
     static void cp36FilesDir() throws IOException {
         Device d = new Device(fresh("cp36-create"));
         Files.delete(d.files.toPath());
-        DCarPlayBridge.resetForTest(d);
+        RuntimeFixture.bridge(DCarPlayBridge.class, d);
         DCarPlayBridge.onCarPlayAndroidLoaded();
         check(d.files.isDirectory() && d.loads == 1 && d.binds == 1 && DCarPlayBridge.carplayAvailable()
                 && d.lastProp().equals("sys.danpung.d.carplay=1"), "cp36: CarPlay rail creates files/ and binds");
@@ -648,7 +709,7 @@ public final class HostDCarPlayBridgeTest {
 
         Device climate = new Device(fresh("cp36-climate"));
         Files.delete(climate.files.toPath());
-        DCarPlayBridge.resetForTest(climate);
+        RuntimeFixture.bridge(DCarPlayBridge.class, climate);
         check(DCarPlayBridge.climateAvailable() && climate.files.isDirectory() && climate.loads == 1,
                 "cp36: the climate rail alone also creates files/");
 
@@ -656,7 +717,7 @@ public final class HostDCarPlayBridgeTest {
         File parent = orphan.files.getParentFile();
         Files.delete(orphan.files.toPath());
         Files.delete(parent.toPath());
-        DCarPlayBridge.resetForTest(orphan);
+        RuntimeFixture.bridge(DCarPlayBridge.class, orphan);
         DCarPlayBridge.onCarPlayAndroidLoaded();
         check(!parent.exists() && orphan.loads == 0 && orphan.lastProp().endsWith("=0") && !DCarPlayBridge.climateAvailable(),
                 "cp36: no package directory, no mkdirs()");
@@ -664,7 +725,7 @@ public final class HostDCarPlayBridgeTest {
         Device plain = new Device(fresh("cp36-plain"));
         Files.delete(plain.files.toPath());
         put(plain.files, "not a directory");
-        DCarPlayBridge.resetForTest(plain);
+        RuntimeFixture.bridge(DCarPlayBridge.class, plain);
         DCarPlayBridge.onCarPlayAndroidLoaded();
         check(plain.files.isFile() && plain.loads == 0 && plain.lastProp().endsWith("=0"), "cp36: a regular file named files is refused");
 
@@ -672,7 +733,7 @@ public final class HostDCarPlayBridgeTest {
             Device off = new Device(fresh("cp36-off"));
             Files.delete(off.files.toPath());
             put(new File(off.control, name), "");
-            DCarPlayBridge.resetForTest(off);
+            RuntimeFixture.bridge(DCarPlayBridge.class, off);
             DCarPlayBridge.onCarPlayAndroidLoaded();
             check(!DCarPlayBridge.climateAvailable() && !off.files.exists() && off.loads == 0,
                     "cp36: " + name + " leaves DiPO's package directory untouched");
@@ -681,7 +742,7 @@ public final class HostDCarPlayBridgeTest {
         Device other = new Device(fresh("cp36-other"));
         Files.delete(other.files.toPath());
         put(new File(other.proc, "self/cmdline"), "com.tcc.iap2server\0");
-        DCarPlayBridge.resetForTest(other);
+        RuntimeFixture.bridge(DCarPlayBridge.class, other);
         DCarPlayBridge.onCarPlayAndroidLoaded();
         check(!other.files.exists() && other.loads == 0, "cp36: another process never creates DiPO's files/");
 
@@ -691,7 +752,7 @@ public final class HostDCarPlayBridgeTest {
         Files.createDirectories(outside.toPath());
         Files.delete(linked.files.toPath());
         if (link(linked.files, outside)) {
-            DCarPlayBridge.resetForTest(linked);
+            RuntimeFixture.bridge(DCarPlayBridge.class, linked);
             DCarPlayBridge.onCarPlayAndroidLoaded();
             check(linked.loads == 0 && outside.list().length == 0 && linked.lastProp().endsWith("=0"),
                     "cp36: a symlinked files/ is refused");
@@ -701,14 +762,14 @@ public final class HostDCarPlayBridgeTest {
             Files.move(pkg.toPath(), moved.toPath());
             check(link(pkg, moved), "cp36: parent link");
             Files.delete(new File(moved, "files").toPath());
-            DCarPlayBridge.resetForTest(up);
+            RuntimeFixture.bridge(DCarPlayBridge.class, up);
             DCarPlayBridge.onCarPlayAndroidLoaded();
             check(up.loads == 0 && moved.list().length == 0, "cp36: a symlinked package directory is refused");
             Device dangling = new Device(fresh("cp36-dangling"));
             File nowhere = new File(dangling.files.getParentFile(), "nowhere");
             Files.delete(dangling.files.toPath());
             check(link(dangling.files, nowhere), "cp36: dangling link");
-            DCarPlayBridge.resetForTest(dangling);
+            RuntimeFixture.bridge(DCarPlayBridge.class, dangling);
             DCarPlayBridge.onCarPlayAndroidLoaded();
             check(dangling.loads == 0 && !nowhere.exists() && Files.isSymbolicLink(dangling.files.toPath()),
                     "cp36: a dangling files/ link is neither followed nor replaced");
@@ -724,20 +785,26 @@ public final class HostDCarPlayBridgeTest {
                 System.out.println("cp36 DCarPlayBridge files/: " + assertions + " checks");
                 return;
             }
+            if (args.length == 2 && args[0].equals("--stream-jni")) {
+                System.load(args[1]);
+                vsChannelKeys();
+                System.out.println("Bound VehicleState stream and layout contract: " + assertions + " checks");
+                return;
+            }
             nativeDeclarations();
-            vsChannelKeys();
             cleanBindAndRails();
+            missingPublication();
             keysAndPolicyBounds();
             streamAndUiSyncContract();
             deferredAndFailedBind();
             killSwitchesAndFuses();
             climateDisabledContract();
             cp36FilesDir();
-            System.out.println("DCarPlayBridge 23 JNI rows, rail split, <clinit> fuse, d.carplay publish, keys, stream AEAD, uiSync and frames: "
+            System.out.println("DCarPlayBridge 25 JNI rows, rail split, <clinit> fuse, d.carplay publish, keys, stream AEAD, uiSync and frames: "
                     + assertions + " checks");
         } finally {
-            DCarPlayBridge.setHostStreamEngine(null);
-            DCarPlayBridge.resetForTest(new DCarPlayBridge.Platform());
+            stream = null;
+            RuntimeFixture.bridge(DCarPlayBridge.class, new DCarPlayBridge.Platform());
         }
     }
 }

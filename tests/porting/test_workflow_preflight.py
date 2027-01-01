@@ -284,6 +284,7 @@ class WorkflowPreflightTest(unittest.TestCase):
             "toolchain/manager/app/AndroidManifest.xml",
             "toolchain/manager/app/res/values/strings.xml",
             "toolchain/manager/app/src/kr/danpung/manager/About.java",
+            "toolchain/manager/app/src/kr/danpung/manager/UpdateOffer.java",
         ):
             dst = fake / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -298,7 +299,14 @@ class WorkflowPreflightTest(unittest.TestCase):
             with self.subTest(tier=tier), patch.object(wp.fmt, "VERSION", "9.8.7-r6"):  # release.json만 올린 체크아웃
                 raised = wp.check_pins_consistency(fake, tier=tier)
                 self.assertEqual((raised["status"], sum("9.8.7-r6" in e for e in raised["errors"])), ("FAIL", 4))
-        for jar in ("DClimateBinder.jar", "DTbtBinder.jar"):
+        offer = fake / "toolchain/manager/app/src/kr/danpung/manager/UpdateOffer.java"
+        valid_offer = offer.read_bytes()
+        offer.write_bytes(b"int[] need = {0, 0, 0};")
+        invalid = wp.check_pins_consistency(fake, tier="fast-test")
+        self.assertEqual(invalid["status"], "FAIL")
+        self.assertTrue(any("NEMESIS" in error for error in invalid["errors"]))
+        offer.write_bytes(valid_offer)
+        for jar in ("DClimateBinder.jar", "DTbtBinder.jar", "DEvBinder.jar"):
             with self.subTest(jar=jar):
                 binder = fake / "packaging/runtime/dp-manager" / jar
                 valid_binder = binder.read_bytes()

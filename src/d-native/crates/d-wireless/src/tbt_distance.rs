@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CarPlay turn distance. Approval tokens, object identity and formatting stay in DiPO.
 //! Ages are measured on the same monotonic clock. No timer or global route state.
-const FRESH_MS: i64 = 10_000;
-const HOLD_MS: i64 = 180_000;
+pub(super) const FRESH_MS: i64 = 10_000;
+pub(super) const HOLD_MS: i64 = 180_000;
 const JUMP_M: i32 = 15;
 // 0..99,999,999 m fit below bit 27. Only a first rounded pair may seed a
 // higher display bound. The verified distance itself is still capped.

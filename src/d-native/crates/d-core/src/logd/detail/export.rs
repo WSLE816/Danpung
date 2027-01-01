@@ -219,7 +219,7 @@ fn typed_export(raw: &[u8], separator: Option<usize>, stamped: bool) -> Option<C
             .filter(|_| !raw.iter().any(|c| c.is_ascii_control() && *c != b'\t'))
         {
             let (clean_header, _) = scrub_probe_prefix(header);
-            return Some(Cow::Owned(cat(&[&clean_header, b": ", &verified_body])));
+            return Some(super::probe_line(raw, &clean_header, verified_body));
         }
         if records::lossless_probe_candidate(tag, body) {
             return Some(Cow::Borrowed(b"<WITHHELD>"));

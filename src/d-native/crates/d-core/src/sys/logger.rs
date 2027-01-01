@@ -463,16 +463,15 @@ impl Readers {
                     let id = *IDS.get(index).ok_or(io::ErrorKind::InvalidData)?;
                     if let Some((frame, header)) = ring.frame()? {
                         if let Some(entry) = decode(frame, header, id) {
-                            if matches!(
-                                entry.tag,
-                                b"linker"
-                                    | b"AndroidRuntime"
-                                    | b"libc"
-                                    | b"dalvikvm"
-                                    | b"DanpungNative"
-                                    | b"DanpungNativeEpoch"
-                                    | b"EV6AAC"
-                            ) {
+                            if crate::is_one_of(entry.tag, &[
+                                b"linker",
+                                b"AndroidRuntime",
+                                b"libc",
+                                b"dalvikvm",
+                                b"DanpungNative",
+                                b"DanpungNativeEpoch",
+                                b"EV6AAC",
+                            ]) {
                                 health(entry);
                             }
                             consume(entry);

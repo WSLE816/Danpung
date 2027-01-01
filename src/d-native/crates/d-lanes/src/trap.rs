@@ -126,7 +126,12 @@ fn send(op: i32, v: &mut [i32], now: i64) -> Option<i32> {
     let (args, mem) = v.split_first_chunk_mut::<9>()?;
     let mut s = Sender::get(&mut mem.iter())?;
     let result = match op {
-        OUTPUT => s.output(args[0], args[1], args[2], args[3], now),
+        OUTPUT => {
+            let result = s.output(args[0], args[1], args[2], args[3], now);
+            let sequence = mem.get_mut(14)?;
+            *sequence = if (1..99_999_999).contains(sequence) { sequence.wrapping_add(1) } else { 1 };
+            result
+        }
         STEP => {
             let key = if args[2] != 0 {
                 Some(args.get(4..)?.try_into().ok()?)
@@ -199,7 +204,8 @@ impl Lease {
         self.until != 0 && now >= self.stamp && now < self.until
     }
     fn accepts(&self, i: &Request) -> bool {
-        if i.stamp < 0
+        if !matches!(i.path, 1 | 2)
+            || i.stamp < 0
             || !(0..LEASE_MS).contains(&i.now.saturating_sub(i.stamp))
             || i.on(SAME) && (i.stamp < self.stamp || self.until == 0 && i.stamp == self.stamp)
         {
@@ -378,8 +384,75 @@ fn mirror(op: i32, v: &mut [i32], now: i64, at: i64) -> Option<i32> {
     Some(result)
 }
 
+// Form the exact OEM traffic record at the same boundary as the lease
+// decision. An empty action carries no record. Never touch the stock copy.
+const WARN_DISTANCE: i32 = 8;
+const WARN_RELEASE: i32 = 9;
+const BAR_INDEX: usize = 11;
+const SAMPLE: i32 = 1;
+
+fn materialize(row: &mut [i32], event: i64, bar: i64) -> Option<i32> {
+    let (sample, fields) = row.split_first_mut()?;
+    let record: &mut [i32;22] = fields.try_into().ok()?;
+    let flags = *sample;
+    *sample = i32::try_from(event).ok()?;
+    if bar < 0 && flags & RESTORE == 0 { return Some(1); }
+    if flags & SAMPLE == 0 {
+        record.fill(0);
+        record[2] = 3; // no speed alarm, even before the first OEM record
+    }
+    if bar >= 0 { record[BAR_INDEX] = i32::try_from(bar).ok()?; }
+    Some(23)
+}
+
+// 1 sends, 2 probes the live owner, 4 rebuilds from the latest OEM record,
+// 8 identifies a camera release/refresh. Newer stock always wins a release.
+fn output_plan(row: &[i32], changed: i64) -> Option<i32> {
+    let [event, rest @ ..] = row else { return None };
+    if rest.len() != 22 || !matches!(changed,0|1) { return None; }
+    Some(match *event {
+        WARN_RELEASE if changed != 0 => 0,
+        WARN_RELEASE | WARN_DISTANCE => 1 | 4 | 8,
+        EV_ON | EV_BAR => 1 | 2 | ((changed as i32) << 2),
+        _ => 1 | ((changed as i32) << 2),
+    })
+}
+
+// The VM rechecks the exact packet identity across the cluster getter
+// and the Binder call. A stale failure can't revoke the new bar's restore.
+// At most three follow-up sends may reconcile a newer stock observation.
+fn receipt(row: &[i32], facts: i64, stage: i64) -> Option<i32> {
+    const CHANGED: i64 = 1;
+    const REPLACED: i64 = 2;
+    const SENT: i64 = 4;
+    const RESET_BAR: i32 = 16;
+    const RESET_WARNING: i32 = 32;
+    if row.len() != 23 || facts & !7 != 0 || !(0..=5).contains(&stage) {
+        return None;
+    }
+    if facts & REPLACED != 0 {
+        return Some(0);
+    }
+    let changed = facts & CHANGED != 0;
+    match stage {
+        0 => output_plan(row,facts),
+        1 if facts & SENT != 0 => Some(1),
+        1 if !changed => {
+            let extra = if matches!(row.first(),Some(&WARN_DISTANCE | &WARN_RELEASE)) {
+                RESET_WARNING
+            } else { 0 };
+            Some(RESET_BAR | extra)
+        }
+        2..=4 if changed => Some(4),
+        _ => Some(0),
+    }
+}
+
+#[inline(never)]
 pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64, aux: i64) -> Option<i32> {
     match op {
+        206 => materialize(v,now,aux),
+        207 => receipt(v,now,aux),
         OUTPUT..=DUE => send(op, v, now),
         CHECK..=DELAY => navi(op, v, now, aux),
         MIRROR | READ => mirror(op, v, now, aux),
@@ -395,6 +468,52 @@ pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64, aux: i64) -> Option<i32
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn actuator_never_uses_an_expired_release_or_turn_on_a_stale_lease() {
+        let mut stock=[37;23];
+        for flags in 0..4 {
+            for bar in [-1,0,1,95] {
+                stock.fill(37);
+                stock[0]=flags;
+                let size=materialize(&mut stock,2,bar).unwrap();
+                assert_eq!(size,if bar<0 && flags&2==0 {1} else {23});
+                if size>1 {
+                    for (i,&field) in stock[1..].iter().enumerate() {
+                        let before=if flags&1!=0 {37} else if i==2 {3} else {0};
+                        assert_eq!(field, if i==11 && bar>=0 {bar as i32} else {before});
+                    }
+                }
+            }
+        }
+        assert_eq!(output_plan(&stock,0), Some(3));
+        assert_eq!(output_plan(&stock,1), Some(7));
+        stock[0]=WARN_DISTANCE;
+        assert_eq!(output_plan(&stock,1), Some(13));
+        stock[0]=WARN_RELEASE;
+        assert_eq!(output_plan(&stock,0), Some(13));
+        assert_eq!(output_plan(&stock,1), Some(0));
+        assert!(output_plan(&stock[1..],0).is_none());
+    }
+    #[test]
+    fn an_obsolete_failure_never_resets_a_newer_strip() {
+        for event in [EV_ON,EV_BAR,WARN_RELEASE,WARN_DISTANCE] {
+            let mut row=[0;23];
+            row[0]=event;
+            for stage in 0..=5 {
+                for outcome in 0..=7 {
+                    if outcome & 2 != 0 { assert_eq!(receipt(&row,outcome,stage),Some(0)); }
+                }
+            }
+            let failed=if matches!(event,WARN_RELEASE|WARN_DISTANCE) {48} else {16};
+            assert_eq!(receipt(&row,0,1),Some(failed));
+            assert_eq!(receipt(&row,1,1),Some(0));
+            assert_eq!(receipt(&row,4,1),Some(1));
+            for round in 0..=3 {
+                assert_eq!(receipt(&row,1,2+round),Some(if round<3 {4} else {0}));
+                assert_eq!(receipt(&row,0,2+round),Some(0));
+            }
+        }
+    }
     #[test]
     fn renewal_checks_a_settled_identity_only() {
         let mut s = Sender::default();

@@ -131,8 +131,33 @@ public final class HostTunnelDistanceTest {
         check(!a.terminal() && a.left() == 55 && a.moved() == 0);
     }
 
+    private static void replay() {
+        long epoch = (1L << 32) - 750;
+        int[] history = new int[56];
+        for (int i = 0; i < 9; i++) {
+            history[0] = 24;
+            history[1] = i == 7 ? 1 : 0;
+            check(DLanesBridge.guidance(10, history, epoch + 150 * i, 0) == 1);
+        }
+        DanpungTunnelDistance tunnel = new DanpungTunnelDistance(), near = new DanpungTunnelDistance();
+        tunnel.start(100, epoch);
+        near.start(200, epoch);
+        check(tunnel.replay(14, history, 0, epoch + 1050) == 1);
+        check(tunnel.left() == 96 && tunnel.moved() == 4);
+        check(near.replay(15, history, epoch + 450, epoch + 1200) == -1);
+        check(near.left() == 198 && near.moved() == 2);
+        check(tunnel.replay(14, history, 0, epoch + 1200) == 0);
+        check(tunnel.left() == 95 && near.left() == 198);
+        history[7] = 6;
+        check(near.replay(15, history, 0, epoch + 1200) == -1 && near.terminal());
+        history[7] = 3;
+        check(near.replay(15, history, 0, epoch + 1200) == -1 && near.terminal());
+        check(near.mode(epoch + 1200) == DanpungTunnelDistance.CANCEL);
+    }
+
     public static void main(String[] args) {
         frames();
+        replay();
         irregular();
         failure();
         queued();

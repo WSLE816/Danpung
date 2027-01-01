@@ -3,7 +3,6 @@ package kr.danpung.dclimate;
 
 import android.app.ActivityManager;
 import android.content.ComponentName;
-import android.media.AudioManager;
 import android.os.IBinder;
 import android.os.Parcel;
 import java.lang.reflect.Method;
@@ -18,9 +17,6 @@ class DClimateOem {
         "com.hkmc.micom.ISystemService", "com.hkmc.mode.IModeManager", "com.hkmc.pgs.IPgsService",
         "com.hkmc.regulation.IRegulationManager", DClimateCarApi.VR };
     static final int[] NO_ARGS = new int[0];
-    private static final int FRONT_DRIVER_ONLY = 24, FRONT_DRIVER_C = 28;
-    private static final int FRONT_PASSENGER_C = 29, FRONT_PASSENGER_F = 31;
-    private static final long MOVING_OPS = 0x1fffffffeL;
 
     final int[] codes = new int[DClimateProtocol.METHODS.length];
     final long abi;
@@ -60,24 +56,24 @@ class DClimateOem {
 
     int invoke(IBinder b, int index, int[] args) throws Exception {
         DClimateProtocol.Method m = DClimateProtocol.METHODS[index];
-        return transaction(b, m.service, codes[index], m.result, args);
+        return transaction(b, INTERFACES[m.service], codes[index], m.result, args);
     }
 
     private static int optionalFlag(IBinder b, int code) {
         if (code <= 0) return -1;
-        try { return transaction(b, 1, code, 'Z', NO_ARGS); }
+        try { return transaction(b, INTERFACES[1], code, 'Z', NO_ARGS); }
         catch (Exception unavailable) { return -1; }
     }
 
-    private static int transaction(IBinder b, int service, int code, char result, int[] args) throws Exception {
+    static int transaction(IBinder b, String iface, int code, char result, int[] args) throws Exception {
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
-            data.writeInterfaceToken(INTERFACES[service]);
+            data.writeInterfaceToken(iface);
             for (int arg : args) data.writeInt(arg);
             if (!b.transact(code, data, reply, 0)) throw new IllegalStateException("transact");
             reply.readException();
             if (result == 'V') return 0;
-            if (reply.dataAvail() < 4) throw new IllegalStateException("short reply");
+            if (reply.dataAvail() != 4) throw new IllegalStateException("scalar reply");
             if (result == 'F') return Float.floatToRawIntBits(reply.readFloat());
             int v = reply.readInt();
             if (result == 'Z' && v != 0 && v != 1) throw new IllegalStateException("boolean");
@@ -129,79 +125,35 @@ class DClimateOem {
                 && "com.google.android.projection.sink.ui.MainActivity".equals(top.getClassName());
     }
 
-    // CALL에는 원래 DCC4 op가 없다. 같은 OEM 명령을 생성하는 모든 op의 비트를 요구한다.
-    // 후속 정책에서 일부 op가 금지되면 동일 OEM 명령을 통한 우회도 허용되지 않는다.
     static long ops(int id, int[] args) {
-        if (id == 0x0104) {
-            switch (args[0]) {
-                case 2: return bits(1, 2, 20);
-                case 5: return bits(3, 4, 19, 22);
-                case 6: return bits(15, 27);
-                case 8: return bits(12);
-                case 9: return bits(11);
-                case 10: return bits(13);
-                case 11: return bits(14);
-                case 22: return bits(16);
-                default: return 0;
-            }
-        }
-        if (id == 0x0105) {
-            switch (args[0]) {
-                case FRONT_DRIVER_ONLY: return bits(17);
-                case FRONT_DRIVER_C: return bits(1, 2, 20);
-                case FRONT_PASSENGER_C:
-                case FRONT_PASSENGER_F: return bits(9, 10, 21);
-                default: return 0;
-            }
-        }
-        if (id >= 0x0309 && id <= 0x030c) return seat(id - 0x0309);
-        // B-CAN 앞좌석 VR 단수 명령과 4좌석 요청(-1은 그 좌석을 바꾸지 않는다)도 같은 좌석 op를 요구한다.
-        if (id == 0x0803 || id == 0x0804) return seat(id - 0x0803);
-        if (id == 0x020a) {
-            long mask = 0;
-            for (int i = 0; i < 4 && i < args.length; i++) if (args[i] != -1) mask |= seat(i);
-            return mask;
-        }
-        if (id == 0x020b) {
-            if (args.length < 8 || args[0] != 3 || args[1] != 3 || args[2] != 3 || args[7] != 3) return 0;
-            long mask = 0;
-            for (int i = 0; i < 4; i++) {
-                int v = args[3 + i];
-                if (v != 0xF && v != -1) mask |= seat(i);
-            }
-            return mask;
-        }
-        if (id == 0x0801) return bits(18);
-        if (id == 0x0802) return bits(32);
-        return 0;
-    }
-
-    private static long seat(int index) {
-        return bits(5 + index, 23 + index, 28 + index);
-    }
-
-    private static long bits(int... values) {
-        long mask = 0;
-        for (int v : values) mask |= 1L << v;
-        return mask;
+        long mask = DClimateProtocol.operations(id,args);
+        return mask>0 ? mask : 0;
     }
 
     boolean allows(DClimateProtocol.Call call) {
         try {
-            if (readSafety(0x0501) != 0 || readSafety(0x0601) != 0) return false;
+            long mask = ops(DClimateProtocol.METHODS[call.index].id,call.args);
+            if (mask==0) return false;
+            int[] s = new int[12];
+            s[0] = readSafety(0x0501);
+            s[1] = readSafety(0x0601);
             Object audio = audio();
-            if (audio == null || mode(audio) != AudioManager.MODE_NORMAL || sco(audio)) return false;
-            if (call.role == DClimateProtocol.CP) return true;
-            if (call.role != DClimateProtocol.AA || !aaEnabled() || !projectionForeground()) return false;
-            int gearP = readSafety(0x0401);
-            int speed = readSafety(0x0402);
-            int regulation = readSafety(0x0701);
-            if ((gearP != 0 && gearP != 1) || speed < 0 || speed >= 511
-                    || (regulation != 0 && regulation != 1)) return false;
-            long ops = ops(DClimateProtocol.METHODS[call.index].id, call.args);
-            if (ops == 0) return false;
-            if (gearP == 1 && speed == 0 && regulation == 0) return true;
-            return krRegion() && (ops & MOVING_OPS) == ops;
+            if (audio==null) return false;
+            s[2] = mode(audio);
+            s[3] = sco(audio)?1:0;
+            int request = DClimateProtocol.gate(7,call.role,s,mask);
+            if (request==2) {
+                s[4] = aaEnabled()?1:0;
+                s[5] = projectionForeground()?1:0;
+                s[6] = readSafety(0x0401);
+                s[7] = readSafety(0x0402);
+                s[8] = readSafety(0x0701);
+                s[9] = krRegion()?1:0;
+            } else if (request!=3) return false;
+            // A camera can take the screen during a blocking audio or role query.
+            s[10] = readSafety(0x0501);
+            s[11] = readSafety(0x0601);
+            return DClimateProtocol.gate(8,call.role,s,mask)==1;
         } catch (Throwable unavailable) {
             return false;
         }

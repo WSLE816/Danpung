@@ -34,8 +34,12 @@ public final class ClimateReactionTest {
         checks++;
     }
 
-    public static final class Clear {
-        byte[] seal(byte[] plain) { return plain; }
+    private static final class Clear extends VsChannel.Writer {
+        Clear(Socket sock, OutputStream os, VehicleState session) { super(sock, os, 0, session); }
+        @Override synchronized void send(byte[] p) throws java.io.IOException {
+            os.write(p);
+            session.noteTx();
+        }
     }
 
     private static final class Told {
@@ -97,10 +101,10 @@ public final class ClimateReactionTest {
             for (int i = 0; i < 2; i++) {
                 lanes[i] = new VsChannel(i, null, session.out, state, lanes);
                 lanes[i].current = new Socket();
-                writer.set(lanes[i], new VsChannel.Writer(lanes[i].current, new OutputStream() {
+                writer.set(lanes[i], new Clear(lanes[i].current, new OutputStream() {
                     public void write(int b) { throw new AssertionError(); }
                     public void write(byte[] frame) { shown(frame); }
-                }, new Clear(), session));
+                }, session));
             }
             state[0] = session;
             client.lanes = lanes;

@@ -7,7 +7,7 @@
     return-void
 
     :danpung_rich_go_t
-    invoke-static/range {p0 .. p5}, Lkr/danpung/DanpungTurn;->in(Ljava/lang/Object;Ljava/lang/String;IIII)Z
+    invoke-static/range {p0 .. p5}, Lkr/danpung/DanpungTurn;->onGpmTurn(Ljava/lang/Object;Ljava/lang/String;IIII)Z
 
     move-result v0
 

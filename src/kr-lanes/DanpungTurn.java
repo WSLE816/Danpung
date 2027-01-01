@@ -17,12 +17,11 @@ public final class DanpungTurn {
     private static final String[] roads = new String[4];
     private static final ThreadLocal<Boolean> REPLAY = new ThreadLocal<Boolean>();
     private static Method turnM, distM;
-    private static int seq;
-    private static long statAt;
+    private static final int[] reportAt = new int[2];
     static boolean broken, arrivalOnEnd;
     static int emittedEvent = -1, emittedSide, emittedMeters = -1, emittedType, tunnelMeters = -1;
     // A delayed list draw can follow a reroute. Keep its side until the next symbol.
-    private static int exitSide;
+    private static volatile int exitSide;
 
     private DanpungTurn() { }
     private static long now() { return SystemClock.elapsedRealtime(); }
@@ -52,10 +51,8 @@ public final class DanpungTurn {
 
         void transition(long time) {
             int[] v = action;
-            if (v[5] != 0) log("flip ts=" + time + " from=" + hex(v[5]) + " to=" + hex(v[1])
-                    + " src=" + (char)v[6] + "->" + (char)v[4] + " dnear=" + v[7] + " dfar=" + v[8]);
-            if (v[10] == 1) log("arm ts=" + time);
-            if (v[10] > 1) log("disarm ts=" + time + " why=" + (v[10] == 2 ? "noflip" : v[10] == 3 ? "starve" : "nofresh"));
+            if (v[5] != 0) record(1,time,v,0,0,0,0);
+            if (v[10] > 0) record(2,time,v,0,0,0,0);
         }
 
         void replay(Object manager) {
@@ -72,7 +69,7 @@ public final class DanpungTurn {
                     if (v[12] != 0) distM.invoke(manager, v[17], v[18], v[19]);
                 } finally { REPLAY.set(Boolean.FALSE); }
                 synchronized (state) { DanpungAaLink.turn(REPLAYED, state, now(), v[20]); }
-                log("replay sig=" + hex(v[20]) + " m=" + v[17]);
+                record(3,0,v,0,0,0,0);
             } catch (Throwable e) {
                 long t = now();
                 int result;
@@ -92,12 +89,16 @@ public final class DanpungTurn {
         }
     }
 
-    public static boolean in(Object mgr, String road, int side, int ev, int ang, int num) {
+    private static void emitted(Object manager, int side, int event) {
+        noteEmitted(event, side, DanpungAaLink.turnType(manager, event, side));
+        DanpungAaLink.turnPassed(manager, side, event);
+    }
+
+    public static boolean onGpmTurn(Object mgr, String road, int side, int ev, int ang, int num) {
         if (broken) { DanpungAaLink.turnPassed(mgr, side, ev); return true; }
         try {
             if (Boolean.TRUE.equals(REPLAY.get())) {
-                noteEmitted(ev, side, DanpungAaLink.turnType(mgr, ev, side));
-                DanpungAaLink.turnPassed(mgr, side, ev);
+                emitted(mgr, side, ev);
                 commit(now(), ev, side, 2);
                 return true;
             }
@@ -106,10 +107,7 @@ public final class DanpungTurn {
                     ev < 0x20 && DanpungAaLink.currentMain(mgr, ev, side), road);
             int[] v = callback.action;
             if (v == null) {
-                if (ev < 0x20) {
-                    noteEmitted(ev, side, DanpungAaLink.turnType(mgr, ev, side));
-                    DanpungAaLink.turnPassed(mgr, side, ev);
-                }
+                if (ev < 0x20) emitted(mgr, side, ev);
                 return ev != EV_DUMP || DanpungLog.on();
             }
             if (v[0] == 2) return DanpungLog.on();
@@ -117,13 +115,10 @@ public final class DanpungTurn {
             callback.transition(t);
             boolean pass = v[0] == 1;
             if (pass) {
-                noteEmitted(ev, side, DanpungAaLink.turnType(mgr, ev, side));
-                DanpungAaLink.turnPassed(mgr, side, ev);
+                emitted(mgr, side, ev);
                 commit(t, ev, side, 1);
             } else callback.replay(mgr);
-            log("turn ts=" + t + " seq=" + (++seq) + " b=" + (char)v[3] + " src=" + (char)v[4] + " ev=" + ev + " side=" + side
-                    + " ang=" + ang + " num=" + num + " act=" + (pass ? "pass" : "drop")
-                    + " arm=" + v[9] + " sig=" + hex(v[1]));
+            record(4,t,v,ev,side,ang,num);
             return pass;
         } catch (Throwable e) {
             fail(e);
@@ -153,10 +148,7 @@ public final class DanpungTurn {
                 commit(t, 0, 0, 0);
                 DanpungAaLink.distancePassed(mgr, meters);
             } else callback.replay(mgr);
-            String how = v[21] == 1 ? "pair" : v[21] == 2 ? "pair-new" : v[21] == 3 ? "cont" : "none";
-            log("dist ts=" + t + " seq=" + (++seq) + " b=" + (char)v[3] + " src=" + (char)v[4] + " m=" + meters + " unit=" + unit
-                    + " sig=" + (v[1] == 0 ? "-" : hex(v[1])) + " act=" + (pass ? "pass" : "drop")
-                    + " attr=" + how + " d=" + (v[21] == 3 ? String.valueOf(v[22]) : "-"));
+            record(5,t,v,meters,unit,0,0);
             return pass;
         } catch (Throwable e) {
             fail(e);
@@ -164,10 +156,12 @@ public final class DanpungTurn {
         }
     }
 
-    static int[] owner() {
-        if (broken) return null;
+    static boolean copyOwner(int[] target, int offset) {
+        if (broken) return false;
         synchronized (state) {
-            return DanpungAaLink.turn(OWNER, state, now(), 0) == 1 ? Arrays.copyOf(state, 3) : null;
+            if (DanpungAaLink.turn(OWNER, state, now(), 0) != 1) return false;
+            System.arraycopy(state, 0, target, offset, 3);
+            return true;
         }
     }
 
@@ -187,17 +181,19 @@ public final class DanpungTurn {
 
     static void noteEmitted(int event, int side, int type) {
         synchronized (DanpungLane.class) {
-            if (event != emittedEvent || side != emittedSide) emittedMeters = -1;
+            int[] stamp = {event, side, type, emittedEvent, emittedSide, emittedMeters};
+            boolean live = DLanesBridge.guidance(EXIT, stamp, 0, 0) == 1;
+            emittedMeters = live ? stamp[5] : -1;
             emittedEvent = event;
             emittedSide = side;
             emittedType = type;
-            exitSide = DLanesBridge.guidance(EXIT, new int[]{event, type, 0}, 0, 0) == 1 ? side : 0;
+            exitSide = live ? stamp[4] : 0;
         }
     }
 
     public static int hudIcon(int icon, int event, int side, int angle) {
         int[] v = {icon, event, side, angle, exitSide};
-        if (DLanesBridge.guidance(HUD, v, 0, 0) != 1) return icon;
+        if (DLanesBridge.guidance(HUD, v, 0, DanpungStandard.simpleFork() ? 1 : 0) != 1) return icon;
         return v[0] != v[1] && DanpungProjectionNight.registeredAx1() ? v[1] : v[0];
     }
 
@@ -228,19 +224,10 @@ public final class DanpungTurn {
         if (result == 1) log("disarm ts=" + t + " why=" + why);
         emittedEvent = -1;
         emittedSide = 0;
-        emittedMeters = -1;
+        emittedMeters = tunnelMeters = -1;
         emittedType = 0;
         arrivalOnEnd = false;
         DanpungStandard.releaseHold();
-    }
-
-    static void resetForTest() {
-        broken = false;
-        exitSide = 0;
-        reset("test");
-        synchronized (state) { Arrays.fill(state, 0); }
-        seq = 0; statAt = 0;
-        turnM = null; distM = null;
     }
 
     private static void fail(Throwable e) {
@@ -249,27 +236,25 @@ public final class DanpungTurn {
         DanpungLane.note("aa", "turn split disabled: " + e);
     }
 
-    private static String hex(int v) {
-        String s = Integer.toHexString(v);
-        while (s.length() < 8) s = "0" + s;
-        return s;
+    private static void record(int kind, long t, int[] values, int a, int b, int c, int d) {
+        if (!DanpungLog.on()) return;
+        int[] row = Arrays.copyOf(values,128);
+        row[24] = a; row[25] = b; row[26] = c; row[27] = d;
+        String line = DLanesBridge.line(163,row,t,kind);
+        if (line != null) log(line);
     }
 
     private static void log(String line) {
         if (!DanpungLog.on()) return;
         DanpungLane.note("aa", line);
         long t = now();
-        if (statAt == 0) statAt = t;
-        if (t - statAt < 60000L) return;
         int[] v;
         synchronized (state) {
-            if (DanpungAaLink.turn(REPORT, state, t, 0) != 1) return;
-            v = Arrays.copyOf(state, 10);
+            if (DLanesBridge.guidance(164,reportAt,t,0) != 1
+                    || DanpungAaLink.turn(REPORT, state, t, 0) != 1) return;
+            v = Arrays.copyOf(state,128);
         }
-        long armed = ((long)v[9] << 32) | (v[8] & 0xffffffffL);
-        DanpungLane.note("aa", "turnstat n_N=" + v[0] + " n_L=" + v[1] + " flips=" + v[2] + " armed_s=" + armed / 1000L
-                + " drops=" + v[3] + " replays=" + v[4] + " attr_pair=" + v[5] + " attr_cont=" + v[6]
-                + " attr_none=" + v[7]);
-        statAt = t;
+        String report = DLanesBridge.line(163,v,t,6);
+        if (report != null) DanpungLane.note("aa",report);
     }
 }

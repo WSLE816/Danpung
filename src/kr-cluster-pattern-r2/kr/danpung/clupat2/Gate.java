@@ -6,14 +6,7 @@ final class Gate {
     static final int READ_ERROR = -2;
 
     static final int OK = 0;
-    static final int NOT_PARKED = 1;
-    static final int AA_ACTIVE = 2;
-    static final int CP_ACTIVE = 3;
     static final int UNREADABLE = 4;
-
-    static final int GPM_ATTACHED = 3;
-    static final int DIPO_INITIALIZED = 2;
-    static final int DIPO_ACTIVATED = 4;
 
     static final String DIPO = "android.dipo.IDiPOManager";
 
@@ -30,31 +23,16 @@ final class Gate {
     }
 
     static Gate read() {
+        int gpm = value("gpm", "com.hkmc.gpm.IGpmInterfaces", "getGpmStatus");
+        int dipo = value("dipo", DIPO, "getDiPOConnectStatus");
+        int cps = value("dipo", DIPO, "getCurrentDiPOStat");
         return new Gate(value("com.hkmc.micom.system", "com.hkmc.micom.ISystemService", "getGearPStatus"),
-                value("gpm", "com.hkmc.gpm.IGpmInterfaces", "getGpmStatus"),
-                value("dipo", DIPO, "getDiPOConnectStatus"),
-                value("dipo", DIPO, "getCurrentDiPOStat"));
+                gpm, dipo, cps);
     }
 
-    /** First refusal reason. A gear that does not read exactly 1 is never parked, ABSENT included. */
     int reason() {
-        if (gear == READ_ERROR || gpm == READ_ERROR || dipo == READ_ERROR || cps == READ_ERROR) {
-            return UNREADABLE;
-        }
-        if (gear != 1) {
-            return NOT_PARKED;
-        }
-        if (gpm >= GPM_ATTACHED) {
-            return AA_ACTIVE;
-        }
-        if ((dipo >= DIPO_INITIALIZED && dipo <= DIPO_ACTIVATED) || cps > 0) {
-            return CP_ACTIVE;
-        }
-        return OK;
-    }
-
-    String values() {
-        return "gear=" + gear + " gpm=" + gpm + " dipo=" + dipo + " cps=" + cps;
+        int code = kr.danpung.usbexisting.WirelessPolicy.decide(700, gear, gpm, dipo, cps, 0, 0);
+        return code < 0 ? UNREADABLE : code;
     }
 
     private static int value(String name, String iface, String method) {

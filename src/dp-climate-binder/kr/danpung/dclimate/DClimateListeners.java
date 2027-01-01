@@ -19,11 +19,12 @@ import java.util.concurrent.atomic.AtomicReference;
 final class DClimateListeners {
     // KitKat Binder 트랜잭션 버퍼의 최대 크기. 요청 가능한 유효 길이에 대해서만 할당한다.
     static final int MAX_OUT_BYTES = 1024 * 1024;
-    static boolean isOutArray(int code) { return code == 0x25 || code == 0x27; }
+    static boolean isOutArray(int code) { return DClimateProtocol.callback(code,null,2) == 1; }
     interface OutReply { void success(byte[] bytes); }
 
     static void replyOutArray(int length, OutReply reply) {
-        reply.success(length >= 0 && length <= MAX_OUT_BYTES ? new byte[length] : null);
+        int size = DClimateProtocol.arrayLength(length);
+        reply.success(size < 0 ? null : new byte[size]);
     }
 
     static final String[] BCM_EVENTS = {
@@ -31,7 +32,6 @@ final class DClimateListeners {
         "onDrvSeatHeaterStatusChanged", "onAstSeatHeaterStatusChanged", "onRLSeatHeaterStatusChanged",
         "onRRSeatHeaterStatusChanged"
     };
-    static final int[] BCM_COUNTS = {2, 4, 4, 1, 1, 1, 1};
 
     // DatcStatus exposes its values through methods on V039 and V040. The
     // driver's distribution is getModeDrive(), not the one-bit vent option.
@@ -77,7 +77,6 @@ final class DClimateListeners {
     }
 
     static class Slot {
-        private static final int[] HEATING_REPLAY_MS = {2000, 5000, 12000, 25000, 60000, 120000};
         final int service;
         final AtomicReference<IBinder> owner = new AtomicReference<IBinder>();
         private final byte[][] latest;
@@ -88,7 +87,7 @@ final class DClimateListeners {
         // 서비스 관리자에서 A→B→A로 전환되더라도 살아 있는 A에는 기존 리스너가 남는다.
         // 모호한 transact 실패도 재등록하지 않도록 호출 전에 이 표에 기록한다.
         private final IdentityHashMap<IBinder, Registration> registered = new IdentityHashMap<IBinder, Registration>();
-        static final class Registration { IBinder callback, token; boolean confirmed; }
+        static final class Registration { IBinder callback, token; volatile boolean confirmed; }
         private boolean live;
         private int[] heating;
         private int heatingAttempt;
@@ -100,11 +99,10 @@ final class DClimateListeners {
             this.service = service;
             latest = new byte[service == 1 ? 5 : 7][];
             String iface = service == 1 ? DClimateCarApi.DATC_LISTENER : DClimateCarApi.BCM_LISTENER;
-            String required = service == 1 ? DClimateCarApi.DATC_LISTENER_PRINT : DClimateCarApi.BCM_LISTENER_PRINT;
             String register = service == 1 ? "registerDATCListener" : "registerBCMListener";
             String unregister = service == 1 ? "unregisterDATCListener" : "unregisterBCMListener";
             String listenerSig = "(L" + iface.replace('.', '/') + ";Landroid/os/IBinder;)V";
-            boolean matched = required.equals(DClimateCarApi.fingerprint(iface));
+            boolean matched = DClimateCarApi.listener(service, iface);
             registerCode = matched ? DClimateCarApi.code(DClimateOem.INTERFACES[service], register, listenerSig) : -1;
             unregisterCode = matched ? DClimateCarApi.code(DClimateOem.INTERFACES[service], unregister, listenerSig) : -1;
             if (service == 1) {
@@ -115,7 +113,7 @@ final class DClimateListeners {
             } else {
                 events = new int[BCM_EVENTS.length];
                 for (int i = 0; i < events.length; i++) {
-                    int count = BCM_COUNTS[i];
+                    int count = DClimateProtocol.words(0x201+i,Integer.MAX_VALUE);
                     String sig = count == 4 ? "(IIII)V" : count == 2 ? "(II)V" : "(I)V";
                     events[i] = DClimateCarApi.code(iface, BCM_EVENTS[i], sig);
                 }
@@ -138,16 +136,13 @@ final class DClimateListeners {
             latest[(kind & 255) - 1] = DClimateProtocol.event(kind, values);
             if (kind == 0x0201) {
                 heating = values;
-                if (wheelKnown(values[0]) && rearKnown(values[1])) heatingAttempt = HEATING_REPLAY_MS.length;
+                heatingAttempt = DClimateProtocol.heatingAttempt(heatingAttempt, values, 0);
             }
             // The OEM service waits for this Binder thread. A full queue already holds a CALL,
             // and the serving thread looks at the events after it.
             Queue<byte[]> serving = wake;
-            if (serving != null) serving.offer(DClimateBinderMain.WAKE);
+            if (serving != null && listening()) serving.offer(DClimateBinderMain.WAKE);
         }
-
-        private static boolean wheelKnown(int v) { return v >= 0 && v <= 2; }
-        private static boolean rearKnown(int v) { return v == 0 || v == 1; }
 
         // A bulk BCM boot response fills the cache without publishing the two heating values.
         // A fresh listener gets a synchronous snapshot. Re-registering the primary is a no-op.
@@ -156,11 +151,10 @@ final class DClimateListeners {
             final IBinder.DeathRecipient generation;
             final int[] before;
             synchronized (this) {
-                if (service != 2 || pendingDetach != null || !listening()
-                        || heatingAttempt == HEATING_REPLAY_MS.length
-                        || elapsed < HEATING_REPLAY_MS[heatingAttempt]) return;
-                do { heatingAttempt++; } while (heatingAttempt < HEATING_REPLAY_MS.length
-                        && elapsed >= HEATING_REPLAY_MS[heatingAttempt]);
+                if (service != 2 || pendingDetach != null || !listening()) return;
+                int next = DClimateProtocol.heatingAttempt(heatingAttempt, heating, elapsed);
+                if (next <= heatingAttempt) return;
+                heatingAttempt = next;
                 source = owner.get();
                 generation = death;
                 before = heating;
@@ -179,16 +173,16 @@ final class DClimateListeners {
             if (pair == null || pendingDetach != null || !source.isBinderAlive()) return;
             synchronized (this) {
                 if (!live || owner.get() != source || death != generation || heating != before) return;
-                int wheel = before == null ? -1 : before[0];
-                int rear = before == null ? -1 : before[1];
-                boolean fillWheel = !wheelKnown(wheel) && wheelKnown(pair[0]);
-                boolean fillRear = !rearKnown(rear) && rearKnown(pair[1]);
-                if (fillWheel || fillRear) event(source, 0x0201,
-                        new int[] {fillWheel ? pair[0] : wheel, fillRear ? pair[1] : rear});
+                int[] merged = DClimateProtocol.fillHeating(before, pair);
+                if (merged != null) event(source, 0x0201, merged);
             }
         }
 
-        synchronized byte[][] snapshot() { return latest.clone(); }
+        // A service may send its initial values synchronously, then fail
+        // registration. Buffer them, but publish only when the call succeeded.
+        synchronized byte[][] snapshot() {
+            return listening() ? latest.clone() : new byte[latest.length][];
+        }
 
         synchronized boolean listening() {
             Registration registration = registered.get(owner.get());
@@ -281,29 +275,23 @@ final class DClimateListeners {
             if (registerCode <= 0 || unregisterCode <= 0) return;
             registration.callback = new Callback(this, next);
             registration.token = new Binder();
-            Parcel data = Parcel.obtain(), reply = Parcel.obtain();
-            try {
-                data.writeInterfaceToken(DClimateOem.INTERFACES[service]);
-                data.writeStrongBinder(registration.callback);
-                data.writeStrongBinder(registration.token);
-                if (!next.transact(registerCode, data, reply, 0)) throw new IllegalStateException("register");
-                reply.readException();
-                registration.confirmed = true;
-            } finally {
-                data.recycle();
-                reply.recycle();
-            }
+            subscription(next, registerCode, registration);
+            registration.confirmed = true;
         }
 
         void unregister(IBinder binder, Registration registration) throws Exception {
             if (unregisterCode <= 0 || binder == null || registration == null
                     || registration.callback == null || registration.token == null) return;
+            subscription(binder, unregisterCode, registration);
+        }
+
+        private void subscription(IBinder binder, int code, Registration registration) throws Exception {
             Parcel data = Parcel.obtain(), reply = Parcel.obtain();
             try {
                 data.writeInterfaceToken(DClimateOem.INTERFACES[service]);
                 data.writeStrongBinder(registration.callback);
                 data.writeStrongBinder(registration.token);
-                if (!binder.transact(unregisterCode, data, reply, 0)) throw new IllegalStateException("unregister");
+                if (!binder.transact(code, data, reply, 0)) throw new IllegalStateException("subscription");
                 reply.readException();
             } finally {
                 data.recycle();
@@ -330,8 +318,9 @@ final class DClimateListeners {
                 if (reply != null) reply.writeString(iface);
                 return true;
             }
-            if (code < FIRST_CALL_TRANSACTION || code > (slot.service == 1 ? 7 : 55)) return false;
-            if (slot.service == 2 && isOutArray(code)) {
+            int kind = DClimateProtocol.callback(code,slot.events,slot.service);
+            if (kind < 0) return false;
+            if (kind == 1) {
                 int length = -1;
                 try {
                     data.enforceInterface(iface);
@@ -347,8 +336,12 @@ final class DClimateListeners {
             }
             try {
                 data.enforceInterface(iface);
-                if (slot.service == 1) datc(code, data);
-                else bcm(code, data);
+                if (kind == 0x103) datcStatus(data);
+                else if (kind == 0x101) {
+                    synchronized (slot) {
+                        if (readEvent(kind, data)) readEvent(0x102, data);
+                    }
+                } else if (kind > 1) readEvent(kind, data);
             } catch (Throwable unreadable) {
                 // OEM Binder 스레드에서 항상 동기 응답한다. 해석하지 못한 이벤트는 게시하지 않는다.
             }
@@ -356,32 +349,23 @@ final class DClimateListeners {
             return true;
         }
 
-        void datc(int code, Parcel data) throws Exception {
-            if (code == slot.events[0]) {
-                // float와 int 모두 한 워드다. 온도의 IEEE 754 비트를 그대로 유지한다.
-                if (data.dataAvail() < 32) return;
-                slot.event(source, 0x0101, words(data, 8));
-                if (data.dataAvail() >= 16) slot.event(source, 0x0102, words(data, 4));
-            } else if (code == slot.events[1] && data.dataAvail() >= 4 && data.readInt() == 1
-                    && StatusParcel.READER != null && StatusParcel.CREATOR != null) {
-                Object status = StatusParcel.CREATOR.createFromParcel(data);
-                if (status == null) return;
-                int[] sample = StatusParcel.READER.values(status);
-                synchronized (slot) {
-                    slot.event(source, 0x0103, new int[] {sample[0]});
-                    slot.event(source, 0x0104, new int[] {sample[1]});
-                    slot.event(source, 0x0105, Arrays.copyOfRange(sample, 2, 8));
-                }
-            }
+        boolean readEvent(int kind, Parcel data) {
+            int count = DClimateProtocol.words(kind,data.dataAvail());
+            if (count < 0) return false;
+            slot.event(source,kind,words(data,count));
+            return true;
         }
 
-        void bcm(int code, Parcel data) {
-            for (int i = 0; i < slot.events.length; i++) {
-                if (code == slot.events[i]) {
-                    if (data.dataAvail() >= 4 * BCM_COUNTS[i])
-                        slot.event(source, 0x0201 + i, words(data, BCM_COUNTS[i]));
-                    return;
-                }
+        void datcStatus(Parcel data) throws Exception {
+            if (data.dataAvail() < 4 || data.readInt() != 1
+                    || StatusParcel.READER == null || StatusParcel.CREATOR == null) return;
+            Object status = StatusParcel.CREATOR.createFromParcel(data);
+            if (status == null) return;
+            int[] sample = StatusParcel.READER.values(status);
+            synchronized (slot) {
+                slot.event(source, 0x0103, new int[] {sample[0]});
+                slot.event(source, 0x0104, new int[] {sample[1]});
+                slot.event(source, 0x0105, Arrays.copyOfRange(sample, 2, 8));
             }
         }
 

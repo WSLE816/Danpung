@@ -1,7 +1,7 @@
 """TD-060. 계기판으로 보낸 차선 프레임이 저장 파일과 USB ZIP에서 되살릴 수 있게 남는지 확인한다."""
 import re
 
-from tests.core.log_roundtrip import LogRoundTrip, java_rows, logcat
+from tests.core.log_roundtrip import ROOT, LogRoundTrip, java_rows, logcat
 
 
 SEED = """package kr.danpung;
@@ -18,7 +18,7 @@ public final class LaneFrameSeed {
         return f;
     }
     static void out(String name, byte[] before, byte[] after) {
-        Log.i("Frame", name + " " + DanpungLane.hex(before) + " " + (after == null ? "-" : DanpungLane.hex(after)));
+        Log.i("Frame", name + " " + kr.danpung.dnative.DLanesCodec.describe(5, before) + " " + (after == null ? "-" : kr.danpung.dnative.DLanesCodec.describe(5, after)));
     }
     static void stock(String name, byte[] f) {
         DanpungLane.naviDataGate(new Object(), f, false);
@@ -30,7 +30,7 @@ public final class LaneFrameSeed {
         SystemProperties.set(DanpungLog.KEY, "1");
         DanpungLog.reset();
         byte[] f = frame(81, 3, 1), before = f.clone();
-        DanpungLane.cp(f, new int[] {1, 0, 0}, new int[] {f[19] | DanpungLane.ARROW_HIGHLIGHT, 0, 0},
+        DanpungLane.packCarPlayLanes(f, new int[] {1, 0, 0}, new int[] {f[19] | DanpungLane.ARROW_HIGHLIGHT, 0, 0},
                 new int[3], new int[3]);
         out("cp", before, f);
         byte[] clear = DanpungLane.clearFrame(null);
@@ -78,9 +78,15 @@ def restore(text):
     return before.hex(), after.hex()
 
 
+def frame_rows():
+    fixtures = ROOT / "tests/lanes"
+    return java_rows("LaneFrameSeed", SEED,
+                     [fixtures / "HostNativeRunner.java", fixtures / "HostLaneLibrary.java", fixtures / "RuntimeFixture.java"], lane_jni=True)
+
+
 class LaneFrameRoundTripTest(LogRoundTrip):
     def test_every_sent_frame_can_be_rebuilt_from_usb(self):
-        rows = java_rows("LaneFrameSeed", SEED)
+        rows = frame_rows()
         frames = [tuple(text.split()) for _, tag, text in rows if tag == "Frame"]
         self.assertEqual([name for name, _, _ in frames], ["cp", "clear", "aa", "held", "full", "wide", "tail", "short"])
         logged = [(level, tag, text) for level, tag, text in rows if tag == "DanpungLane" and " len=" in text]

@@ -125,6 +125,9 @@ impl Screen {
         self.holding = false;
         self.departed = None;
     }
+    pub(super) fn visible(&self) -> bool {
+        self.shown
+    }
     pub(super) fn accepted(&mut self, stamp: i64) {
         self.shown = true;
         self.phone_at = stamp;
@@ -141,6 +144,7 @@ struct Event {
     target: i32,
     generation: i32,
     projection: bool,
+    mode: i32,
     enabled: bool,
     next: i32,
     free: bool,
@@ -175,6 +179,7 @@ impl Event {
             target,
             generation,
             projection,
+            mode,
             enabled,
             next,
             free: cp == 0 && aa == 1 && lanes == 0 && special == 0,
@@ -187,6 +192,65 @@ impl Event {
             label: [a, b, c, d],
         })
     }
+}
+
+// Bind a plan to the most recent OEM input, even for clear instructions
+// issued while dropping a pair. An AA heartbeat may advance independently
+// of the last actual phone-lane write. Changing the latter ends this grant.
+pub(super) struct Receipt {
+    generation: i32,
+    mode: i32,
+    pub(super) phone_at: i64,
+    pub(super) after_frame: bool,
+}
+
+impl Receipt {
+    pub(super) const EMPTY: Self = Self {
+        generation: -1,
+        mode: -1,
+        phone_at: -1,
+        after_frame: false,
+    };
+
+    fn permits(&self, facts: &[i32], at: i64, updated: i64) -> bool {
+        matches!(facts, [generation, mode, 1, 0, 0, 0]
+            if *generation >= 0 && *generation == self.generation && *mode == self.mode
+                && at == self.phone_at && at <= updated)
+    }
+}
+
+pub(crate) fn permits(facts: &[i32], at: i64, updated: i64) -> i32 {
+    super::locked(|stock| i32::from(stock.receipt.permits(facts, at, updated)))
+}
+
+/// Use the exact receipt which produced the displayed strip, including
+/// for a final END emitted while preparing a replacement. No live lookups.
+pub(crate) fn trace(data: &mut [i32], event: i64, count: i64) -> Option<i32> {
+    use d_kitkat_rt::{numeric_fields, numeric_line::Line};
+    let (facts, text) = data.split_at_mut_checked(30)?;
+    let &[scope, distance, _, _, label, _, _, _, stage, flags, _, _, id,
+          verbose, pocket, choices, selected, ..] = &*facts else { return None };
+    let action: &[u8] = match i32::try_from(event).ok()? {
+        0 if flags & PASS != 0 => b"pass",
+        0 if flags & REPAINT != 0 => b"repeat",
+        END => b"end",
+        HELD => b"hold",
+        RESUMED => b"resume",
+        DISTANCE => b"distance",
+        _ => return None,
+    };
+    let meters = if label < 0 || scope == NONE { -1 } else { distance };
+    let mut buf = [0; 196];
+    let mut line = Line(&mut buf, 0);
+    line.field(b"stocklanes v=1 source=", scope)?;
+    line.add(b" action=")?;
+    line.add(action)?;
+    numeric_fields!(line, " n=" => i32::try_from(count).ok()?, " meters=" => meters);
+    if event == 0 && verbose == 1 {
+        numeric_fields!(line, " seq=" => id, " raw=" => i32::from(flags & RAW != 0),
+            " pockets=" => pocket, " match=" => stage, " choices=" => choices, " estimate=" => selected);
+    }
+    line.pack(text)
 }
 
 impl Stock {
@@ -518,6 +582,80 @@ pub(crate) fn dispatch(op: i32, input: &[u8], data: &mut [i32], now: i64, lt: i6
             *store = Stock::EMPTY;
             estimate::update(estimate::RESET | estimate::END, &mut [], &[], 0, 0);
         }
-        store.event(&event, input, data)
+        let flags = store.event(&event, input, data);
+        store.receipt = if event.free && event.projection && event.kind != RESET && flags >= 0 {
+            Receipt {
+                generation: event.generation,
+                mode: event.mode,
+                phone_at: event.phone_at,
+                after_frame: flags & LABEL != 0 && flags & (PASS | REPAINT) != 0,
+            }
+        } else {
+            Receipt::EMPTY
+        };
+        // The four distance input words have been consumed. Stamp this decision
+        // before leaving the lock, so a nested callback cannot change its trace.
+        if flags >= 0 && flags & (REPAINT | PASS) != 0 {
+            use core::sync::atomic::{AtomicU32, Ordering};
+            static SEQUENCE: AtomicU32 = AtomicU32::new(1);
+            if let Some(id) = data.get_mut(12) {
+                *id = (SEQUENCE.fetch_add(1, Ordering::Relaxed) & 0x7fff_ffff) as i32;
+            }
+        }
+        // A new label follows an actual frame or an already delivered
+        // identical strip. Authorization alone must never uncover distance.
+        if store.receipt.after_frame {
+            flags & !LABEL
+        } else {
+            flags
+        }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_matches_the_original_receipt_even_after_the_step_is_gone() {
+        let mut data = [0; 128];
+        data[0] = AA;
+        data[1] = 135;
+        data[8] = 6;
+        data[9] = REPAINT | RAW;
+        data[12..17].copy_from_slice(&[11, 1, 17, 7, 2]);
+        let bytes = |row: &mut [i32], action| {
+            let n = trace(row, action, 3).unwrap();
+            row[30..].iter().flat_map(|v| v.to_le_bytes()).take(n as usize).collect::<std::vec::Vec<_>>()
+        };
+        assert_eq!(bytes(&mut data, 0), b"stocklanes v=1 source=1 action=repeat n=3 meters=135 seq=11 raw=1 pockets=17 match=6 choices=7 estimate=2");
+        data[4] = -1;
+        assert_eq!(bytes(&mut data, i64::from(END)), b"stocklanes v=1 source=1 action=end n=3 meters=-1");
+        data[9] = 0;
+        assert!(trace(&mut data, 0, 3).is_none());
+        assert!(trace(&mut data[..47], i64::from(HELD), 3).is_some());
+        assert!(trace(&mut data[..36], i64::from(RESUMED), 3).is_none());
+    }
+
+    #[test]
+    fn renewed_heartbeat_permits_only_the_original_phone_stamp() {
+        let active = Receipt {
+            generation: 8,
+            mode: 2,
+            phone_at: 2300,
+            after_frame: false,
+        };
+        let facts = [8, 2, 1, 0, 0, 0];
+        assert!(active.permits(&facts, 2300, 2300));
+        assert!(active.permits(&facts, 2300, 2500));
+        assert!(!active.permits(&facts, 2300, 2299));
+        assert!(!active.permits(&facts, 2301, 2500));
+        assert!(!Receipt::EMPTY.permits(&facts, 2300, 2500));
+        assert!(!active.permits(&[], 2300, 2500));
+        for i in 0..facts.len() {
+            let mut altered = facts;
+            altered[i] ^= 1;
+            assert!(!active.permits(&altered, 2300, 2500));
+        }
+    }
 }

@@ -7,6 +7,7 @@ import java.util.Random;
 import kr.danpung.dnative.DAaBridge;
 
 import static kr.danpung.DanpungCcProto.*;
+import static kr.danpung.AaCodecProbe.*;
 
 /** The r3 deterministic inputs with r4 live permissions and provisional seat/wheel ranges. */
 public final class AaControlStateTest {
@@ -75,7 +76,7 @@ public final class AaControlStateTest {
             int steps = r.nextInt(8192);
             int mask = allowed(s[7], vent, s, steps);
             int previous = row % 68 - 1;
-            if (mask != DAaBridge.controlSnapshot(s[7], s, vent, steps, previous, levels))
+            if (mask != DAaBridge.nativeControlSnapshot(s[7], s, vent, steps, previous, levels))
                 throw new AssertionError("snapshot mask " + row);
             word(mask);
             word(allowed(2, vent, s));
@@ -122,7 +123,7 @@ public final class AaControlStateTest {
         levels[0] = 45;
         levels[1] = -1;
         levels[10] = 6;
-        if (DAaBridge.controlChanges(levels, last, 1, heard, pending, heard, plan) != (heard & ~pending)
+        if (DAaBridge.nativeControlChanges(levels, last, 1, heard, pending, heard, plan) != (heard & ~pending)
                 || !Arrays.equals(Arrays.copyOf(plan, 10), new int[]{
                     VALUE_FLOAT, Float.floatToIntBits(22.5f), AVAILABLE, 45, 45,
                     VALUE_NONE, 0, UNAVAILABLE, -1, 0})
@@ -131,20 +132,20 @@ public final class AaControlStateTest {
                     6, 0, AVAILABLE, 3, 3}))
             throw new AssertionError("live event values or pending SET");
         for (int i : new int[]{0, 1, 18, 19, 20}) last[i] = plan[5 * i + 3];
-        if (DAaBridge.controlChanges(levels, last, 0, heard, 0, 1, plan) != pending
+        if (DAaBridge.nativeControlChanges(levels, last, 0, heard, 0, 1, plan) != pending
                 || plan[52] != UNAVAILABLE
-                || DAaBridge.controlChanges(levels, last, 2, heard, 0, fixed, plan) != (heard & ~2)
+                || DAaBridge.nativeControlChanges(levels, last, 2, heard, 0, fixed, plan) != (heard & ~2)
                 || plan[2] != UNAVAILABLE
-                || DAaBridge.controlChanges(levels, last, 1, heard, 0, 2, plan) != (pending | 2)
+                || DAaBridge.nativeControlChanges(levels, last, 1, heard, 0, 2, plan) != (pending | 2)
                 || !Arrays.equals(Arrays.copyOfRange(plan, 50, 55), new int[]{VALUE_INT, -3, AVAILABLE, 6, -3}))
             throw new AssertionError("transient failure, expiration or forced resend");
         Arrays.fill(plan, 73);
         int[] sentinel = plan.clone();
-        if (DAaBridge.controlChanges(null, last, 1, heard, 0, 0, plan) != -1
-                || DAaBridge.controlChanges(levels, new int[21], 1, heard, 0, 0, plan) != -1
-                || DAaBridge.controlChanges(levels, last, 3, heard, 0, 0, plan) != -1
-                || DAaBridge.controlChanges(levels, last, 1, heard, -1, 0, plan) != -1
-                || DAaBridge.controlChanges(levels, last, 1, heard, 0, 0, new int[109]) != -1
+        if (DAaBridge.nativeControlChanges(null, last, 1, heard, 0, 0, plan) != -1
+                || DAaBridge.nativeControlChanges(levels, new int[21], 1, heard, 0, 0, plan) != -1
+                || DAaBridge.nativeControlChanges(levels, last, 3, heard, 0, 0, plan) != -1
+                || DAaBridge.nativeControlChanges(levels, last, 1, heard, -1, 0, plan) != -1
+                || DAaBridge.nativeControlChanges(levels, last, 1, heard, 0, 0, new int[109]) != -1
                 || !Arrays.equals(plan, sentinel))
             throw new AssertionError("invalid batch must not publish");
     }
@@ -153,19 +154,22 @@ public final class AaControlStateTest {
         long now = (1L << 33) - 25;
         int[] sample = {0,45,3,1,0,0,0,1,47,0,0,0,0,1,1,0,0,0xfe000,0,-1,-1,0,12,0x3f19,0,1};
         int[] state = new int[22];
-        if (DAaBridge.controlWork(0, PAIR_FAN, 4, 0, 0, now, now - 1001, sample, 0, state) != -1
-                || DAaBridge.controlWork(0, PAIR_FAN, 4, 0, 0, now, now - 1000, sample, 0, state) != -2
+        int future=DAaBridge.nativeControlWork(0, PAIR_FAN, 4, 0, 0, now, now + 1, sample, 0, state);
+        if (future != -1 || !Arrays.equals(state,new int[22]))
+            throw new AssertionError("future cached SET must request a read without a write, got " + future);
+        if (DAaBridge.nativeControlWork(0, PAIR_FAN, 4, 0, 0, now, now - 1001, sample, 0, state) != -1
+                || DAaBridge.nativeControlWork(0, PAIR_FAN, 4, 0, 0, now, now - 1000, sample, 0, state) != -2
                 || state[0] != 22 || state[1] != 0x304)
             throw new AssertionError("cached SET age or expected word");
-        if (DAaBridge.controlWork(2, PAIR_FAN, 4, 0, 0, now, now, null, 13, state) != -3
+        if (DAaBridge.nativeControlWork(2, PAIR_FAN, 4, 0, 0, now, now, null, 13, state) != -3
                 || state[9] != 1 || state[11] != -13 || state[12] != 62
-                || DAaBridge.controlWork(1, PAIR_FAN, 4, 0, 0, now + 29, now, sample, 0, state) != -3
+                || DAaBridge.nativeControlWork(1, PAIR_FAN, 4, 0, 0, now + 29, now, sample, 0, state) != -3
                 || state[12] != 33
-                || DAaBridge.controlWork(1, PAIR_FAN, 4, 0, 0, now + 3000, now, null, 13, state) != 12)
+                || DAaBridge.nativeControlWork(1, PAIR_FAN, 4, 0, 0, now + 3000, now, null, 13, state) != 12)
             throw new AssertionError("uncertain send must wait for a fresh reading");
         int[] shortState = new int[21], shortTimer = new int[20];
-        if (DAaBridge.controlWork(0, PAIR_FAN, 4, 0, 0, now, now, sample, 0, shortState) != NO_POLICY
-                || DAaBridge.controlRefresh(2, 7, 7, 7, now, shortTimer) != -1
+        if (DAaBridge.nativeControlWork(0, PAIR_FAN, 4, 0, 0, now, now, sample, 0, shortState) != NO_POLICY
+                || DAaBridge.nativeControlRefresh(2, 7, 7, 7, now, shortTimer) != -1
                 || !Arrays.equals(shortState, new int[21]) || !Arrays.equals(shortTimer, new int[20]))
             throw new AssertionError("invalid state must not authorize a write or change a timer");
     }
@@ -196,20 +200,27 @@ public final class AaControlStateTest {
         valid[7] = 1;
         if (step(PAIR_FAN, 3, valid, shortPlan) != NO_POLICY || shortPlan[0] != 99 || shortPlan[1] != 99)
             throw new AssertionError("short plan");
-        if (DAaBridge.controlSnapshot(1, valid, 0, 0, -1, shortPlan) >= 0 || shortPlan[0] != 99 || shortPlan[1] != 99)
+        if (DAaBridge.nativeControlSnapshot(1, valid, 0, 0, -1, shortPlan) >= 0 || shortPlan[0] != 99 || shortPlan[1] != 99)
             throw new AssertionError("short snapshot");
         int[] layout = parseLayout("v2:compact:SMART_WHEEL:AC");
         int[] live = new int[26];
         live[2] = 3;
         live[7] = 1;
         live[17] = (1 << 14) | (1 << 25) | (1 << 26);
-        int[] session = DAaBridge.controlSession(layout, live, 18);
+        int[] initial = layout.clone(), incomplete = new int[16];
+        java.util.Arrays.fill(incomplete, 71);
+        if (DAaBridge.nativeControlSession(layout,live,18,incomplete) != null
+                || DAaBridge.nativeControlSession(layout,live,18,null) != null
+                || DAaBridge.nativeControlSession(layout,live,18,new int[18]) != null
+                || !Arrays.equals(layout, initial) || incomplete[0] != 71)
+            throw new AssertionError("session output width");
+        int[] session = AaCodecProbe.session(layout, live, 18);
         if ((layout[SPEC_FLAGS] & FLAG_USE_MAX_AC) == 0) throw new AssertionError("DCore MAX choice");
         int max = 1 << PAIR_MAX_AC;
         for (int vent = 0; vent < 256; vent++) {
-            int packed = DanpungCarControl.observedLayout(max | (1 << 17), vent, false);
+            int packed = AaCodecProbe.observedLayout(max | (1 << 17), vent, false);
             if (packed != ((1 << 26) | (1 << 17) | (vent << 18))
-                    || DanpungCarControl.observedLayout(0, vent, true) != ((1 << 30) | (vent << 18)))
+                    || AaCodecProbe.observedLayout(0, vent, true) != ((1 << 30) | (vent << 18)))
                 throw new AssertionError("MAX A/C and ventilation diagnostics overlap");
         }
         int[] levels = new int[LISTENER_SLOTS];
@@ -244,7 +255,7 @@ public final class AaControlStateTest {
         live[12] = 1;
         maxStep(live, steps, 1, 3, 51, 0, 22, 0x308, 8, 3, 3, 3, 56, PAIR_FAN);
         live[2] = 8;
-        if ((DAaBridge.controlSnapshot(1,live,0,session[1],-1,levels) & max) == 0
+        if ((DAaBridge.nativeControlSnapshot(1,live,0,session[1],-1,levels) & max) == 0
                 || levels[PAIR_MAX_AC] != 1)
             throw new AssertionError("confirmed MAX A/C");
         maxStep(live, steps, 1, 3, 56, 0);

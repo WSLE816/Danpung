@@ -37,8 +37,10 @@ def run_owner_profiles(test, work, cases, *, mode=None, legacy=None):
     """Run each real profile in a fresh JVM and report every result on unittest's thread."""
     from tools.cp_history_workers import LOOPBACK_PREFIX
 
+    build.ensure_wireless_host()
     jobs = min(profile_jobs(), len(cases))
     carplay = build.host_library("d-carplay", "DCarPlay")
+    aa = build.host_library("d-aa", "DAA")
     args = ["--only", mode] if mode is not None else []
 
     def launch(paths):
@@ -47,7 +49,7 @@ def run_owner_profiles(test, work, cases, *, mode=None, legacy=None):
             if legacy is not None:
                 env["DANPUNG_CP33_LEGACY_CLIMATE"] = legacy
             command = [build.jdk("java"), "-Dfile.encoding=UTF-8", "-Dtest.dcarplay=" + str(carplay),
-                       "-cp", os.pathsep.join(str(Path(p).resolve()) for p in paths),
+                       "-Dtest.daa=" + str(aa), "-cp", os.pathsep.join(str(Path(p).resolve()) for p in paths),
                        "kr.danpung.cpc.ClimateOwnerFixture", *args]
             if jobs > 1:
                 command = [*LOOPBACK_PREFIX, *command]
@@ -87,7 +89,8 @@ def compile_harness(work, sdk):
     # Compile production declarations against the SDK. The runtime fixtures
     # implement only the services exercised below and intentionally shadow it.
     build.compile_java(signature_sources, api, [sdk, stubs])
-    build.compile_java([climate / "ClimateOwnerFixture.java", climate / "DipoBinderPortTest.java",
+    build.compile_java([ROOT / "tests/lanes/RuntimeFixture.java",
+                        climate / "ClimateOwnerFixture.java", climate / "DipoBinderPortTest.java",
                         *sorted((climate / "dcb").glob("*.java")),
                         climate / "CarPlayPolicyTest.java",
                         ROOT / "tests/lanes/HostDAaTest.java"], harness, [api, stubs, sdk])
@@ -105,7 +108,7 @@ def compile_binder(work, sdk):
     return harness, stubs, fixture
 
 
-def binder_fixtures(work, sdk, members, stubs, fixture):
+def binder_fixtures(work, sdk, members, stubs, fixture, wireless):
     """Test the actual standalone bridge. Never add the declaration directory to the runtime classpath."""
     from tools.check import run_test
     with zipfile.ZipFile(io.BytesIO(members["dp-manager/DClimateBinder.jar"])) as jar:
@@ -115,6 +118,12 @@ def binder_fixtures(work, sdk, members, stubs, fixture):
     image = dv.DexImage(dex, verify_header=True)
     if "Lkr/danpung/dclimate/DClimateBinderMain;" not in image.classes:
         raise AssertionError("missing standalone DClimateBinderMain")
+    build.ensure_wireless_host()
+    dso = "libDWireless.so"
+    binding = dv.verify_jni_bindings(dex, {dso: wireless})
+    expected = ("Lkr/danpung/dclimate/DClimateProtocol;", "nativeExchange", "(II[I[BJJ)J")
+    if binding["matched_registrations"][dso] != [expected]:
+        raise AssertionError("DClimateBinder.jar must expose only its DCB1 endpoint")
     shipped = work / "binder.jar"
     translate_rail(dex, "DClimateBinder", shipped, roots=("kr/danpung/dclimate/",))
     run_test([fixture, stubs, shipped, sdk], "kr.danpung.dclimate.DClimateBinderFixture", directory=work)
@@ -197,7 +206,7 @@ class ClimateRailHistory(unittest.TestCase):
 
             from tools.check import run_test
             harness, stubs, binder = compile_binder(work, sdk)
-            shipped_binder = binder_fixtures(work, sdk, members, stubs, binder)
+            shipped_binder = binder_fixtures(work, sdk, members, stubs, binder, libraries[wireless])
             jars = {app: {} for app in LIBS}
             for app, lib in LIBS.items():
                 specs = {name: libraries[name] for name in ("libDLanes.so", lib, wireless)}
@@ -208,7 +217,9 @@ class ClimateRailHistory(unittest.TestCase):
                         registration = dv.verify_jni_bindings(data, specs)
                         self.assertEqual(registration["matched_registrations"][wireless], [
                             ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I"),
-                            ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeEvaluate", "(IIII[IJJ)J")])
+                            ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeEvaluate", "(IIII[IJJ)J"),
+                            ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeFields", "(IIII[C)[B"),
+                            ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativePacket", "(IIII[B)[B")])
                         owner = ("Lkr/danpung/dnative/DCarPlayBridge;" if app == "HKMC_DiPO"
                                  else "Lkr/danpung/dnative/DAaBridge;")
                         self.assertEqual(registration["matched_owners"][lib], [owner])
@@ -229,6 +240,7 @@ class ClimateRailHistory(unittest.TestCase):
                 for a, b in pairs
             ], legacy="0")
             carplay = build.host_library("d-carplay", "DCarPlay")
+            aa = build.host_library("d-aa", "DAA")
             for a, b in pairs:
                 with self.subTest(dipo=a, gpm=b):
                     # 같은 펌웨어에 복원되는 두 앱만 결합한다. 각 프로세스는 자신의 공통 클래스가 앞선다.
@@ -237,4 +249,4 @@ class ClimateRailHistory(unittest.TestCase):
                     run_test([*paths, shipped_binder], "kr.danpung.cpc.DipoBinderPortTest",
                              [carplay], directory=work, check_jni=True)
                     run_test([harness, stubs, gpm[b], dipo[a], Path(sdk).resolve()],
-                             "kr.danpung.dnative.HostDAaTest", ["--climate-only"], work)
+                             "kr.danpung.dnative.HostDAaTest", ["--climate-only", aa], work, check_jni=True)

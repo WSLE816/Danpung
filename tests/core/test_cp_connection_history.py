@@ -33,12 +33,13 @@ HISTORY_MODULES = (
     "test_carplay_link_snapshot", "test_carplay_session_observability",
     "test_cp33_dclimate_rail", "test_cp_carplay_modes", "test_f10_logd_start_dropout_cgroup",
     "test_f11_prop_name_31char_writes", "test_f12_dlogd_ctl_lifecycle",
-    "test_cp36_bridge_files_and_dclimate_sysinfo",
+    "test_cp36_bridge_files_and_dclimate_sysinfo", "test_cp40_service_start",
 )
 
 
 class ConnectionHistory(unittest.TestCase):
     def test_cp10_cp11_f07_provider(self):
+        host.ensure_wireless_host()
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "classes"
             host.compile_java([*host.domain_sources(framework_stub=False),

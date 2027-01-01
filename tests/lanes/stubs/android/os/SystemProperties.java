@@ -11,7 +11,13 @@ public class SystemProperties {
     /** Models a failing property read. */
     public static boolean THROW;
 
+    public static Runnable focusGate;
     public static int getInt(String key, int def) {
+        if ("persist.danpung.nav.focus".equals(key) && focusGate != null) {
+            Runnable change=focusGate;
+            focusGate=null;
+            change.run();
+        }
         if (THROW) throw new IllegalStateException("synthetic property failure");
         Integer value = P.get(key);
         if (value != null) return value.intValue();
@@ -31,8 +37,24 @@ public class SystemProperties {
         return s == null ? def : s;
     }
 
+    public static Runnable afterMain, afterArrival, afterGuide;
     public static void set(String key, String value) {
         sets++;
         if (!DENY.contains(key)) S.put(key, value);
+        if (("sys.danpung.cp".equals(key) || "sys.danpung.aa".equals(key)) && afterGuide != null) {
+            Runnable callback = afterGuide;
+            afterGuide = null;
+            callback.run();
+        }
+        if ("sys.danpung.main".equals(key) && afterMain!=null) {
+            Runnable callback=afterMain;
+            afterMain=null;
+            callback.run();
+        }
+        if ("sys.danpung.arrive".equals(key) && afterArrival!=null) {
+            Runnable callback=afterArrival;
+            afterArrival=null;
+            callback.run();
+        }
     }
 }

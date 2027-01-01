@@ -1,10 +1,12 @@
 package kr.danpung;
 
 import android.content.BroadcastReceiver;
+import static kr.danpung.DanpungGuide.now;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Handler;
+import kr.danpung.dnative.DLanesBridge;
 import java.lang.reflect.Method;
 
 /**
@@ -20,45 +22,43 @@ import java.lang.reflect.Method;
  * overwritten. Diagnostics are numeric only: no road or destination text is ever logged.
  */
 public final class DanpungStockCluster extends BroadcastReceiver implements Runnable {
-    static final int TBT_INFO = 0, TBT_SUB_INFO = 2, TBT_SUB_INFO2 = 3;
-    static final int CROSSROAD = 0x64, DEST_NAME = 0x65, TURN_LIST = 0x66;
-    static final int MSG_REMAIN = 0x17e6, MSG_SUB2C = 0x17ea, PARSER_TURN_LIST = 0xF2;
-    /** Stock NO_ROUTE_GUIDE display type: heading arrow, compass and road name without a route. */
     static final int NO_ROUTE_GUIDE = 8;
-    static final long SETTLE_MS = 150L, WATCH_MS = 300L;
-    /** SOUND_OFF without a visible projection session watches at most this many ticks (6 s). */
-    static final int ARM_TICKS = 20;
-    /** A cached route turn this old is a remnant, not a live stock route. */
-    static final long STALE_ROUTE_MS = 300000L;
+    private static final int TBT_INFO = 0, MSG_REMAIN = 0x17e6, MSG_SUB2C = 0x17ea, PARSER_TURN_LIST = 0xf2;
+    private static final int LIVE = 2, INVALIDATE = 3, OFF = 4, ON = 5, SEEN = 6, DUE = 7,
+            SAMPLE = 8, FINISHING = 9, ACTIVE = 10, PLAN = 11, DATA = 12, MSG = 13, PARSER = 14, IDLE = 15;
+    private static final int PRIMARY_SLOT = 7, REMAIN_SLOT = 5;
+    private static final int[] watch = new int[24];
+    private static boolean scheduled;
+    private static volatile Object flight;
+    private static final ThreadLocal<Boolean> replaying = new ThreadLocal<Boolean>();
+
+    private static int event(int event, long at) {
+        int result = DLanesBridge.guidance(161, watch, at, event);
+        if (watch[23] != 0) flight = null;
+        return result;
+    }
 
     private static final Object LOCK = new Object();
-    private static boolean compassPending;
     private static final DanpungStockCluster TASK = new DanpungStockCluster();
-    private static final int MAX_SEQUENCE = 99999999;
 
     private static Class<?> dataClass, parserClass;
     private static Object msgCluster;
-    private static int[] tbt, sub, sub2, destInts, remain, sub2c;
-    private static String[] crossroad, destNames;
-    private static byte[] turnList;
-    private static boolean turnListFromParser;
-    private static long tbtAt;
-    /** TBT_INFO[2] of the latest NO_ROUTE_GUIDE frame: the heading in 7.5 degree steps (22.5 degree grid). */
-    private static int idleHeading;
-    /** Live stock TBT writes the cache never saw (message/a.e path); e/a.c frames are cached by data(). */
-    private static int liveSeq, tbtCachedSeq, idleOtherSeq;
-    private static int endSeq = -1;
-    private static boolean watching, seenProjection, observed, scheduled;
-    private static int armTicks;
-    private static long restoreAt;
-    private static int restoreWhy;
-    private static int restores;
-    private static volatile Thread replaying;
+    private static final Frame[] cache = new Frame[8];
 
-    /** Host tests: clock, no Handler (run() is driven directly) and the replay calls instead of reflection. */
-    static volatile Long clockForTest;
-    static volatile boolean noScheduleForTest;
-    static volatile java.util.List<Object[]> replayForTest;
+    /** Copies never leave the cache. Framework calls receive fresh arrays. */
+    private static final class Frame {
+        final int type;
+        final int[] ints;
+        final String[] strings;
+        final byte[] bytes;
+
+        Frame(int type, int[] ints, String[] strings, byte[] bytes) {
+            this.type = type;
+            this.ints = copy(ints);
+            this.strings = copy(strings);
+            this.bytes = copy(bytes);
+        }
+    }
 
     static final String SOUND_ON = "com.mnsoft.navi.action.SOUND_ON", SOUND_OFF = "com.mnsoft.navi.action.SOUND_OFF";
     private static boolean attached;
@@ -66,7 +66,7 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
     private DanpungStockCluster() { }
 
     /**
-     * NAVIGATION.onCreate (through DanpungTrapBar.attach): the same SOUND_ON/SOUND_OFF broadcasts that stock
+     * NAVIGATION.onCreate (through DanpungTrapBar.attachNaviBar): the same SOUND_ON/SOUND_OFF broadcasts that stock
      * NaviETCReceiver handles, delivered on the trapbar HandlerThread. Stock handling is untouched.
      */
     static void attach(Context context, Handler handler) {
@@ -75,8 +75,9 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
                 if (attached) return;
                 attached = true;
             }
-            context.registerReceiver(TASK, new IntentFilter(SOUND_ON), null, handler);
-            context.registerReceiver(TASK, new IntentFilter(SOUND_OFF), null, handler);
+            IntentFilter sound = new IntentFilter(SOUND_ON);
+            sound.addAction(SOUND_OFF);
+            context.registerReceiver(TASK, sound, null, handler);
             try {
                 context.registerReceiver(TASK, new IntentFilter(DanpungStockArrival.ACTION), DanpungTrapBar.PERMISSION, handler);
             } catch (Throwable unavailable) { /* no arrival, normal stock restore */ }
@@ -100,85 +101,56 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
         }
     }
 
-    static long now() {
-        Long test = clockForTest;
-        return test != null ? test.longValue() : DanpungGuide.now();
-    }
-
     private static int[] copy(int[] v) { return v == null ? null : v.clone(); }
     private static String[] copy(String[] v) { return v == null ? null : v.clone(); }
     private static byte[] copy(byte[] v) { return v == null ? null : v.clone(); }
 
     private static boolean mine() {
-        return replaying == Thread.currentThread();
+        return Boolean.TRUE.equals(replaying.get());
     }
 
-    // ------------------------------------------------------------------ stock entry hooks
+    // Called with LOCK held. stock_restore.rs selects the slot and payload types for each OEM path.
+    private static void capture(int path, int type, int[] ints, String[] strings, byte[] bytes) {
+        watch[15] = type;
+        watch[16] = ints == null ? -1 : ints.length;
+        watch[17] = strings == null ? 0 : 1;
+        watch[18] = bytes == null ? 0 : 1;
+        watch[19] = watch[16] > 0 ? ints[0] : 0;
+        watch[20] = watch[16] > 2 ? ints[2] : 0;
+        int plan = event(path, now());
+        if (plan <= 0) return;
+        cache[plan & 7] = (plan & 128) != 0 ? null : new Frame(type, (plan & 16) != 0 ? ints : null,
+                (plan & 32) != 0 ? strings : null, (plan & 64) != 0 ? bytes : null);
+    }
 
-    /**
-     * e/a.sendClusterData right after its own projectionRoute() read (proj), before the early return that drops
-     * types 0, 2, 3, 0x64, 0x65 and 0x66 while a phone route is active.
-     */
     public static void data(Class<?> owner, boolean proj, int type, int[] ints, double[] doubles,
                             String[] strings, byte[] bytes) {
         try {
             if (mine()) return;
             synchronized (LOCK) {
                 if (owner != null) dataClass = owner;
-                switch (type) {
-                    case TBT_INFO:
-                        if (ints == null || ints.length < 8) break;
-                        tbt = copy(ints);
-                        tbtAt = now();
-                        tbtCachedSeq = liveSeq;
-                        if (ints[0] == NO_ROUTE_GUIDE) idleHeading = ints[2];
-                        break;
-                    case TBT_SUB_INFO: if (ints != null) sub = copy(ints); break;
-                    case TBT_SUB_INFO2: if (ints != null) sub2 = copy(ints); break;
-                    case CROSSROAD: if (strings != null) crossroad = copy(strings); break;
-                    case DEST_NAME:
-                        if (ints != null || strings != null) {
-                            destInts = copy(ints);
-                            destNames = copy(strings);
-                        }
-                        break;
-                    case TURN_LIST:
-                        if (bytes != null) {
-                            turnList = copy(bytes);
-                            turnListFromParser = false;
-                        }
-                        break;
-                    default:
-                        break;
-                }
+                if (proj) schedule(event(SEEN, now()));
+                capture(DATA, type, ints, strings, bytes);
             }
-            if (proj) projectionSeen();
-        } catch (Throwable ignored) {
-            // the stock frame goes on unchanged
-        }
+        } catch (Throwable ignored) { }
     }
 
-    /** NativeCall.sendClusterParser 0xF2 (TurnListNew), before its projection gate. */
     public static void parser(Class<?> owner, byte[] frame) {
         try {
             if (mine() || frame == null) return;
             synchronized (LOCK) {
                 if (owner != null) parserClass = owner;
-                turnList = copy(frame);
-                turnListFromParser = true;
+                capture(PARSER, PARSER_TURN_LIST, null, null, frame);
             }
         } catch (Throwable ignored) { }
     }
 
-    /** message/a.b at entry, with stock's own NavigationCluster (bq): RemainDis 0x17e6 and SubInfo2C 0x17ea. */
     public static void msg(Object cluster, int type, int[] values) {
         try {
             if (mine()) return;
             synchronized (LOCK) {
                 if (cluster != null) msgCluster = cluster;
-                if (type == MSG_REMAIN) {
-                    remain = values != null && values.length >= 4 ? copy(values) : null;
-                } else if (type == MSG_SUB2C && values != null && values.length >= 9) sub2c = copy(values);
+                capture(MSG, type, values, null, null);
             }
             if (type == MSG_REMAIN) DanpungStockLanes.remain(cluster, values);
         } catch (Throwable ignored) { }
@@ -193,8 +165,8 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
     static void liveTbt(int type, boolean messagePath) {
         if (mine() || !messagePath) return;
         synchronized (LOCK) {
-            liveSeq = liveSeq >= MAX_SEQUENCE ? 1 : liveSeq + 1;
-            if (type == NO_ROUTE_GUIDE || type == 0) idleOtherSeq = liveSeq;
+            watch[15] = type;
+            event(LIVE,now());
         }
     }
 
@@ -204,13 +176,8 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
         DanpungStockArrival.cancel();
         DanpungStockLanes.reset();
         synchronized (LOCK) {
-            tbt = sub = sub2 = destInts = remain = sub2c = null;
-            crossroad = destNames = null;
-            turnList = null;
-            idleHeading = 0;
-            compassPending = false;
-            restoreAt = 0L;
-            liveSeq = liveSeq >= MAX_SEQUENCE ? 1 : liveSeq + 1;
+            java.util.Arrays.fill(cache, null);
+            event(INVALIDATE,now());
         }
     }
 
@@ -218,53 +185,22 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
     public static void onSoundOff() {
         try {
             DanpungStockArrival.cancel();
-            synchronized (LOCK) {
-                compassPending = false;
-                observed = true;
-                if (!watching) {
-                    watching = true;
-                    seenProjection = false;
-                    armTicks = ARM_TICKS;
-                }
-                restoreAt = 0L;
-                schedule(WATCH_MS);
-            }
+            synchronized (LOCK) { schedule(event(OFF,now())); }
         } catch (Throwable ignored) { }
     }
-
-    /** SOUND_ON (stock answers 0xfa5 in parallel): restore once after a 150 ms settle. */
     public static void onSoundOn() {
         try {
-            synchronized (LOCK) {
-                if (!observed && !watching) return; // no phone route seen in this process: nothing was suppressed
-                endSeq = liveSeq;
-                restoreAt = now() + SETTLE_MS;
-                restoreWhy = 1;
-                schedule(SETTLE_MS);
-            }
+            synchronized (LOCK) { schedule(event(ON,now())); }
         } catch (Throwable ignored) { }
     }
-
-    /** A stock gate saw projectionRoute() true. Starts the edge watch once; idle polling stays zero. */
     static void projectionSeen() {
-        synchronized (LOCK) {
-            observed = true;
-            seenProjection = true;
-            if (watching) return;
-            watching = true;
-            armTicks = ARM_TICKS;
-            schedule(WATCH_MS);
-        }
+        synchronized (LOCK) { schedule(event(SEEN,now())); }
     }
 
-    /** Under LOCK. One pending task at most. */
     private static void schedule(long delay) {
-        if (noScheduleForTest) {
-            scheduled = true;
-            return;
-        }
+        if (delay < 0) return;
         if (scheduled) DanpungTrapBar.cancelNavi(TASK);
-        scheduled = DanpungTrapBar.postNavi(TASK, delay < 0L ? 0L : delay);
+        scheduled = DanpungTrapBar.postNavi(TASK, delay);
     }
 
     @Override
@@ -275,236 +211,116 @@ public final class DanpungStockCluster extends BroadcastReceiver implements Runn
     /** The background step: a due restore, then the edge watch. */
     static void tick() {
         long now = now();
-        boolean restoreNow = false;
+        Object ticket = null;
         synchronized (LOCK) {
             scheduled = false;
-            if (restoreAt != 0L && now - restoreAt >= 0L) {
-                restoreAt = 0L;
-                restoreNow = true;
-            }
+            if (event(DUE, now) == 1) flight = ticket = new Object();
         }
-        if (restoreNow) restore();
-        boolean watch;
+        if (ticket != null) restore(false, ticket);
+        boolean active;
+        synchronized (LOCK) { active = watch[0] != 0; }
+        boolean projecting = active && DanpungLane.proj();
         synchronized (LOCK) {
-            watch = watching;
+            // A post between the sample and this lock owns its next tick.
+            if (!active && watch[0] != 0) return;
+            watch[15] = projecting ? 1 : 0;
+            watch[16] = scheduled ? 1 : 0;
+            schedule(event(SAMPLE,now));
         }
-        if (watch) {
-            boolean proj = DanpungLane.proj();
-            synchronized (LOCK) {
-                if (proj) {
-                    seenProjection = true;
-                    schedule(WATCH_MS);
-                } else if (seenProjection) {
-                    watching = false;
-                    seenProjection = false;
-                    if (restoreAt == 0L) {
-                        endSeq = liveSeq;
-                        restoreAt = now + SETTLE_MS;
-                        restoreWhy = 2;
-                    }
-                    schedule(restoreAt - now);
-                } else if (--armTicks > 0) {
-                    schedule(WATCH_MS);
-                } else {
-                    watching = false;
-                    if (restoreAt != 0L) schedule(restoreAt - now);
-                }
-            }
-        } else {
-            synchronized (LOCK) {
-                if (restoreAt != 0L && !scheduled) schedule(restoreAt - now);
-            }
-        }
-    }
-
-    /** Replays the cached stock frames once the phone route is really gone. */
-    static void restore() {
-        restore(false);
     }
 
     static void restoreAfterArrival() {
         restore(true);
     }
 
-    private static void restore(boolean compassOnly) {
+    static void restore(boolean compassOnly) {
+        if (mine()) return;
+        Object ticket = new Object();
+        synchronized (LOCK) { flight = ticket; }
+        restore(compassOnly, ticket);
+    }
+
+    private static void restore(boolean compassOnly, Object ticket) {
         if (DanpungStockArrival.hold()) return;
-        if (DanpungMainOwner.aaFinishing()) {
-            // AA still owns both outputs. Restore the compass after it
-            // releases them, even if the idle heading did not change.
-            synchronized (LOCK) {
-                compassPending = true;
-                restoreAt = now() + SETTLE_MS;
-                schedule(SETTLE_MS);
-            }
-            return;
-        }
-        if (DanpungLane.proj()) {
-            // SOUND_ON can precede the projectionRoute() flip: keep watching, restore at the falling edge.
-            synchronized (LOCK) {
-                observed = true;
-                seenProjection = true;
-                if (!watching) {
-                    watching = true;
-                    armTicks = ARM_TICKS;
-                }
-                schedule(WATCH_MS);
-            }
-            return;
-        }
-        Class<?> owner, parserOwner;
+        boolean ending = DanpungMainOwner.aaFinishing();
+        boolean active = !ending && DanpungLane.proj();
+        Class<?> owner, parser;
         Object cluster;
-        int[] t, s1, s2, di, rm, sc;
-        String[] cr, dn;
-        byte[] tl;
-        boolean fromParser, liveAfterEnd, idleAfter;
-        long age;
-        int heading, why;
+        Frame[] frames;
+        int mask, mode, heading, seq, why, age, kind;
         synchronized (LOCK) {
-            owner = dataClass; parserOwner = parserClass; cluster = msgCluster;
-            t = copy(tbt); s1 = copy(sub); s2 = copy(sub2); di = copy(destInts); rm = copy(remain); sc = copy(sub2c);
-            // The restore list has no matching F1 lane strip. A cached ordinary
-            // distance belongs to that old strip even when it is less than 10 s old.
-            // New stock callbacks and tollgate distances pass independently.
-            if (rm != null && rm[3] == 0 && DanpungStockLanes.enabled()) rm = null;
-            cr = copy(crossroad); dn = copy(destNames); tl = copy(turnList); fromParser = turnListFromParser;
-            liveAfterEnd = endSeq >= 0 && liveSeq != endSeq;
-            idleAfter = idleOtherSeq != 0 && idleOtherSeq - tbtCachedSeq > 0;
-            age = t == null ? -1L : now() - tbtAt;
-            heading = idleHeading;
-            why = restoreWhy;
-            // A live native route takes over via allow(). After a completed
-            // phone handover only the idle heading and road name are relevant.
-            if (compassOnly || compassPending) {
-                compassPending = false;
-                if (t != null && t[0] != NO_ROUTE_GUIDE) t = null;
-                s1 = s2 = sc = rm = di = null;
-                dn = null;
-                tl = null;
+            if (flight != ticket) return;
+            if (ending || active) {
+                schedule(event(ending ? FINISHING : ACTIVE, now()));
+                return;
             }
-            observed = false;
-            restores = restores >= MAX_SEQUENCE ? 1 : restores + 1;
+            Frame primary = cache[PRIMARY_SLOT], remain = cache[REMAIN_SLOT];
+            watch[15] = primary == null ? -1 : primary.ints[0];
+            watch[16] = compassOnly ? 1 : 0;
+            watch[17] = primary == null ? 0 : 1;
+            watch[18] = remain == null ? -1 : remain.ints[3];
+            watch[19] = remain != null && DanpungStockLanes.enabled() ? 1 : 0;
+            if (event(PLAN, now()) != 1) return;
+            mode = watch[15]; heading = watch[17]; seq = watch[18]; why = watch[19];
+            age = watch[20]; kind = watch[21]; mask = watch[22];
+            owner = dataClass; parser = parserClass; cluster = msgCluster;
+            frames = cache.clone();
+            if (mode == 2) {
+                if (event(IDLE, now()) != 1) return;
+                frames[PRIMARY_SLOT] = new Frame(TBT_INFO, java.util.Arrays.copyOfRange(watch, 15, 23), null, null);
+            }
         }
-        int frames = 0, tbtMode;
-        replaying = Thread.currentThread();
+
+        // An OEM method can block or call back through the same hooks. Do not hold LOCK across it.
+        int count = 0, sent = 0;
+        replaying.set(Boolean.TRUE);
         try {
-            if (cr != null && send(owner, CROSSROAD, null, cr, null)) frames++;
-            if ((di != null || dn != null) && send(owner, DEST_NAME, di, dn, null)) frames++;
-            if (s1 != null && send(owner, TBT_SUB_INFO, s1, null, null)) frames++;
-            if (s2 != null && send(owner, TBT_SUB_INFO2, s2, null, null)) frames++;
-            if (sc != null && cluster(cluster, "updateTBTSubInfo2C", sc, 9)) frames++;
-            if (rm != null && cluster(cluster, "updateRemainDis", rm, 4)) frames++;
-            if (tl != null && (fromParser ? parse(parserOwner, tl) : send(owner, TURN_LIST, null, null, tl))) frames++;
-            if (liveAfterEnd) {
-                tbtMode = 0; // a newer live stock TBT is already on the cluster
-            } else if (t != null && (t[0] == NO_ROUTE_GUIDE
-                    || (!idleAfter && age >= 0L && age <= STALE_ROUTE_MS))) {
-                tbtMode = send(owner, TBT_INFO, t, null, null) ? 1 : 3;
-            } else {
-                // No stock frame, or only an ended route's turn: the stock idle frame with the last heading.
-                int[] idle = {NO_ROUTE_GUIDE, 0, heading, 0, 0, 0, 15, 0};
-                tbtMode = send(owner, TBT_INFO, idle, null, null) ? 2 : 3;
+            for (int i = 0; i < frames.length; i++) {
+                Frame f = frames[i];
+                if ((mask & (1 << i)) == 0 || f == null) continue;
+                synchronized (LOCK) {
+                    if (flight != ticket) break;
+                    if (i != PRIMARY_SLOT && f != cache[i]) continue;
+                }
+                boolean ok = deliver(f, owner, parser, cluster, ticket);
+                if (ok) count++;
+                if (i == PRIMARY_SLOT) sent = ok ? mode : 3;
             }
-            if (tbtMode == 1 || tbtMode == 2) frames++;
         } finally {
-            replaying = null;
+            replaying.remove();
+            synchronized (LOCK) { if (flight == ticket) flight = null; }
         }
         if (DanpungLog.on()) {
-            DanpungLane.note("stocknavi", "stockrestore v=1 seq=" + restores + " why=" + why + " tbt=" + tbtMode
-                    + " type=" + (t == null ? -1 : DanpungStandard.clamp(t[0], -1, 255))
-                    + " head=" + DanpungStandard.clamp(heading * 15 / 2, 0, 359)
-                    + " n=" + frames + " age=" + (age < 0L ? -1 : ((int) Math.min(age, 86400000L)) / 1000));
+            int[] row = new int[128];
+            row[0] = seq; row[1] = why; row[2] = sent; row[3] = kind;
+            row[4] = heading; row[5] = count; row[6] = age;
+            String text = DLanesBridge.line(162, row, 0, 0);
+            if (text != null) DanpungLane.note("stocknavi", text);
         }
     }
 
-    private static boolean send(Class<?> owner, int type, int[] ints, String[] strings, byte[] bytes) {
+    private static boolean deliver(Frame f, Class<?> owner, Class<?> parser, Object cluster, Object ticket) {
         try {
-            java.util.List<Object[]> test = replayForTest;
-            if (test != null) {
-                test.add(new Object[] {Integer.valueOf(type), ints, strings, bytes});
-                return true;
+            if (f.type==MSG_REMAIN || f.type==MSG_SUB2C) {
+                if (cluster==null) return false;
+                Method m=DanpungStandard.distanceTarget(cluster,f.type==MSG_REMAIN);
+                Object[] args=new Object[f.type==MSG_REMAIN?4:9];
+                for (int i=0;i<args.length;i++) args[i]=f.ints[i];
+                if (flight != ticket) return false;
+                m.invoke(cluster, args);
+            } else if (f.type == PARSER_TURN_LIST) {
+                if (parser == null) return false;
+                Method m = parser.getMethod("sendClusterParser", byte[].class, Integer.TYPE);
+                if (flight != ticket) return false;
+                m.invoke(null, copy(f.bytes), Integer.valueOf(f.type));
+            } else {
+                if (owner == null) return false;
+                Method m = owner.getMethod("sendClusterData", Integer.TYPE, int[].class, double[].class,
+                        String[].class, byte[].class);
+                if (flight != ticket) return false;
+                m.invoke(null, Integer.valueOf(f.type), copy(f.ints), null, copy(f.strings), copy(f.bytes));
             }
-            if (owner == null) return false;
-            Method m = owner.getMethod("sendClusterData", Integer.TYPE, int[].class, double[].class,
-                    String[].class, byte[].class);
-            m.invoke(null, Integer.valueOf(type), ints, null, strings, bytes);
             return true;
-        } catch (Throwable failed) {
-            return false;
-        }
-    }
-
-    private static boolean parse(Class<?> owner, byte[] frame) {
-        try {
-            java.util.List<Object[]> test = replayForTest;
-            if (test != null) {
-                test.add(new Object[] {Integer.valueOf(PARSER_TURN_LIST), null, null, frame});
-                return true;
-            }
-            if (owner == null) return false;
-            owner.getMethod("sendClusterParser", byte[].class, Integer.TYPE)
-                    .invoke(null, frame, Integer.valueOf(PARSER_TURN_LIST));
-            return true;
-        } catch (Throwable failed) {
-            return false;
-        }
-    }
-
-    private static boolean cluster(Object cluster, String method, int[] values, int count) {
-        try {
-            java.util.List<Object[]> test = replayForTest;
-            if (test != null) {
-                test.add(new Object[] {method, values, null, null});
-                return true;
-            }
-            if (cluster == null || values.length < count) return false;
-            Class<?>[] types = new Class<?>[count];
-            Object[] args = new Object[count];
-            for (int i = 0; i < count; i++) {
-                types[i] = Integer.TYPE;
-                args[i] = Integer.valueOf(values[i]);
-            }
-            cluster.getClass().getMethod(method, types).invoke(cluster, args);
-            return true;
-        } catch (Throwable failed) {
-            return false;
-        }
-    }
-
-    static void resetForTest() {
-        synchronized (LOCK) {
-            dataClass = parserClass = null;
-            msgCluster = null;
-            tbt = sub = sub2 = destInts = remain = sub2c = null;
-            crossroad = destNames = null;
-            turnList = null;
-            turnListFromParser = false;
-            tbtAt = 0L;
-            idleHeading = 0;
-            liveSeq = tbtCachedSeq = idleOtherSeq = 0;
-            endSeq = -1;
-            watching = seenProjection = observed = scheduled = false;
-            armTicks = 0;
-            restoreAt = 0L;
-            restoreWhy = 0;
-            restores = 0;
-            attached = false;
-        }
-        replaying = null;
-    }
-
-    static BroadcastReceiver receiverForTest() {
-        return TASK;
-    }
-
-    static boolean watchingForTest() {
-        synchronized (LOCK) {
-            return watching;
-        }
-    }
-
-    static long restoreAtForTest() {
-        synchronized (LOCK) {
-            return restoreAt;
-        }
+        } catch (Throwable failed) { return false; }
     }
 }

@@ -7,12 +7,11 @@ import android.content.Context;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Field;
 import java.util.List;
 
 public final class DanpungCpLaneSet {
     static final String KEY = "persist.danpung.cp.lanes";
-    static final long CACHE_MS = 2000L;
+    private static final int[] CACHE_CLOCK = new int[0];
     static final int MAX_LANES = 8, MAX_ANGLES = 3, MAX_BLOB = 4096, MAX_ITEMS = 64, MAX_SETS = 8;
     static final int TYPE_BYTES = 11;
      
@@ -31,77 +30,94 @@ public final class DanpungCpLaneSet {
 
     // The first ten words carry one request and its result. Rust owns
     // index binding, step deadlines and the eight sets' generations.
-    // Raw arrow rows and Android object identities remain under this lock.
-    private static final int STORE = 73, ROUTE = 74, SHOWN = 75, RECEIPT = 76, FINISH = 77, HINT = 78;
+    // Java holds the Binder references and lends Rust a single backing array.
+    private static final int STORE = 73, ROUTE = 74, SHOWN = 75, APPLY_CHECK = 195, FINISH = 77, HINT = 78;
     // The first state word is the initialization marker. An empty session
     // must not trigger a native load just to inspect or discard nothing.
     private static final int INITIALIZED = 10;
-    private static final int[] sets = new int[96];
-    private static final int[][] rows = new int[MAX_SETS][4 * MAX_LANES];
+    private static final int BUFFER = 96, LENGTH = BUFFER + 36;
+    private static final int[] sets = new int[BUFFER + 40 + MAX_SETS * 4 * MAX_LANES];
     private static DanpungCpTurn.LaneHint currentHint;
-    private static int routeEpoch;
-    // Pending physical blank frame (ACT_CLEAR / ACT_END) scoped to owner and routeEpoch until sendLane confirms delivery.
-    private static int pendingBlankAct, pendingBlankBound = -1, pendingBlankGen;
-    private static boolean pendingBlankLogicalCleared;
-    private static WeakReference<Object> pendingBlankOwner;
-    // Confirmed physical cluster occupancy: true only after a non-empty lane frame reached the cluster.
-    private static boolean clusterHasLanes;
-    private static WeakReference<Object> clusterHasLanesOwner;
-    // Tracks whether DanpungGuide.CP logical lane state was already cleared while a physical blank remains owed.
-    private static boolean guideLogicalCleared;
-    // Last observed route owner u so collect() can check u.Ak != null before taking ACT_APPLY.
-    private static boolean hasOwner;
+    // Rust stores the in-flight ticket and physical blank obligation with
+    // the route. Only the actual Android object identities remain here.
+    private static final int SETTLE = 118, ENCODE = 119, ROLES = 94, TICKET = 95;
+    private static WeakReference<Object> blankOwner, shownOwner;
+    // Identity only. No input, activity or packet is retained for a read.
+    // Change it after each commit, even when the new route has the same index.
+    private static volatile Object revision = new Object();
+    private static Object scope;
     private static WeakReference<Object> lastOwner;
+    private static WeakReference<int[]> pendingStatus, directStatus;
+    private static Object directRevision;
+    private static WeakReference<Object> pendingCluster;
     // cp_lanes cache.
     private static long enabledAt;
     private static boolean enabledValid, enabledValue;
     // Cache only the cluster field. Packet getters are shared with DanpungCpRoute.
-    private static Class<?> ownerClass;
-    private static Field ownerCluster;
 
     private DanpungCpLaneSet() { }
 
-    private static void clearPendingBlank() {
-        pendingBlankAct = 0;
-        pendingBlankBound = -1;
-        pendingBlankGen = 0;
-        pendingBlankLogicalCleared = false;
-        pendingBlankOwner = null;
+    private static boolean matches(WeakReference<Object> ref, Object owner) {
+        return owner == null ? ref == null : ref != null && ref.get() == owner;
     }
 
-    private static boolean clusterHasLanesFor(Object owner) {
-        if (!clusterHasLanes) return false;
-        if (owner == null) return clusterHasLanesOwner == null;
-        Object co = clusterHasLanesOwner == null ? null : clusterHasLanesOwner.get();
-        return co != null && co == owner;
+    private static void bind(Object owner) {
+        WeakReference<Object> ref = owner == null ? null : lastOwner;
+        blankOwner = (sets[ROLES] & 1) != 0 ? ref : null;
+        shownOwner = (sets[ROLES] & 2) != 0 ? ref : null;
     }
 
-    private static void markClusterLanes(Object owner) {
-        clusterHasLanes = true;
-        clusterHasLanesOwner = owner == null ? null : new WeakReference<Object>(owner);
+    private static boolean liveScope() {
+        return scope != null && scope == DanpungCpTurn.laneScope();
     }
 
-    private static void clearClusterLanes() {
-        clusterHasLanes = false;
-        clusterHasLanesOwner = null;
+    private static void retire() {
+        revision = new Object();
+        boolean had = exchange(FINISH, 0, 0) == 1;
+        currentHint = null;
+        blankOwner = shownOwner = lastOwner = null;
+        pendingStatus = directStatus = null;
+        pendingCluster = null;
+        directRevision = null;
+        if (had) summary(RECV_NONE, -1, 0, ACT_SESSION, 0, null);
     }
 
-    private static boolean applyClusterReady() {
-        boolean owned;
-        Object o;
-        synchronized (DanpungCpLaneSet.class) {
-            owned = hasOwner;
-            o = lastOwner == null ? null : lastOwner.get();
+    private static synchronized Object begin() {
+        Object next = DanpungCpTurn.laneScope();
+        if (next != scope) {
+            retire();
+            scope = next;
         }
-        if (!owned) return true;
-        return o != null && cluster(o) != null;
+        return scope == null ? null : revision;
+    }
+
+    private static synchronized boolean current(int ticket) {
+        return liveScope() && ticket > 0 && sets[TICKET] == ticket;
+    }
+
+    private static void peerTime(int at,long value) {
+        sets[at]=(int)value;
+        sets[at+1]=(int)(value>>>32);
+    }
+
+    private static synchronized int settle(Object owner, Object target, int ticket, int outcome, long before) {
+        if (!liveScope()) return 0;
+        if (outcome==3) {
+            long after=DanpungGuide.peerTime(DanpungGuide.CP);
+            peerTime(0,before);
+            peerTime(2,after);
+            outcome|=cluster(owner)==target?32:48;
+        }
+        if (exchange(SETTLE,ticket,outcome)!=1) return 0;
+        bind(owner);
+        return sets[8];
     }
 
     /** persist.danpung.cp.lanes: 0 = off, anything else (or unset) on, cached 2 s; a failed read is on. */
     static synchronized boolean enabled() {
         try {
             long now = SystemClock.elapsedRealtime();
-            if (!enabledValid || now < enabledAt || now - enabledAt >= CACHE_MS) {
+            if (!enabledValid || DLanesBridge.guidance(176,CACHE_CLOCK,now,enabledAt)!=0) {
                 enabledValue = SystemProperties.getInt(KEY, 1) != 0;
                 enabledAt = now;
                 enabledValid = true;
@@ -112,122 +128,52 @@ public final class DanpungCpLaneSet {
         }
     }
 
-    /** Host and DEX tests: forget everything. */
-    static synchronized void resetForTest() {
-        java.util.Arrays.fill(sets, 0);
-        currentHint = null;
-        clearPendingBlank();
-        clearClusterLanes();
-        guideLogicalCleared = false;
-        hasOwner = false;
-        lastOwner = null;
-        routeEpoch = 0;
-        enabledValid = false;
-        ownerClass = null; ownerCluster = null;
-    }
-
     /** u.Ak (private NavigationCluster) read from the instance handed to route(); the Field is cached, the value never is. */
-    private static Object cluster(Object owner) {
-        try {
-            if (owner == null) return null;
-            Field field;
-            synchronized (DanpungCpLaneSet.class) {
-                if (ownerClass != owner.getClass()) {
-                    Field f = owner.getClass().getDeclaredField("Ak");
-                    f.setAccessible(true);
-                    ownerCluster = f;
-                    ownerClass = owner.getClass();
-                }
-                field = ownerCluster;
-            }
-            return field.get(owner);
-        } catch (Throwable t) {
-            return null;
-        }
+    static Object cluster(Object owner) {
+        try { return DanpungCpStandard.field(owner,"Ak"); }
+        catch (Throwable missing) { return null; }
     }
 
-    // Top-level LaneGuidanceIndex. The inner TLV rows are decoded only by DLanes.
-    private static int guidanceIndex(byte[] bytes) {
-        if (bytes == null || bytes.length != 1 && bytes.length != 2 && bytes.length != 4) return RECV_BAD;
-        int value = 0;
-        for (byte b : bytes) value = (value << 8) | (b & 255);
-        return value >= 0 && value <= 65535 ? value : RECV_BAD;
-    }
-
-    private static void unknown(int[] info, int itemId, int length) {
-        if (info[I_UNK]++ == 0) {
-            info[I_UID] = itemId < 0 || itemId > 65535 ? 65535 : itemId;
-            info[I_ULEN] = length;
-        }
-    }
-
-    // Rust returns a full row, stage-11 values and per-blob observations.
-    // Only a completed row enters the private frame. A rejected message is
-    // never stored, even if an earlier lane was valid.
-    private static int readLane(byte[] blob, int[] data, int lane, int[] info, int[] scratch) {
-        if (scratch == null) return WHY_READ;
-        int why = DLanesBridge.cpLaneRecord(blob, scratch);
-        if (why < 0) return WHY_READ;
-        if (scratch[14] > 0) {
-            if (info[I_UNK] == 0) {
-                info[I_UID] = scratch[15];
-                info[I_ULEN] = scratch[16];
-            }
-            info[I_UNK] += scratch[14];
-        }
-        info[I_WID] |= scratch[17];
-        if (why == 0 || why == WHY_NOARROW || why == WHY_INVALID)
-            DanpungCpInput.laneRaw(lane, scratch[4], scratch[5], scratch, 8, scratch[6],
-                    scratch, 11, scratch[7], why == 0);
-        if (why == 0) {
-            System.arraycopy(scratch, 0, data, 4 * lane, 4);
-            DanpungCpInput.lane(lane, scratch[4], scratch[6], scratch[7]);
-        }
-        return why;
-    }
-
-    /**
-     * The whole message, or nothing: on a WHY code no lane of it is kept. Top-level ids 0 (component) and 3
-     * (text) are skipped without reading them; 1 is the LaneGuidanceIndex (1/2/4-byte unsigned, at most
-     * 65535); every 2 is one lane blob. Other ids are counted.
-     */
+    private static final byte[] NO_BYTES = new byte[0];
+    // The native group record includes the cumulative header, lane ordinal
+    // and a single 18-word row. Only a successful whole group can be sent.
     static int parse(Object group, int[] data, int[] info) {
         info[I_RECV] = RECV_NONE;
+        int[] frame = null;
         try {
             int n = DanpungCpRoute.number(group, "getItemCnt");
             info[I_ITEMS] = n;
-            if (n < 0) return WHY_READ;
-            if (n > MAX_ITEMS) return WHY_ITEMS;
-            boolean indexed = false;
-            int[] scratch = null;
-            int lanes = 0;
+            int limit = DLanesBridge.guidance(122, info, n, 0);
+            if (limit != 0) return limit < 0 ? WHY_READ : limit;
+            frame = new int[29];
+            System.arraycopy(info,0,frame,0,I_SIZE);
             for (int i = 0; i < n; i++) {
-                Object entry = DanpungCpRoute.item(group, i);
+                Object entry = DanpungCpRoute.item(group,i);
                 if (entry == null) return WHY_READ;
-                int top = DanpungCpRoute.number(entry, "getItemId");
-                if (top == 0 || top == 3) continue;
-                if (top != 1 && top != 2) { unknown(info, top, -1); continue; }
-                boolean blobType = DanpungCpRoute.number(entry, "getItemParamType") == TYPE_BYTES;
-                byte[] blob = blobType ? (byte[]) DanpungCpRoute.call(entry, "getItemByteArray") : null;
-                if (blob != null && blob.length > MAX_BLOB) return WHY_BLOB;
-                if (top == 1) {
-                    if (indexed) return WHY_DUPLICATE;
-                    indexed = true;
-                    info[I_RECV] = guidanceIndex(blob);
-                    continue;
+                int top = frame[8] = DanpungCpRoute.number(entry,"getItemId");
+                // Do not read component or text payloads, even for diagnostics.
+                boolean bytes = (top == 1 || top == 2)
+                        && DanpungCpRoute.number(entry,"getItemParamType") == TYPE_BYTES;
+                byte[] blob = bytes ? (byte[])DanpungCpRoute.call(entry,"getItemByteArray") : null;
+                frame[9] = bytes ? (blob == null ? -1 : 0) : -2;
+                int lane = frame[10];
+                int result = DLanesBridge.cpLaneRecord(blob == null ? NO_BYTES : blob, frame);
+                if (result < 0) return WHY_READ;
+                if ((result & 32) != 0)
+                    DanpungCpInput.laneRaw(lane,frame[15],frame[16],frame,19,frame[17],
+                            frame,22,frame[18],(result & 64) != 0);
+                if ((result & 31) != 0) return result & 31;
+                if ((result & 64) != 0) {
+                    System.arraycopy(frame,11,data,4*lane,4);
+                    DanpungCpInput.lane(lane,frame[15],frame[17],frame[18]);
                 }
-                if (!blobType) return WHY_TYPE;
-                if (blob == null) return WHY_READ;
-                if (lanes == MAX_LANES) return WHY_LANES;
-                if (lanes == 0) scratch = DLanesBridge.cpLaneBuffer();
-                int why = readLane(blob, data, lanes, info, scratch);
-                if (why != 0) return why;
-                lanes++;
             }
-            info[I_LANES] = lanes;
+            frame[I_LANES] = frame[10];
             return 0;
         } catch (Throwable t) {
             return WHY_READ;
+        } finally {
+            if (frame != null) System.arraycopy(frame,0,info,0,I_SIZE);
         }
     }
 
@@ -251,24 +197,23 @@ public final class DanpungCpLaneSet {
     private static void summary(int recv, int bound, int lanes, int act, int why, int[] info) {
         try {
             if (!DanpungLog.metrics()) return;
-            DanpungCpInput.emit(10, " recv=" + recv + " bound=" + bound + " cur=" + sets[6] + " stored=" + sets[7]
-                    + " lanes=" + lanes + " act=" + act + " why=" + why
-                    + " unk=" + (info == null ? 0 : Math.min(info[I_UNK], 65535))
-                    + " uid=" + (info == null ? -1 : info[I_UID])
-                    + " ulen=" + (info == null ? -1 : info[I_ULEN])
-                    + " wid=" + (info == null ? 0 : info[I_WID]));
+            DanpungCpInput.record(10,recv,bound,sets[6],sets[7],lanes,act,why,
+                    info==null?0:info[I_UNK],info==null?-1:info[I_UID],
+                    info==null?-1:info[I_ULEN],info==null?0:info[I_WID]);
         } catch (Throwable ignored) { }
     }
 
     /**
      * u.applyLanes when no type-13 lane group was found: group is getItemGroup(), status/arrow0..2 the stock
-     * v10..v13 arrays. Returns the lane count to show now (the stock frame build, DanpungLane.cp, cpGate and
+     * v10..v13 arrays. Returns the lane count to show now (the stock frame build, DanpungLane.packCarPlayLanes, cpGate and
      * updateLaneInfo follow), or -1: stored only, rejected, off or not for the current index. Never 0, so a
      * 0x5204 alone never clears the cluster.
      */
     public static int collect(Object group, int[] status, int[] arrow0, int[] arrow1, int[] arrow2) {
         try {
-            DanpungCpRoute.laneGuidance(group); 
+            Object before = begin();
+            if (before == null) return -1;
+            DanpungCpRoute.laneGuidance(group);
             if (!enabled()) {
                 logged(-1, 0, ACT_OFF);
                 return -1;
@@ -276,23 +221,17 @@ public final class DanpungCpLaneSet {
             int[] data = new int[4 * MAX_LANES], info = new int[I_SIZE];
             info[I_UID] = -1; info[I_ULEN] = -1;
             int why = group == null ? WHY_READ : parse(group, data, info);
-            boolean canApply = why == 0 && applyClusterReady();
             DanpungCpTurn.LaneHint hint;
-            Object routeOwner;
+            Object owner;
             synchronized (DanpungCpLaneSet.class) {
-                hint = currentHint;
-                routeOwner = lastOwner == null ? null : lastOwner.get();
+                if (revision!=before) return -1;
+                hint=currentHint;
+                owner=lastOwner==null?null:lastOwner.get();
             }
-            if (hint != null && !hint.live(routeOwner)) hint = null;
-            int ret = store(why, data, info, status, arrow0, arrow1, arrow2, canApply, hint);
-            if (ret > 0) {
-                Object owner;
-                synchronized (DanpungCpLaneSet.class) {
-                    owner = lastOwner == null ? null : lastOwner.get();
-                }
-                if (owner != null) {
-                    try { DanpungJunction.route(owner); } catch (Throwable ignored) { }
-                }
+            if (hint!=null && !hint.live(owner)) hint=null;
+            int ret=store(why,data,info,status,arrow0,arrow1,arrow2,before,owner,hint);
+            if (ret>0 && owner!=null) {
+                try { DanpungJunction.route(owner); } catch (Throwable ignored) { }
             }
             return ret;
         } catch (Throwable t) {
@@ -300,27 +239,82 @@ public final class DanpungCpLaneSet {
         }
     }
 
-    /** Called from u.applyLanes when cpGate suppresses an ACT_APPLY frame before updateLaneInfo runs. */
-    public static void applyAborted() {
-        Object owner = null;
-        synchronized (DanpungCpLaneSet.class) {
-            if (exchange(RECEIPT, ACT_APPLY, 0) == 1) {
-                clearClusterLanes();
-                owner = lastOwner == null ? null : lastOwner.get();
-            }
-        }
-        if (owner != null) {
-            try { DanpungJunction.route(owner); } catch (Throwable ignored) { }
-        }
+    private static int application(int phase, int facts) {
+        peerTime(0,DanpungGuide.peerTime(DanpungGuide.CP));
+        return exchange(APPLY_CHECK,phase,facts);
     }
 
-    private static synchronized int store(int why, int[] data, int[] info, int[] status, int[] arrow0, int[] arrow1, int[] arrow2, boolean canApply, DanpungCpTurn.LaneHint hint) {
+    private static synchronized boolean direct(int[] status, Object target, int phase) {
+        if (phase == -1 && begin() == null) return false;
+        if (!liveScope()) return false;
+        Object owner = lastOwner == null ? null : lastOwner.get();
+        boolean match = status != null && directStatus != null && directStatus.get() == status;
+        boolean current = phase == -1 ? status != null : match && directRevision == revision;
+        boolean ready = target != null && cluster(owner) == target;
+        int result = application(phase,4 | (current ? 1 : 0) | (ready ? 2 : 0));
+        if (phase == -1 && result == 2) {
+            directStatus = new WeakReference<int[]>(status);
+            directRevision = revision;
+        }
+        if (match && (phase == 0 || phase == 2 || result != 2)) {
+            directStatus = null;
+            directRevision = null;
+        }
+        if (phase == 2 && result == 2) bind(owner);
+        return result == 2;
+    }
+
+    /** v6 is the stock type-13 group. Only the byte-form path used collect.
+     * Check v10 (per-call identity) and u.Ak before encoding and after cpGate.
+     * The actual updateLaneInfo call remains on the stock path. */
+    public static boolean allowApply(Object group,int[] status,Object target,int phase) {
+        try {
+            if (group != null) return direct(status, target, phase);
+            Object owner;
+            int action;
+            synchronized(DanpungCpLaneSet.class) {
+                if (!liveScope()) return false;
+                owner=lastOwner==null?null:lastOwner.get();
+                boolean same=status!=null && pendingStatus!=null && pendingStatus.get()==status;
+                boolean ready=target!=null && (pendingCluster==null ||
+                        (pendingCluster.get()==target && cluster(owner)==target));
+                action=application(phase,(same?1:0)|(ready?2:0));
+                if(action<=0)return false;
+                if((action&4)!=0){pendingStatus=null;pendingCluster=null;}
+                if((action&1)!=0)shownOwner=null;
+            }
+            if((action&1)!=0 && owner!=null) DanpungJunction.route(owner);
+            return (action&2)!=0;
+        } catch(Throwable ignored) { return false; }
+    }
+
+    /** Only the success edge of updateLaneInfo may publish or arm replay.
+     * Null means the OEM threw. The hook rethrows that exact exception. */
+    public static void finishApply(Object group,int[] status,Object target,byte[] frame) {
+        try {
+            if (!allowApply(group,status,target,frame==null?0:2) || frame==null) return;
+            DanpungLane.cpDelivered(target,frame);
+            DanpungCpTurn.extraSent(target,frame);
+        } catch(Throwable ignored) { }
+    }
+
+    private static synchronized int store(int why, int[] data, int[] info, int[] status, int[] arrow0, int[] arrow1, int[] arrow2,
+            Object before, Object owner, DanpungCpTurn.LaneHint hint) {
+        Object target=why==0?cluster(owner):null;
+        boolean live=target!=null;
+        int plan=DLanesBridge.guidance(194,new int[]{revision==before && liveScope()?1:0,lastOwner!=null?1:0,live?1:0},STORE,why);
+        if(plan<=0)return -1;
+        revision=new Object();
         int recv = info[I_RECV], lanes = info[I_LANES];
         sets[0] = recv;
         sets[1] = lanes;
         sets[2] = why;
-        sets[3] = canApply && lanes > 0 && status != null && arrow0 != null && arrow1 != null && arrow2 != null
-                && status.length >= lanes && arrow0.length >= lanes && arrow1.length >= lanes && arrow2.length >= lanes ? 1 : 0;
+        sets[3] = (plan >> 1) & 1;
+        sets[BUFFER] = status == null ? 0 : status.length;
+        sets[BUFFER + 1] = arrow0 == null ? 0 : arrow0.length;
+        sets[BUFFER + 2] = arrow1 == null ? 0 : arrow1.length;
+        sets[BUFFER + 3] = arrow2 == null ? 0 : arrow2.length;
+        System.arraycopy(data, 0, sets, BUFFER + 4, 4 * MAX_LANES);
         writeHint(hint);
         int action = exchange(STORE, SystemClock.elapsedRealtime(), 0);
         if (action < 0) return -1;
@@ -328,15 +322,14 @@ public final class DanpungCpLaneSet {
             summary(recv, -1, why == 0 ? lanes : 0, action, sets[8], info);
             return -1;
         }
-        System.arraycopy(data, 0, rows[sets[0]], 0, 4 * MAX_LANES);
         if (action == ACT_APPLY) {
-            for (int k = 0; k < lanes; k++) {
-                status[k] = data[4 * k]; arrow0[k] = data[4 * k + 1]; arrow1[k] = data[4 * k + 2]; arrow2[k] = data[4 * k + 3];
-            }
-            status[0] |= sets[4] << DanpungLane.CP_HINT_SHIFT;
-            clearPendingBlank();
-            markClusterLanes(lastOwner == null ? null : lastOwner.get());
-            guideLogicalCleared = false;
+            pendingStatus=new WeakReference<int[]>(status);
+            pendingCluster=target==null?null:new WeakReference<Object>(target);
+            System.arraycopy(sets, BUFFER, status, 0, lanes);
+            System.arraycopy(sets, BUFFER + MAX_LANES, arrow0, 0, lanes);
+            System.arraycopy(sets, BUFFER + 2 * MAX_LANES, arrow1, 0, lanes);
+            System.arraycopy(sets, BUFFER + 3 * MAX_LANES, arrow2, 0, lanes);
+            bind(owner);
         }
         summary(recv, sets[1], lanes, action, 0, info);
         return action == ACT_APPLY ? lanes : -1;
@@ -347,66 +340,31 @@ public final class DanpungCpLaneSet {
         return result > 0 ? result : 0;
     }
 
-    private static boolean integerType(int t) {
-        return t == 0 || t == 1 || t == 2 || t == 4 || t == 5 || t == 6 || t == 8 || t == 9;
-    }
-
-    private static int scalar(Object entry, int maximum) {
-        try {
-            if (!integerType(DanpungCpRoute.number(entry, "getItemParamType"))) return FAILED;
-            int[] values = (int[]) DanpungCpRoute.call(entry, "getItemIntArray");
-            if (values == null || values.length != 1 || values[0] < 0 || values[0] > maximum) return FAILED;
-            return values[0];
-        } catch (Throwable t) {
-            return FAILED;
-        }
-    }
-
-    private static int listHead(Object entry, int maximum) {
-        try {
-            if (!integerType(DanpungCpRoute.number(entry, "getItemParamType"))) return FAILED;
-            int[] values = (int[]) DanpungCpRoute.call(entry, "getItemIntArray");
-            if (values == null || values.length == 0 || values.length > 256) return FAILED;
-            for (int value : values) if (value < 0 || value > maximum) return FAILED;
-            return values[0];
-        } catch (Throwable ignored) {
-            return FAILED;
-        }
-    }
-
     static int[] readRoute(Object message) {
-        int[] out = {FAILED, FAILED, FAILED, FAILED, FAILED};
-        int seen = 0;
-        boolean badState = false, badLane = false, badStep = false;
+        int[] entry = new int[6 + 256];
+        java.util.Arrays.fill(entry, 0, 5, FAILED);
         try {
-            if (message == null) return out;
             Object group = DanpungCpRoute.call(message, "getItemGroup");
-            if (group == null) return out;
-            int n = Math.min(DanpungCpRoute.number(group, "getItemCnt"), 256);
-            for (int i = 0; i < n; i++) {
-                Object entry = DanpungCpRoute.item(group, i);
-                if (entry == null) continue;
-                int field = DanpungCpRoute.number(entry, "getItemId");
-                if (field == 1) {
-                    int v = scalar(entry, 3);
-                    if ((seen & 1) != 0 || v == FAILED) badState = true;
-                    else { seen |= 1; out[0] = v; }
-                } else if (field >= 16 && field <= 18) {
-                    int idx = field - 15, bit = 1 << idx;
-                    int v = scalar(entry, field == 18 ? 1 : 65535);
-                    if ((seen & bit) != 0 || v == FAILED) badLane = true;
-                    else { seen |= bit; out[idx] = v; }
-                } else if (field == 13) {
-                    int v = listHead(entry, 65535);
-                    if ((seen & 16) != 0 || v == FAILED) badStep = true;
-                    else { seen |= 16; out[4] = v; }
-                }
+            int n = DanpungCpRoute.number(group, "getItemCnt");
+            int selected = DLanesBridge.guidance(123, new int[0], n, 0);
+            if (selected <= 0) return null;
+            for (int i = 0; i < n; ++i) {
+                Object item = DanpungCpRoute.item(group, i);
+                if (item == null) continue;
+                int field = DanpungCpRoute.number(item, "getItemId");
+                if (field < 0 || field >= 32 || (selected & (1 << field)) == 0) continue;
+                int[] values = null;
+                try {
+                    if (DanpungCpRoute.integerType(DanpungCpRoute.number(item, "getItemParamType")))
+                        values = (int[]) DanpungCpRoute.call(item, "getItemIntArray");
+                } catch (Throwable ignored) { }
+                int count = values == null ? 0 : values.length;
+                if (values != null && count <= entry.length - 6)
+                    System.arraycopy(values, 0, entry, 6, count);
+                if (DLanesBridge.guidance(120, entry, field, count) != 1) return null;
             }
-        } catch (Throwable ignored) { }
-        if (badState) out[0] = FAILED;
-        if (badLane) { out[1] = FAILED; out[2] = FAILED; out[3] = FAILED; }
-        if (badStep) out[4] = FAILED;
-        return out;
+        } catch (Throwable ignored) { return null; }
+        return java.util.Arrays.copyOf(entry, 5);
     }
 
     /**
@@ -415,16 +373,41 @@ public final class DanpungCpLaneSet {
      * or a prior physical blank frame for this owner/route generation still awaits confirmed sendLane delivery.
      */
     public static void route(Object owner, Object message) {
-        if (DanpungCpTurn.isRejectedRouteDispatch(owner, message)) return;
+        Object before = begin();
+        if (before == null || DanpungCpTurn.isRejectedRouteDispatch(owner, message)) return;
         try {
             if (enabled()) {
                 int[] fields = readRoute(message);
-                if (fields[0] == 0) DLanesBridge.sessionEnd();
-                else if (fields[0] == 1) DLanesBridge.sessionStart();
-                DLanesBridge.sessionHealthy();
+                if (fields==null || revision!=before) return;
                 DanpungCpTurn.LaneHint hint = DanpungCpTurn.laneHint(owner, message);
                 if (hint != null && !hint.live(owner)) hint = null;
-                int[] plan = decide(owner, fields, SystemClock.elapsedRealtime(), hint);
+                int[] plan;
+                int effects;
+                Object receipt;
+                synchronized (DanpungCpLaneSet.class) {
+                    int grant=DLanesBridge.guidance(194,new int[]{revision==before && liveScope()?1:0},ROUTE,fields[0]);
+                    if (grant<=0) return;
+                    revision=new Object();
+                    if ((grant&4)!=0) DLanesBridge.sessionEnd();
+                    if ((grant&2)!=0) DLanesBridge.sessionStart();
+                    DLanesBridge.sessionHealthy();
+                    plan=decide(owner,fields,SystemClock.elapsedRealtime(),hint);
+                    receipt=revision;
+                    effects=sets[9];
+                }
+                // Never take the lane monitor or invoke a cluster from inside
+                // the set table. A nested delivery can already own this label.
+                if ((effects & 9) != 0) {
+                    Object target=cluster(owner);
+                    synchronized (DanpungLane.class) {
+                        if (revision!=receipt || !liveScope()) return;
+                        if ((effects & 8) != 0) {
+                            DanpungResend.forget(DanpungGuide.CP);
+                            DanpungGuide.recordLaneOutput(DanpungGuide.CP, DanpungGuide.CP.cluster, 0);
+                        }
+                        if ((effects & 1) != 0 && revision==receipt) DanpungGuide.cpDistanceInvalidate(target);
+                    }
+                }
                 if (plan != null) perform(owner, plan);
             }
         } catch (Throwable ignored) { }
@@ -433,209 +416,103 @@ public final class DanpungCpLaneSet {
         } catch (Throwable ignored) { }
     }
 
-    static synchronized int[] shownSet() {
-        if (!enabled()) return null;
-        int action = exchange(SHOWN, 0, 0);
-        if (action == 2) return new int[] {-1, sets[1]};
-        if (action != 1) return null;
-        int n = sets[2];
-        int[] out = new int[2 + 4 * n];
-        out[0] = n;
-        out[1] = sets[1];
-        System.arraycopy(rows[sets[0]], 0, out, 2, 4 * n);
-        return out;
+    static synchronized int[] shownSet(Object expectedOwner) {
+        if (expectedOwner != null && !matches(shownOwner,expectedOwner)) return null;
+        if (!enabled() || !liveScope()) return null;
+        if (exchange(SHOWN, 0, 0) <= 0) return null;
+        return java.util.Arrays.copyOfRange(sets, BUFFER, BUFFER + sets[LENGTH]);
     }
 
-    private static boolean pendingBlankMatches(Object owner) {
-        if (pendingBlankAct == 0 || pendingBlankGen != routeEpoch) return false;
-        if (owner == null) return pendingBlankOwner == null;
-        Object po = pendingBlankOwner == null ? null : pendingBlankOwner.get();
-        return po != null && po == owner;
-    }
-
-    private static void armPendingBlank(Object owner, int act, int bound) {
-        pendingBlankAct = act;
-        pendingBlankBound = bound;
-        pendingBlankGen = routeEpoch;
-        pendingBlankLogicalCleared = false;
-        pendingBlankOwner = owner == null ? null : new WeakReference<Object>(owner);
-    }
-
-    private static int[] blankPlan(int act, int tag, int bound) {
-        return new int[] {act, tag, 0, bound, (pendingBlankLogicalCleared || guideLogicalCleared) ? 1 : 0};
-    }
-
-    private static synchronized int[] decide(int[] fields, long now) {
-        return decide(null, fields, now, null);
-    }
-
-    /** plan = {act, slot generation or blank epoch, lanes, bound, 4 * MAX_LANES words}; null = nothing to do. */
-    private static synchronized int[] decide(Object owner, int[] fields, long now, DanpungCpTurn.LaneHint hint) {
+    /** The per-delivery ticket may be consumed once, even across re-entrant Binder calls. */
+    private static int[] decide(Object owner, int[] fields, long now, DanpungCpTurn.LaneHint hint) {
         currentHint = hint;
-        if (owner != null) {
-            hasOwner = true;
+        int replacement = 0;
+        if (owner != null && !matches(lastOwner,owner)) {
+            if (lastOwner != null) {
+                Object target = cluster(owner);
+                replacement = target != null && target == cluster(lastOwner.get()) ? 48 : 16;
+            }
             lastOwner = new WeakReference<Object>(owner);
         }
-        if (pendingBlankAct != 0 && !pendingBlankMatches(owner)) clearPendingBlank();
-        if (clusterHasLanes && !clusterHasLanesFor(owner)) clearClusterLanes();
-        boolean pending = pendingBlankMatches(owner);
-        boolean occupied = clusterHasLanesFor(owner);
-        boolean wasCleared = (pending && pendingBlankLogicalCleared) || guideLogicalCleared;
         System.arraycopy(fields, 0, sets, 0, 4);
         sets[4] = fields.length > 4 ? fields[4] : FAILED;
         writeHint(hint);
-        sets[7] = (pending ? 1 : 0) | (occupied ? 2 : 0);
+        sets[7] = replacement | (matches(blankOwner, owner) ? 1 : 0) | (matches(shownOwner, owner) ? 2 : 0);
         int action = exchange(ROUTE, now, 0);
         if (action < 0) return null;
-        if ((sets[9] & 1) != 0) DanpungGuide.cpDistanceInvalidate(owner == null ? null : cluster(owner));
-        if ((sets[9] & 2) != 0) {
-            routeEpoch++;
-            clearPendingBlank();
-            if ((sets[9] & 4) != 0) currentHint = null;
-            if (pending || occupied) {
-                armPendingBlank(owner, ACT_CLEAR, -1);
-                pendingBlankLogicalCleared = wasCleared;
-            }
+        bind(owner);
+        // Copy the plan before calling the cluster. A Binder callback can
+        // re-enter shownSet() and replace the same native response buffer.
+        int n = sets[LENGTH];
+        int[] out = n == 0 ? null : new int[action == ACT_SEND ? 81 : n];
+        if (out != null) System.arraycopy(sets, BUFFER, out, 0, n);
+        int effects = sets[9];
+        if ((effects & 4) != 0) currentHint = null;
+        if ((effects & 8) != 0) {
+            pendingStatus = directStatus = null;
+            pendingCluster = null;
+            directRevision = null;
         }
-        if (action == ACT_SEND) {
-            int[] plan = new int[4 + 4 * MAX_LANES];
-            plan[0] = ACT_SEND; plan[1] = sets[3]; plan[2] = sets[2]; plan[3] = sets[1];
-            System.arraycopy(rows[sets[0]], 0, plan, 4, 4 * MAX_LANES);
-            plan[4] |= sets[4] << DanpungLane.CP_HINT_SHIFT;
-            return plan;
-        }
-        if (action == ACT_SKIP && pendingBlankMatches(owner))
-            return blankPlan(pendingBlankAct, pendingBlankGen, pendingBlankBound);
-        if (action == ACT_END || action == ACT_CLEAR) {
-            int bound = action == ACT_END ? -1 : sets[1];
-            armPendingBlank(owner, action, bound);
-            pendingBlankLogicalCleared = action == ACT_END ? wasCleared : guideLogicalCleared;
-            return blankPlan(action, routeEpoch, bound);
-        }
-        return null;
+        return out;
     }
 
-    static byte[] frame(int lanes, int[] status, int[] arrow0, int[] arrow1, int[] arrow2) {
-        byte[] f = new byte[0x51];
-        f[0] = (byte) 0xf1;
-        f[1] = (byte) lanes;
-        for (int k = 0; k < lanes; k++) {
-            f[3 + k] = (byte) status[k];
-            f[19 + 3 * k] = (byte) arrow0[k];
-            f[20 + 3 * k] = (byte) arrow1[k];
-            f[21 + 3 * k] = (byte) arrow2[k];
+    static byte[] compose(int[] plan) {
+        int reason = DLanesBridge.guidance(ENCODE, plan, 0, 0);
+        if (reason < 0) return null;
+        byte[] out = new byte[81];
+        byte[] before = DanpungLog.on() ? new byte[81] : null;
+        for (int i = 0; i < out.length; ++i) {
+            out[i] = (byte)(plan[i] >>> 8);
+            if (before != null) before[i] = (byte)plan[i];
         }
-        return f;
+        if (reason > 0 && reason != 9) DanpungLog.cpStop(8, reason);
+        if (before != null) DanpungLane.capture("cp", "u.applyLanes", 6, before,
+                java.util.Arrays.equals(out, before) ? null : out, "");
+        return out;
     }
 
-    /** Outside the monitor: the cluster call is a binder transaction. */
+    /** Binder calls stay outside the table monitor. */
     private static void perform(Object owner, int[] plan) {
-        int act = plan[0], tag = plan[1], lanes = plan[2], bound = plan[3];
-        boolean deferredLogicalClear = (act == ACT_CLEAR || act == ACT_END) && plan.length > 4 && plan[4] != 0;
+        int act = plan[0], ticket = plan[1], lanes = plan[2], bound = plan[3];
+        boolean deferred = act != ACT_SEND && plan[4] != 0;
         Object cluster = cluster(owner);
+        if (!current(ticket)) return;
+        long peer=DanpungGuide.peerTime(DanpungGuide.CP);
+        int outcome;
+        byte[] gated = null;
         if (cluster == null) {
-            synchronized (DanpungCpLaneSet.class) {
-                // Not shown: the next 0x5201 tries again even when nothing in it changed.
-                if (act == ACT_SEND) exchange(RECEIPT, ACT_SEND, tag);
-                if ((act == ACT_CLEAR || act == ACT_END) && pendingBlankAct == act && pendingBlankGen == tag) {
-                    pendingBlankLogicalCleared = true;
-                    guideLogicalCleared = true;
-                }
-                // For ACT_CLEAR / ACT_END, pendingBlank and clusterHasLanes stay armed until confirmed delivery or takeover.
-                summary(RECV_NONE, bound, lanes, ACT_NOCLUSTER, 0, null);
-            }
-            if (act == ACT_CLEAR) {
-                DanpungResend.forget(DanpungGuide.CP);
-                DanpungGuide.sent(DanpungGuide.CP, null, 0, 0);
-            } else if (act == ACT_END) {
-                DanpungResend.forget(DanpungGuide.CP);
-                if (!DanpungGuide.clearSuperseded(DanpungGuide.CP)) DanpungGuide.end(DanpungGuide.CP, null);
-            }
-            return;
-        }
-        if (act == ACT_END) {
-            boolean sent = false;
-            boolean allowed;
-            if (deferredLogicalClear) {
-                allowed = !DanpungGuide.clearSuperseded(DanpungGuide.CP);
-                if (allowed) {
-                    DanpungGuide.cpDeferredLabelOff(cluster);
-                    sent = DanpungLane.sendLane(cluster, DanpungLane.clearFrame(null), false);
-                }
-            } else {
-                allowed = DanpungLane.cpClearBegin(cluster);
-                if (allowed) sent = DanpungLane.sendLane(cluster, DanpungLane.clearFrame(null), false);
-            }
-            synchronized (DanpungCpLaneSet.class) {
-                if (sent || !allowed) {
-                    if (pendingBlankAct == ACT_END && pendingBlankGen == tag) clearPendingBlank();
-                    if (clusterHasLanesFor(owner)) clearClusterLanes();
-                    guideLogicalCleared = false;
-                } else {
-                    if (pendingBlankAct == ACT_END && pendingBlankGen == tag) pendingBlankLogicalCleared = true;
-                    guideLogicalCleared = true;
-                }
-            }
-            logged(bound, 0, allowed ? (sent ? ACT_END : ACT_SKIP) : ACT_SKIP);
-            return;
-        }
-        byte[] out;
-        if (act == ACT_SEND) {
-            int[] status = new int[MAX_LANES], a0 = new int[MAX_LANES], a1 = new int[MAX_LANES], a2 = new int[MAX_LANES];
-            for (int k = 0; k < lanes; k++) {
-                status[k] = plan[4 + 4 * k]; a0[k] = plan[5 + 4 * k]; a1[k] = plan[6 + 4 * k]; a2[k] = plan[7 + 4 * k];
-            }
-            out = frame(lanes, status, a0, a1, a2);
-            DanpungLane.cp(out, status, a0, a1, a2);
+            outcome = 8;
+        } else if (act == ACT_END) {
+            boolean allowed = deferred ? !DanpungGuide.clearSuperseded(DanpungGuide.CP) : DanpungLane.cpClearBegin(cluster);
+            if (allowed && deferred) DanpungGuide.cpDeferredLabelOff(cluster);
+            boolean sent = allowed && current(ticket) && cluster(owner)==cluster
+                    && DanpungLane.sendLane(cluster, DanpungLane.clearFrame(null), false);
+            outcome = sent ? 3 : allowed ? 2 : 4;
         } else {
-            out = DanpungLane.clearFrame(null);
-        }
-        DanpungCpInput.frameBytes(out, -1);
-        boolean superseded = false;
-        byte[] gated;
-        if (act == ACT_CLEAR && deferredLogicalClear) {
-            superseded = DanpungGuide.phoneSuperseded(DanpungGuide.CP);
-            if (superseded) {
-                gated = null;
-            } else {
-                DanpungResend.forget(DanpungGuide.CP);
-                DanpungGuide.sent(DanpungGuide.CP, cluster, 0, 0);
-                gated = out;
-            }
-        } else {
-            gated = DanpungLane.cpGate(cluster, out);
-        }
-        DanpungCpInput.frameBytes(out, gated == null ? 0 : 1);
-        boolean sent = gated != null && DanpungLane.sendLane(cluster, gated, false);
-        if (act == ACT_SEND) {
-            if (gated != null && !sent) {
-                DanpungResend.forget(DanpungGuide.CP);
-                DanpungGuide.sent(DanpungGuide.CP, cluster, 0, 0);
-            }
-            synchronized (DanpungCpLaneSet.class) {
-                if (sent) {
-                    clearPendingBlank();
-                    markClusterLanes(owner);
-                    guideLogicalCleared = false;
-                } else {
-                    if (gated != null) guideLogicalCleared = true;
-                    exchange(RECEIPT, ACT_SEND, tag);
+            byte[] out = act == ACT_SEND ? compose(plan) : DanpungLane.clearFrame(null);
+            if (out == null) { settle(owner,cluster,ticket,0,peer); return; }
+            DanpungCpInput.frameBytes(out, -1);
+            if (deferred) {
+                if (!DanpungGuide.phoneSuperseded(DanpungGuide.CP)) {
+                    gated = out;
+                    DanpungResend.forget(DanpungGuide.CP);
+                    DanpungGuide.recordLaneOutput(DanpungGuide.CP, cluster, 0);
                 }
-            }
-        } else if (act == ACT_CLEAR) {
-            if (!superseded) superseded = gated == null && DanpungGuide.phoneSuperseded(DanpungGuide.CP);
-            synchronized (DanpungCpLaneSet.class) {
-                if (sent || superseded) {
-                    if (pendingBlankAct == ACT_CLEAR && pendingBlankGen == tag) clearPendingBlank();
-                    if (clusterHasLanesFor(owner)) clearClusterLanes();
-                    guideLogicalCleared = false;
-                } else if (gated != null) {
-                    if (pendingBlankAct == ACT_CLEAR && pendingBlankGen == tag) pendingBlankLogicalCleared = true;
-                    guideLogicalCleared = true;
-                }
-            }
+            } else gated = DanpungLane.cpGate(cluster, out);
+            DanpungCpInput.frameBytes(out, gated == null ? 0 : 1);
+            boolean sent = gated != null && current(ticket) && cluster(owner)==cluster
+                    && DanpungLane.sendLane(cluster, gated, false);
+            outcome = sent ? 3 : gated != null ? 2 :
+                    act == ACT_CLEAR && DanpungGuide.phoneSuperseded(DanpungGuide.CP) ? 4 : 0;
         }
-        logged(bound, lanes, sent ? act : ACT_SKIP);
+        int effects = settle(owner,cluster,ticket,outcome,peer);
+        if (effects == 0) return;
+        if ((effects & 16) != 0) DanpungLane.cpDelivered(cluster,gated);
+        if ((effects & 32) != 0) DanpungResend.forget(DanpungGuide.CP);
+        if ((effects & 64) != 0) DanpungGuide.recordLaneOutput(DanpungGuide.CP, cluster, 0);
+        if ((effects & 128) != 0 && !DanpungGuide.clearSuperseded(DanpungGuide.CP))
+            DanpungGuide.endPhoneOutput(DanpungGuide.CP, null);
+        logged(bound, lanes, effects & 15);
     }
 
     private static synchronized void logged(int bound, int lanes, int act) {
@@ -644,18 +521,10 @@ public final class DanpungCpLaneSet {
 
     /** u.disconnected entry and a source change: forget every set and the route state. The stock code sends its own blank. */
     public static void sessionEnd() {
-        DLanesBridge.sessionEnd();
         try {
             synchronized (DanpungCpLaneSet.class) {
-                boolean had = exchange(FINISH, 0, 0) == 1 || pendingBlankAct != 0 || clusterHasLanes;
-                currentHint = null;
-                clearPendingBlank();
-                clearClusterLanes();
-                guideLogicalCleared = false;
-                hasOwner = false;
-                lastOwner = null;
-                routeEpoch++;
-                if (had) summary(RECV_NONE, -1, 0, ACT_SESSION, 0, null);
+                DLanesBridge.sessionEnd();
+                retire();
             }
         } catch (Throwable ignored) { }
         try { 
@@ -695,7 +564,7 @@ public final class DanpungCpLaneSet {
 
     /** The decision table: the popup on top and the CarPlay screen right under it. */
     static boolean popupOverCarPlay(String top, String below) {
-        if (!KEY_POPUP.equals(top)) return false;
-        return CARPLAY_SCREEN.equals(below);
+        return DLanesBridge.guidance(124, new int[1], KEY_POPUP.equals(top) ? 1 : 0,
+                CARPLAY_SCREEN.equals(below) ? 1 : 0) == 1;
     }
 }

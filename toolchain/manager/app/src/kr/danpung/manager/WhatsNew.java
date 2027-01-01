@@ -17,7 +17,7 @@ import android.widget.TextView;
 
 /** The confirmation belongs to the installed APK. The notes compare product releases. */
 final class WhatsNew {
-    static final String RELEASE_RANGE = "1.0.3 → 1.0.4";
+    static final String RELEASE_RANGE = "1.0.4 → 1.0.5";
     private static final String BUILD = About.VERSION + "/" + About.VERSION_CODE;
     private final MainActivity app;
     private AlertDialog window;
@@ -125,7 +125,7 @@ final class WhatsNew {
         card.setPadding(pad, app.dp(6), pad, app.dp(9));
         LinearLayout header = new LinearLayout(app);
         header.setOrientation(LinearLayout.HORIZONTAL);
-        TextView title = app.text(t("단풍 새 기능", "What’s new in Danpung") + "  ·  " + RELEASE_RANGE, 17);
+        TextView title = app.text(t("새 기능과 수정 사항", "What’s new and fixed") + "  ·  " + RELEASE_RANGE, 17);
         title.setTextColor(DanpungColors.AMBER);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setPadding(0, app.dp(8), 0, app.dp(9));
@@ -199,11 +199,20 @@ final class WhatsNew {
         return background;
     }
 
-    private void item(LinearLayout body, String title, String detail) {
+    private void heading(LinearLayout body, String title) {
+        TextView heading = app.text(title, 16);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        heading.setTextColor(DanpungColors.AMBER);
+        heading.setPadding(0, app.dp(14), 0, app.dp(4));
+        body.addView(heading);
+    }
+
+    private void item(LinearLayout body, int change, String title, String detail) {
         TextView label = app.text(title, 15);
         label.setTextColor(DanpungColors.SKY);
         label.setTypeface(Typeface.DEFAULT_BOLD);
         label.setPadding(0, app.dp(9), 0, app.dp(3));
+        if (change != 0) app.markChange(label, change, null);
         body.addView(label);
         TextView text = app.text(detail, 13);
         text.setTextColor(DanpungColors.TEXT_SOFT);
@@ -213,32 +222,62 @@ final class WhatsNew {
 
     // This is one release comparison. Trial numbers only decide when the
     // window opens. The product changes are the same for every upgrade path.
-    // Each note names the menu and the starting state. Diagnostics and
-    // developer-only options stay in the change log.
+    // Keep installation advice outside the release groups. Only stable,
+    // owner-facing changes belong here. Lab controls are marked in Scenarios.
+    static String guidanceTitle() {
+        return t("안내·경보 첫 소리 보정", "Navigation prompts and alerts");
+    }
+
+    static String guidanceNote() {
+        return t("Android Auto와 CarPlay에서 안내나 경보의 첫 소리가 잘리는 현상을 줄이기 위해 짧은 버퍼를 자동으로 적용합니다. 이어지는 안내와 음악에 섞인 소리에는 적용하지 않습니다.",
+                "Android Auto and CarPlay use a short buffer to help preserve the start of navigation prompts and alerts. It is skipped for continuous audio and sounds mixed into music.");
+    }
+
+    static String videoSyncNote() {
+        return t("정차·P단에서 휴대전화의 동기화 요청이 있을 때만 소리보다 앞선 영상을 자동으로 늦춥니다. 소리 대기량에 따라 영상 속도를 맞추며, 한 프레임에 최대 100ms씩 기다립니다. 휴대전화가 허용한 범위를 넘는 차이는 남을 수 있습니다. 동기화 요청이 없으면 순정 재생을 유지합니다. 영상 지원 여부는 휴대전화와 앱에 따라 다릅니다.",
+                "When parked in P, video that runs ahead of audio is delayed only if the phone requests sync. The player uses the audio queue to pace video, waiting up to 100 ms per frame. Skew beyond the phone’s allowance can remain. Without a sync request, factory playback continues. Video support depends on the phone and app.");
+    }
+
     private void releaseNotes(LinearLayout body) {
-        item(body, t("앱에서 업데이트", "Update in the app"),
+        item(body, 0, t("설치 전 확인", "Before you install"),
                 t("설치하면 차량에 남은 기록이 지워집니다. 기록 → USB 저장에서 필요한 기록을 먼저 USB에 저장하세요. USB와 앱 설치 모두 NEMESIS 1.17.4 이상이 필요합니다. 주차한 상태에서 Wi-Fi나 핫스팟을 연결한 뒤 정보 → 업데이트에서 버전을 고르세요. 설치가 끝나면 차량 화면이 다시 시작됩니다.",
                   "Installation erases logs on the car. To keep them, save them to USB first under Logs → Save to USB. USB and in-app installation both require NEMESIS 1.17.4 or later. Please stay parked, connect to Wi-Fi or a hotspot and choose a version under About → Update. The head unit will restart."));
-        item(body, t("빨라진 공조 반응", "Faster climate response"),
-                t("CarPlay와 Android Auto의 공조 화면이 누른 결과와 차량에서 바뀐 값을 더 빨리 보여 줍니다. 따로 설정할 것은 없습니다.",
-                  "Climate on CarPlay and Android Auto shows the result of a tap and changes made in the car sooner. There is nothing to set up."));
-        item(body, t("CarPlay 음악 음량", "CarPlay music volume"),
-                t("무선 와이드 전체 화면에서 공조가 켜져 있으면, 차량에서 음량을 조절할 때 차량 팝업이 나오고 CarPlay의 음량 막대도 바로 따라옵니다. 막대를 움직이면 차량의 음악 음량이 바뀝니다. 막대를 끝까지 올리면 차량 음량의 40%이며, 더 크게 들으려면 차량에서 조절하세요. 후석 취침 모드와 후석 대화 모드에서는 막대로 바꿀 수 없습니다.",
-                  "In wireless wide full screen with climate on, turning the car’s volume knob shows the car’s popup, and the bar in CarPlay follows at once. Dragging the bar changes the car’s music volume. A full bar is 40% of the car’s range, so use the knob to go louder. The bar does not work in rear quiet or rear talk mode."));
-        item(body, t("CarPlay 첫 연결", "First CarPlay connection"),
-                t("무선 와이드 전체 화면에서 시동 후 첫 연결부터 공조와 테마가 나오도록 준비를 앞당겼습니다. 연결이 최대 1초 늦어질 수 있습니다.",
-                  "In wireless wide full screen, climate and themes are now prepared before the first connection after starting the car. A connection may take up to 1 second longer."));
-        item(body, t("회전 안내 거리", "Turn distance"),
-                t("Android Auto 길안내 필터를 쓸 때 지난 화살표에 다음 회전의 거리가 붙거나 단속 경보의 거리가 안내 거리로 나오는 일을 줄였습니다. 휴대전화의 이동식 단속 경보는 계기판과 HUD에 나오지 않으니 정차 후 휴대전화에서 확인하세요. 같은 방향 회전이 이어지면 다음 거리가 1초쯤 늦게 나올 수 있습니다.",
-                  "With an Android Auto guidance filter, the old arrow is less likely to show the next turn’s distance or the distance to a camera. The phone’s mobile camera alerts do not appear on the cluster or HUD, so check your phone when parked. With two turns in the same direction, the next distance may appear about 1 second later."));
-        item(body, t("추천 차선", "Recommended lane"),
-                t("계기판·HUD 차선 안내에서 추천 추정을 켜면 갈림길과 고속도로 진출입에서도 차선을 표시합니다. 교차로가 가깝거나 거리를 확인하기 어려우면 추천 색이 잠시 사라질 수 있습니다. 도로 표지와 노면 표시를 우선하세요.",
-                  "With Estimate lanes on, the cluster and HUD can highlight lanes at forks and motorway exits. At closely spaced junctions or when the distance is uncertain, the highlight may disappear briefly. Follow the road signs and lane markings."));
-        item(body, t("단속 카메라 막대", "Camera distance bar"),
-                t("순정 경고 막대 우선을 켜 두면 순정 지도의 단속 카메라가 1km 안에 들어올 때 카메라까지의 거리를 막대로 보여 줍니다. 구간 단속은 끝나기 1km 전부터 나옵니다.",
-                  "With the car’s warning bar given priority, a bar counts down to a camera from the car’s own map within 1 km. For average-speed zones it starts 1 km before the end."));
-        item(body, t("연결 끊김과 오류 알림", "Lost connection and error notices"),
-                t("저장하지 않은 기록이 20건 쌓였을 때만 알립니다. Android Auto 연결 끊김은 앱 오류와 나눠 알리고, 분할 화면을 여러 번 접었다 펴도 오류로 보지 않습니다.",
-                  "You are notified only when 20 unsaved records are there. A lost Android Auto connection is reported separately from an app error, and folding the split screen several times is not an error."));
+
+        heading(body, t("새 기능", "New features"));
+        item(body, MainActivity.NEW, t("지도 노브로 포커스 이동·선택", "Map knob navigation"),
+                t("공통 설정에서 켜고 휴대전화를 다시 연결하세요. Android Auto와 무선 CarPlay에서 순정 지도 확대·축소 조작부로 항목을 옮기고 짧게 눌러 선택합니다. 기본은 꺼짐입니다.",
+                  "Turn this on in General and reconnect the phone. In Android Auto and wireless CarPlay, move focus with the factory map zoom control. Press briefly to select. Off by default."));
+        item(body, MainActivity.NEW, t("Android Auto 주차 중 영상 싱크", "Parked video sync in Android Auto"),
+                videoSyncNote());
+        item(body, MainActivity.NEW, guidanceTitle(), guidanceNote());
+        item(body, MainActivity.NEW, t("다른 패키지 정비 안내", "Other packages"),
+                t("진단 → LivePatch에서 JMK Wi-Fi를 설치하거나 HMG-API를 제거할 때의 작업 순서와 안전 모드 확인 방법을 볼 수 있습니다.",
+                  "Open Diagnostics → LivePatch to see how to check Safe Mode before installing JMK Wi-Fi or removing HMG-API."));
+        item(body, MainActivity.NEW, t("메뉴의 변경 표시", "Menu badges"),
+                t("빨간 N 또는 NEW는 새 기능, 파란 M 또는 MOD는 수정된 기능입니다. 탭에 두 종류가 함께 있으면 새 기능을 먼저 표시합니다.",
+                  "Red N or NEW marks a new feature. Blue M or MOD marks a change to an existing feature. A tab with both shows the new feature badge."));
+
+        heading(body, t("수정 사항", "Changes and fixes"));
+        item(body, MainActivity.MOD, t("화면 테마", "Display theme"),
+                t("시동 후 순정 지도의 첫 주야간 정보가 일부만 저장됐다면 다시 받은 값으로 보완합니다. 내비 앱만 다시 시작할 때는 이미 저장된 정상 값을 유지합니다.",
+                  "If the first day or night reading from the factory map after startup is incomplete, Danpung replaces it with a valid reading. Restarting the navigation app preserves a valid first reading."));
+        item(body, MainActivity.MOD, t("CarPlay 내비 안내음", "CarPlay navigation audio"),
+                t("무선 CarPlay 전체 화면의 차량 앱에서 안내 음량을 조절하면 마지막 값이 이 차량에 저장됩니다. 휴대전화를 바꾸거나 재시동해도 단풍의 안내음 상한 안에서 복원합니다. 음악과 섞여 들어오는 안내음에는 따로 적용할 수 없습니다.",
+                  "The Vehicle app in full-screen wireless CarPlay now saves the last guidance volume for this car. It stays within the limit set in Danpung after a restart or a change of phone. Guidance mixed into music cannot be adjusted separately."));
+        item(body, MainActivity.MOD, t("Android Auto 공조 버튼 배치", "Android Auto climate controls"),
+                t("오른쪽에 둔 버튼이 왼쪽으로 넘어가던 문제를 고쳤습니다. 같은 좌석의 열선과 통풍을 모두 고정하면 편집 화면에서도 한 쌍으로 이동합니다. 두 버튼의 순서는 Android Auto가 정합니다.",
+                  "Right-side buttons now keep their side. When heating and ventilation for one seat are both pinned, they move together in the editor. Android Auto sets their order."));
+        item(body, MainActivity.MOD, t("계기판 추천 차선", "Recommended lanes in the cluster"),
+                t("Android Auto에서 직진과 갈림길 화살표가 함께 있을 때 일부 추천 차선이 빠지던 문제를 줄였습니다. CarPlay에서는 끝난 경로의 추천이 남지 않도록 새 차선 정보를 기다립니다. 추천 색이 잠시 사라질 수 있습니다.",
+                  "Android Auto now handles more lane combinations with both straight and fork arrows. CarPlay waits for fresh lane data to avoid showing a previous route. The highlight may disappear briefly."));
+        item(body, MainActivity.MOD, t("니로 회전교차로 출구", "Roundabout exits on Niro"),
+                t("일부 니로에서 CarPlay로 회전교차로에 접근할 때 계기판에 원만 남던 문제를 고쳤습니다. 가까워져도 원래 출구 그림을 유지합니다.",
+                  "On affected Niro models, the cluster keeps the original exit symbol as you approach a roundabout in CarPlay instead of showing just the circle."));
+        item(body, MainActivity.MOD, t("무선 연결과 기기 전환", "Wireless connections and switching phones"),
+                t("이전 휴대전화의 종료 신호가 늦게 도착해도 새 연결을 유지하도록 바꿨습니다. 외장 Wi-Fi 어댑터가 직접 연 액세스 포인트도 연결 조건을 확인한 뒤 사용합니다.",
+                  "Late disconnects from a previous phone no longer cancel a new connection. The system can also use a verified access point managed by an external Wi-Fi adapter."));
+        item(body, MainActivity.MOD, t("설치 파일 확인", "Installed file checks"),
+                t("NEMESIS 1.18이 변경 없는 CarPlayUtils를 건너뛰면 원본과 대조합니다. 일치할 때만 ‘순정 유지’로 표시합니다.",
+                  "When NEMESIS 1.18 skips an unchanged CarPlayUtils file, Danpung checks it against the factory version. Only matching files are shown as kept."));
     }
 }

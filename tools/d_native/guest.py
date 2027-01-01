@@ -126,6 +126,42 @@ def prepare_guest(scratch, fixture, imports, assembler, lld):
     return work, system_lib, ld, run, compile_c, env
 
 
+def gal_fixture(work, qemu):
+    """Supply four development permissions in the disposable guest only."""
+    data = bytearray()
+
+    def node(word):
+        pos = len(data)
+        data.extend(struct.pack("<5I", len(word), 0, 0, 0, 0) + word + b"\0")
+        data.extend(b"\0" * (-len(data) % 4))
+        return pos
+
+    root, sys_node, product = (node(k) for k in (b"", b"sys", b"danpung"))
+    struct.pack_into("<I", data, root + 16, sys_node)
+    struct.pack_into("<I", data, sys_node + 16, product)
+    # Sibling keys ordered first by length and then by byte value.
+    link = product + 16
+    for name in (b"evm", b"diag", b"aaradio", b"aaenergy"):
+        entry = node(name)
+        struct.pack_into("<I", data, link, entry)
+        link = entry + 12
+        struct.pack_into("<I", data, entry + 4, len(data))
+        data.extend(struct.pack("<I92s", 0x01000002, b"1") + b"sys.danpung." + name + b"\0")
+        data.extend(b"\0" * (-len(data) % 4))
+    header = struct.pack("<4I", len(data), 0, 0x504f5250, 0xfc6ed0ab).ljust(128, b"\0")
+    area = work / "root/dev/__properties__"
+    original = area.read_bytes()
+    try:
+        area.chmod(0o600)
+        area.write_bytes((header + data).ljust(128 * 1024, b"\0"))
+        area.chmod(0o444)
+        run_mode(work, qemu, "DAaBridge-gal")
+    finally:
+        area.chmod(0o600)
+        area.write_bytes(original)
+        area.chmod(0o444)
+
+
 def guest_environment():
     """Do not let a same-named host JNI library shadow an ARM guest library."""
     guest_env = dict(os.environ)
@@ -166,6 +202,8 @@ def verify(scratch, fixture, products, imports, assembler, lld, qemu, take=None)
 
     guest("minimal", 0)
     for suffix in ("", "$nms1", "$nms8", "-absent", "-register-error", "-nonnative-then-nms1"):
+        guest("WirelessPolicy" + suffix, 0)
+    for suffix in ("-delete", "-delete$nms8", "-delete-error", "-binder", "-binder$nms8", "-binder-error"):
         guest("WirelessPolicy" + suffix, 0)
     for mode in ("DLanesBridge", "DLanesBridge$nms1", "DLanesBridge$nms8",
                  "DLanesBridge-absent", "DLanesBridge-register-error",
@@ -211,8 +249,12 @@ def verify(scratch, fixture, products, imports, assembler, lld, qemu, take=None)
             "--defsym", f"DANPUNG_RAW_TAP={tap_val}", "-o", tx_obj,
             ROOT / "src/kr-aanav/transport.S")
         run(*ld, "-shared", "-Bsymbolic", "-T", SOURCE / "mock.ld", "--hash-style=sysv",
-            "-soname", receiver.name, "-z", "defs", "-o", receiver, work / "aa-fixture.o", tx_obj)
+            "-soname", receiver.name, "-z", "defs", "-o", receiver, work / "aa-fixture.o", tx_obj,
+            # As on both receiver generations, resolve usleep through a
+            # retained Bionic dependency. Exercise actual input pacing.
+            "--no-as-needed", system_lib / "libc.so")
         guest("DAaBridge-fixture", 0)
+        gal_fixture(work, qemu)
     mock = system_lib / "libDanpungGuestOem.so"
     mock_flags = ["-shared", "-T", SOURCE / "mock.ld", "-z", "defs", "--allow-shlib-undefined"]
     run(*ld, *mock_flags, "--hash-style=sysv", "-soname", mock.name, "-o", mock,

@@ -39,19 +39,39 @@ public final class BarrierReplay implements InvocationHandler {
         current.arg1 = 12;
         current.arg2 = 34;
         current.obj = new Object();
+        Object selected = current.obj;
+        Message expired = null;
+        int prior = 0;
         for (int attempt = 0; attempt < 3; attempt++) {
             queued = null;
             ConnectionReplay.check(!DanpungPendingSwitch.beforeMessage(handler, current), "현재 실행 유예");
             ConnectionReplay.check(queued != null && queued != current && delay == 250, "새 메시지를 250 ms 후 예약");
-            ConnectionReplay.check(queued.what == current.what && queued.arg1 == current.arg1
-                    && queued.arg2 == current.arg2 && queued.obj == current.obj, "선택 대상과 인자 보존");
+            // A queued copy carries a one-use ticket in arg2. The hook restores the
+            // original argument only on entry, before stock code can receive it.
+            ConnectionReplay.check(current.what == 0 && current.arg1 == 12 && current.arg2 == 34
+                    && current.obj == selected, "호출 진입 시 원래 선택과 인자 복원");
+            ConnectionReplay.check(queued.what == 0 && queued.arg1 == 12 && queued.obj == selected
+                    && queued.arg2 > 0 && queued.arg2 != 34 && queued.arg2 != prior, "새 유예 번호");
+            prior = queued.arg2;
+            if (attempt == 0) {
+                expired = Message.obtain();
+                expired.what = queued.what;
+                expired.arg1 = queued.arg1;
+                expired.arg2 = queued.arg2;
+                expired.obj = queued.obj;
+            }
             current = queued;
         }
         queued = null;
         ConnectionReplay.check(DanpungPendingSwitch.beforeMessage(handler, current) && queued == null,
                 "세 번 이후에는 원래 처리를 진행");
+        ConnectionReplay.check(current.what == 0 && current.arg1 == 12 && current.arg2 == 34
+                && current.obj == selected, "순정 인계 시 선택 대상과 인자 보존");
+        ConnectionReplay.check(!DanpungPendingSwitch.beforeMessage(handler,expired) && queued == null,
+                "처리한 메시지 사본은 재사용 불가");
         canQueue = false;
-        ConnectionReplay.check(DanpungPendingSwitch.beforeMessage(handler, current), "재예약 실패 시 원래 처리");
+        ConnectionReplay.check(DanpungPendingSwitch.beforeMessage(handler, current)
+                && current.arg1 == 12 && current.arg2 == 34 && current.obj == selected, "재예약 실패 시 원래 처리");
         canQueue = true;
         stopping = false;
         queued = null;

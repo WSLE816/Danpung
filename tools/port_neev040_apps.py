@@ -209,7 +209,18 @@ def splice(work):
                 # V040은 v1을 getIntExtra의 기본값으로 쓴다. 다음 명령이 덮는 v2만 사용한다.
                 add = [line.replace(" v1", " v2") for line in add]
             elif cls == "GalReceiverService":
-                check(a == 2 and body[6:] == old[2:], key)
+                check(key == "onDestroy()V" and a == 2 and body[6:] == old[2:], key)
+                # Preserve the stock V040 teardown. Match the two variants by
+                # their actual registration, not just the number of insertions.
+                prefix = "invoke-static {p0}, Lkr/danpung/usbexisting/"
+                detach = prefix + "DanpungExistingAp;->detach(Ljava/lang/Object;)V"
+                register = prefix + "MapActions;->service(Ljava/lang/Object;)V"
+                stop = prefix + "MapActions;->stop(Ljava/lang/Object;)V"
+                patched = clean(lines(root, "patch", cls))
+                count = patched.count(register)
+                check(count in (0, 1) and patched.count(stop) == count, "GPM 입력 서비스 등록·종료 쌍")
+                check(add == ([detach, stop] if count else [detach]), "GPM 입력 서비스 종료 순서")
+                expected = [len(add)]
                 i = 2
             else:
                 n = 10 if cls == "DipoService" else 20
@@ -245,6 +256,194 @@ def reflection_rules(root, *, owner_selects_layout):
     return rules
 
 
+_OBJECT_FIELD = "field(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;"
+_SHARED_DECL = ".method private static declared(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;"
+
+
+def shared_field_reads(standard, sources):
+    """Check the complete shared-reader call surface before renaming any field."""
+    if ".method static safeIntField(" not in standard:
+        # Through r6, CpTurn wrapped selected CpStandard accessors locally.
+        check(".method private static " + _OBJECT_FIELD in sources["DanpungCpTurn"],
+              "CP 공통 필드 판독기 누락")
+        return
+    sigs = dict(field=_OBJECT_FIELD, integer="integer(Ljava/lang/Object;Ljava/lang/String;)I",
+                safeIntField="safeIntField(Ljava/lang/Object;Ljava/lang/String;I)I")
+    check(standard.count(_SHARED_DECL) == 1 and all(
+        standard.count(".method static " + sig + "\n") == 1 for sig in sigs.values()), "CP 공통 판독기 서명")
+    counts = {"DanpungCpTurn": (24, 8, 8), "DanpungJunction": (4, 4, 2), "DanpungCpLaneSet": (1, 0, 0)}
+    for stem, expected in counts.items():
+        slots = collections.Counter(re.findall(
+            r'(?m)^\s*invoke-static(?:/range)? \{[^}]+\}, (\S+;->(?:field|integer|safeIntField)\(\S+)$',
+            sources[stem]))
+        target = collections.Counter({"Lkr/danpung/DanpungCpStandard;->" + sig: n
+                                      for sig, n in zip(sigs.values(), expected) if n})
+        check(slots == target, stem + " 공통 필드 판독기 호출")
+
+
+def turn_field_call(source, key):
+    # Legacy packs keep this reader on CpTurn. A shared call must use
+    # CpStandard throughout, including the exact register holding the key.
+    owner = "DanpungCpTurn" if ".method private static " + _OBJECT_FIELD in source else "DanpungCpStandard"
+    return (r'(?m)^\s*const-string(?:/jumbo)? (\w+), "' + key + r'"\s*\n\s*'
+            r'invoke-static \{p0, \1\}, Lkr/danpung/' + owner + ";->" + re.escape(_OBJECT_FIELD) + "$")
+
+
+def shared_route_head(source, rules):
+    """공유된 선두 인덱스 판독기와 세 호출 위치를 V039 입력에서 검사한다."""
+    ref = "routeHead(Ljava/lang/Object;)I"
+    signature = ".method private static " + ref
+    if signature not in source:
+        return False
+    check(source.count(signature) == 1 and rules.get("bd") == "be", "DanpungCpTurn.routeHead")
+    body = source.split(signature, 1)[1].split(".end method", 1)[0]
+    call = turn_field_call(source, "bd")
+    check(len(re.findall(call, body)) == 1 and body.count("->head(Ljava/lang/Object;)I") == 1,
+          "DanpungCpTurn.routeHead 필드")
+    callers = collections.Counter()
+    for header, method in re.findall(r"(?ms)^\.method ([^\n]+)\n(.*?)^\.end method", source):
+        count = method.count("Lkr/danpung/DanpungCpTurn;->" + ref)
+        if count:
+            callers[header.split("(", 1)[0].split()[-1]] += count
+    check(callers == collections.Counter(projection=1, step=1, afterManeuver=1),
+          "DanpungCpTurn.routeHead 호출")
+    return True
+
+
+def late_turn_references(source, rules):
+    # V039 원본의 회전 배포와 개별 재검사에서 V040 치환이 필요한 필드 호출을 각각 확인한다.
+    ready = ".method private static checkReady(Lkr/danpung/DanpungCpTurn$Ready;Ljava/lang/Object;)I"
+    if ready not in source:
+        return 0
+    after = ".method public static afterManeuver(Ljava/lang/Object;Ljava/lang/Object;)V"
+    def references(signature):
+        check(source.count(signature) == 1, signature)
+        body = source.split(signature, 1)[1].split(".end method", 1)[0]
+        return collections.Counter(key for key in re.findall(
+            r'(?m)^\s*const-string(?:/jumbo)? \w+, "([^"]+)"$', body) if key in rules)
+
+    old = collections.Counter(Al=2, Am=1, aR=3, bd=2)
+    dispatch, recheck = references(after), references(ready)
+    expected = collections.Counter(Al=1, Am=1, aR=1)
+    if not shared_route_head(source, rules):
+        expected["bd"] = 1
+    check(dispatch == expected, "DanpungCpTurn.afterManeuver")
+    check(recheck == collections.Counter(aR=1, bd=1), "DanpungCpTurn.checkReady")
+    return sum(dispatch.values()) + sum(recheck.values()) - sum(old.values())
+
+
+def shared_turn_references(source, rules):
+    """r3에서 회전 읽기를 한 곳으로 합쳤다. 승인 직전 재확인만 CpTurn에 남는다."""
+    selector = ".method private static distancePermit("
+    if selector not in source:
+        return 0
+    check(source.count(selector) == 1 and ".method private static facts(" not in source
+          and ".method private static currentDistance(" not in source, "DanpungCpTurn 중복 판독기")
+    body = source.split(selector, 1)[1].split(".end method", 1)[0]
+    fields = {"bd": "be", "DU": "DX", "DM": "DP", "DR": "DU", "DS": "DV", "aR": "aS"}
+    def keys(text):
+        return collections.Counter(key for key in re.findall(
+            r'(?m)^\s*const-string(?:/jumbo)? \w+, "([^"]+)"$', text) if key in rules)
+    check(keys(body) == collections.Counter(fields.keys())
+          and all(rules.get(k) == v for k, v in fields.items())
+          and body.count("->lookupManeuver(") == 1 and body.count("->integer(") == 5
+          and body.count("->field(") == 1, "DanpungCpTurn.distancePermit")
+    shared = shared_route_head(source, rules)
+    check(keys(source) == collections.Counter(bd=7 if shared else 9, aR=7, Am=6, Ak=6, Al=5, DM=3, bb=2, bc=2,
+          DO=1, DU=1, DR=1, DS=1, be=1, aX=1), "DanpungCpTurn 필드별 참조")
+    # Am lookup now shares the existing lookupManeuver helper. Six other
+    # original field reads belong to the live receipt recheck.
+    previous = collections.Counter(Am=1, bd=1, DM=1, DR=1, DS=1, DU=1, aR=1)
+    # Three inline reads became one. late_turn_references already
+    # counted the change to afterManeuver, leaving one other reduction.
+    return len(fields) - sum(previous.values()) - int(shared)
+
+
+def preview_references(turn, standard, rules):
+    """주 안내와 다음 회전 두 곳에서 같은 세대의 회전 필드를 읽는지 검사한다."""
+    head = ".method public static aheadIcon(Ljava/lang/Object;Ljava/lang/Object;I)I"
+    suffix = "maneuverFacts(Ljava/lang/Object;)Lkr/danpung/DanpungCpStandard$Facts;"
+    reader = ".method static " + suffix
+    if head not in turn and reader not in standard:
+        return  # r5 and earlier
+    check(turn.count(head) == 1 and standard.count(reader) == 1, "CP 미리보기 판독기")
+    preview = turn.split(head, 1)[1].split(".end method", 1)[0]
+    body = standard.split(reader, 1)[1].split(".end method", 1)[0]
+    target = "Lkr/danpung/DanpungCpStandard;->" + suffix
+    check(preview.count(target) == 1 and standard.count(target) == 1
+          and preview.count("->decide(IIIIIJJ)I") == 1, "CP 미리보기 판정")
+    keys = re.findall(r'(?m)^\s*const-string(?:/jumbo)? \w+, "([^"]+)"$', body)
+    check(keys == ["DM", "DR", "DS", "DU"] and [rules.get(k) for k in keys] == ["DP", "DU", "DV", "DX"]
+          and body.count("->integer(") == 4 and body.count("->observed(") == 1, "CP 미리보기 필드 순서")
+
+
+def handoff_references(source, rules):
+    """1.0.5-r2부터 저장과 소비가 같은 필드 판독기를 쓴다. 구형은 종전 수량을 유지한다."""
+    signature = (".method private static transfer(Lkr/danpung/DanpungCpStandard$Progress;"
+                 "Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;II)Z")
+    if signature not in source:
+        return 0
+    check(source.count(signature) == 1 and "matchesHandoffLocked(" not in source
+          and "storeHandoffLocked(" not in source, "DanpungCpStandard.transfer 중복")
+    body = source.split(signature, 1)[1].split(".end method", 1)[0]
+    def keys(text):
+        return collections.Counter(key for key in re.findall(
+            r'(?m)^\s*const-string(?:/jumbo)? \w+, "([^"]+)"$', text) if key in rules)
+    once = collections.Counter(bd=1, aR=1, aX=1, bb=1)
+    check(keys(body) == once and all(rules.get(k) == v for k, v in
+          {"bd": "be", "aR": "aS", "aX": "aY", "bb": "bc"}.items()), "DanpungCpStandard.transfer")
+    # r7 reads the angle and checks presence from the very same DU observation.
+    single = ".method static declared-synchronized commitDisplay(Ljava/lang/Object;II)V"
+    angle = ".method static declared-synchronized maneuverAngleSign(Ljava/lang/Object;)I"
+    reads = 3
+    if single in source:
+        check(source.count(single) == source.count(angle) == 1 and "->anglePresence(" not in source,
+              "DanpungCpStandard 단일 각도 진입점")
+        code = source.split(angle, 1)[1].split(".end method", 1)[0]
+        cls = "Lkr/danpung/DanpungCpStandard;->"
+        same = (r'(?m)^\s*const-string(?:/jumbo)? (\w+), "DU"\s+'
+                r'invoke-static \{p0, \1\}, ' + cls + r'integer\(Ljava/lang/Object;Ljava/lang/String;\)I\s+'
+                r'move-result (\w+)\s+invoke-static \{p0, \2\}, ' + cls + r'observed\(Ljava/lang/Object;I\)I$')
+        check(rules.get("DU") == "DX" and keys(code) == {"DU": 1} and re.search(same, code)
+              and code.count(cls + "observed(") == 1 and code.count(cls + "integer(") == 1,
+              "DanpungCpStandard 단일 DU 판독·관측 일치")
+        reads = 2
+    check(keys(source) == collections.Counter(DU=reads, Am=3, aR=3, aX=2, bb=2, bd=4, DK=1,
+                                               DO=1, DQ=1, DP=1, DM=2, ba=1, DR=1, DS=1), "DanpungCpStandard 필드별 참조")
+    return reads - 3 - sum(once.values())
+
+
+def junction_references(source, rules):
+    """표시 영수증을 직접 지우는 형식에서만 종전 Ak 읽기 1회를 제외한다."""
+    selector = ".method static route(Ljava/lang/Object;J[I)V"
+    if selector not in source:
+        return 0
+    release = ".method private static clearOwn(Ljava/lang/Object;I)V"
+    context = ".method static context(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V"
+    link = ".method static laneGuidanceIndex(Ljava/lang/Object;)I"
+    aliases = dict(Ak="An", Am="Ap", aR="aS", bd="be", DM="DP", DR="DU", DS="DV", DV="DY")
+    check(all(rules.get(k) == v for k, v in aliases.items()), "DanpungJunction 필드 대응")
+
+    def keys(text):
+        return collections.Counter(k for k in re.findall(
+            r'(?m)^\s*const-string(?:/jumbo)? \w+, "([^"]+)"$', text) if k in rules)
+
+    def body(name):
+        check(source.count(name) == 1, name)
+        part, end, _ = source.split(name, 1)[1].partition(".end method")
+        check(end and ".method " not in part, name)
+        return part
+
+    clear = body(release)
+    saved = r"(?m)^\s*sget-object \w+, Lkr/danpung/DanpungJunction;->shownCluster:Ljava/lang/ref/WeakReference;$"
+    check(not keys(clear) and "->field(" not in clear and len(re.findall(saved, clear)) == 1
+          and clear.count("WeakReference;->get()Ljava/lang/Object;") == 2, "DanpungJunction.clearOwn")
+    route = collections.Counter(Ak=1, Am=1, bd=1, aR=1, DM=2, DR=1, DS=1)
+    check(keys(body(selector)) == route and keys(body(context)) == {"Ak": 1} and keys(body(link)) == {"DV": 1}
+          and keys(source) == route + collections.Counter(Ak=1, DV=1), "DanpungJunction 필드별 참조")
+    return -1
+
+
 def remap_reflection(work):
     dipo = work / "HKMC_DiPO"
     owner, = (dipo / "planned").rglob("DanpungProjectionOwner.smali")
@@ -261,22 +460,32 @@ def remap_reflection(work):
         helpers.update({"DanpungProjectionOwner": 24, "DanpungProjectionOwner$AutoCarPlayReflect": 16})
     hits = collections.Counter()
     planned = dipo / "planned"
+    turn, = planned.rglob("DanpungCpTurn.smali")
+    standard, = planned.rglob("DanpungCpStandard.smali")
+    preview_references(read(turn), read(standard), rules)
+    shared_field_reads(read(standard), {p.stem: read(p) for name in
+                       ("DanpungCpTurn", "DanpungJunction", "DanpungCpLaneSet")
+                       for p in planned.rglob(name + ".smali")})
     for stem, expected in helpers.items():
         path, = planned.rglob(stem + ".smali")
         check(not (dipo / "target" / path.relative_to(planned)).exists(), stem)
         count = collections.Counter()
         source = read(path)
+        if stem == "DanpungJunction":
+            expected += junction_references(source, rules)
+        if stem == "DanpungCpStandard":
+            expected += handoff_references(source, rules)
         if stem == "DanpungCpTurn":
             # r3의 거리 무효화 경로가 NavigationCluster 필드를 한 번 더 읽는다.
             # 이전 팩의 48개 참조와 별도로 새 메서드의 실제 Ak → An 호출을 확인한다.
             selector = ".method private static clusterOf(Ljava/lang/Object;)Ljava/lang/Object;"
             if selector in source:
                 body = source.split(selector, 1)[1].split(".end method", 1)[0]
-                call = (r'(?m)^\s*const-string(?:/jumbo)? (\w+), "Ak"\s*\n\s*'
-                        r'invoke-static \{p0, \1\}, Lkr/danpung/DanpungCpTurn;'
-                        r'->field\(Ljava/lang/Object;Ljava/lang/String;\)Ljava/lang/Object;')
+                call = turn_field_call(source, "Ak")
                 check(rules.get("Ak") == "An" and len(re.findall(call, body)) == 1, stem + ".clusterOf")
                 expected += 1
+            expected += late_turn_references(source, rules)
+            expected += shared_turn_references(source, rules)
 
         def rewrite(match):
             key = match[2]

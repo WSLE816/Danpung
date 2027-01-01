@@ -4,6 +4,7 @@
 //! An older broadcast must never revive a withdrawn offer.
 
 use super::join;
+use d_kitkat_rt::{numeric_fields, numeric_line::Line};
 use d_kitkat_rt::digits::{canonical, unsigned};
 
 const TTL: i64 = 2500;
@@ -195,11 +196,79 @@ fn publication(v: &mut [i32], now: i64, gen: i64, written: bool) -> Option<i32> 
     Some(code)
 }
 
+// A normal property write and a relayed Intent must carry exactly the
+// same observation, including its original monotonic time and order.
+fn prepare(v: &mut [i32], now: i64, generation: i64) -> Option<i32> {
+    let (head, out) = v.split_first_chunk_mut::<30>()?;
+    head[9] = publication(head.get_mut(..9)?, now, generation, false)?;
+    if head[9] == 0 {
+        return Some(0);
+    }
+    let mut buf = [0; 90];
+    let mut line = Line(&mut buf, 0);
+    line.field(b"1;", head[0])?;
+    line.add(b";")?;
+    line.long(now)?;
+    numeric_fields!(line, ";" => head[3], ";" => head[4]);
+    line.pack(out)
+}
+
+// One history per JVM lane monitor. The log collection and ignition
+// epochs are independent. Age must not defeat duplicate suppression.
+fn report(v: &mut [i32], age: i64, index: i64) -> Option<i32> {
+    let (a, dst) = v.split_first_chunk_mut::<30>()?;
+    let (label, side): (&[u8], _) = match index {
+        0 => (b"register", 1),
+        1 => (b"write", 0),
+        2 => (b"relay", 0),
+        3 => (b"receive", 1),
+        4 => (b"gate", 1),
+        _ => return None,
+    };
+    let (generation, log, on, via, rc) = (a[7], a[8], a[9], a[10], a[11]);
+    if a[5] != generation || a[6] != log {
+        a.get_mut(..5)?.fill(0);
+        a[5] = generation;
+        a[6] = log;
+    }
+    let slot = a.get_mut(index as usize)?;
+    let change = 1 | rc.wrapping_shl(1) | via.wrapping_shl(10) | on.wrapping_shl(15);
+    if *slot == change {
+        return Some(0);
+    }
+    let mut bytes = [0; 144];
+    let mut line = Line(&mut bytes, 0);
+    line.add(b"laneoffer v=1 ev=")?;
+    line.add(label)?;
+    numeric_fields!(line, " side=" => side, " gen=" => generation, " on=" => on, " via=" => via);
+    line.add(b" age=")?;
+    line.long(age)?;
+    line.field(b" rc=", rc)?;
+    let n = line.pack(dst)?;
+    *slot = change;
+    a[12] = side;
+    Some(n)
+}
+
 pub(super) fn dispatch(op: i32, data: &mut [i32], now: i64, aux: i64) -> Option<i32> {
     match op {
-        60 => receive(data, now),
+        60 => {
+            let result = receive(data, now)?;
+            let head = data.first_chunk_mut::<11>()?;
+            let age = if result == 3 {
+                head[9] = 0;
+                -1
+            } else {
+                now.saturating_sub(join(head[6], head[7]))
+            };
+            head[6] = (age >> 32) as i32;
+            head[7] = age as i32;
+            Some(result)
+        }
         61 => select(data, now, aux),
-        62 | 63 => publication(data, now, aux, op == 63),
+        62 => prepare(data, now, aux),
+        63 => publication(data.get_mut(..9)?, now, aux, true),
+        65 => report(data, now, aux),
         _ => None,
     }
 }
@@ -226,6 +295,32 @@ mod tests {
             assert!(!Signal::read(&sample(raw)).is_some_and(|s| s.valid(77, 5000)));
         }
         assert!(Signal::read(&sample("1;77;2500;1;1")).is_some_and(|s| s.valid(77, 5000)));
+    }
+
+    #[test]
+    fn exact_time_on_both_paths_and_one_record_per_transition() {
+        let mut v = [0; 128];
+        let t = 0x1_0000_0023;
+        v[8] = 1;
+        let n = dispatch(62, &mut v, t, 7).unwrap();
+        let raw: Vec<i32> = v[30..].iter().flat_map(|n| n.to_le_bytes()).take(n as usize)
+            .map(i32::from).collect();
+        assert_eq!(Signal::read(&raw).unwrap().pack(), v[..5]);
+        let mut relay = [0; 11];
+        relay[5..10].copy_from_slice(&v[..5]);
+        relay[10] = 7;
+        assert_eq!(dispatch(60, &mut relay, t + 100, 0), Some(0));
+        assert_eq!(&relay[..5], &v[..5]);
+        assert_eq!(&relay[6..8], &[0, 100]);
+        let mut events = [0; 128];
+        events[7..12].copy_from_slice(&[7, 3, 1, 2, 0]);
+        assert!(dispatch(65, &mut events, 100, 3).unwrap() > 0);
+        assert_eq!(dispatch(65, &mut events, 200, 3), Some(0));
+        for i in [7, 8, 9, 10, 11] {
+            events[i] ^= 1;
+            assert!(dispatch(65, &mut events, 300, 3).unwrap() > 0);
+        }
+        assert_eq!(dispatch(65, &mut events, 200, 5), None);
     }
 
     #[test]

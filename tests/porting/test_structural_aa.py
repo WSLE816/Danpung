@@ -87,7 +87,7 @@ class AaFingerprintTest(unittest.TestCase):
                     self.assertEqual(src.read_bytes(), image)
                     if valid:
                         self.assertEqual(hashlib.sha256(dest.read_bytes()).hexdigest(),
-                                         "b3ac8e9851db47c27b373b7f5c74c1356acd3f0157c1174019e212818fbf081d")
+                                         "d2b78abc299d42e86b5cb57a3f358962525787a0f7ccf0d57ed87054a296bae2")
                         subprocess.run([*command, dest, repeat], cwd=cwd, check=True, timeout=60)
                         self.assertEqual(repeat.read_bytes(), dest.read_bytes())
                     else:

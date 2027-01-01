@@ -1,5 +1,6 @@
 package kr.danpung.grt;
 
+import kr.danpung.usbexisting.WirelessPolicy;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import java.io.ByteArrayOutputStream;
@@ -59,7 +60,7 @@ public final class SystemProbe implements ProviderCore.Probe {
     public int builtin() {
         try {
             // Class 1 (highest priority): non-USB built-in wlan0 -> BUILTIN_YES with zero /proc reads.
-            int wlan0Kind = classifyWlan0(new File("/sys/class/net/wlan0"));
+            int wlan0Kind = classifyWlan0(WLAN0);
             if (wlan0Kind == WLAN0_BUILTIN) {
                 return ProviderCore.BUILTIN_YES;
             }
@@ -68,21 +69,13 @@ public final class SystemProbe implements ProviderCore.Probe {
             Class<?> wifiInterface = Class.forName("android.net.wifi.IWifiManager");
             Object module = wifiInterface.getMethod("getModuleVersion").invoke(wifi);
             Object supported = wifiInterface.getMethod("isWifiSupported").invoke(wifi);
-            Boolean sup = supported instanceof Boolean ? (Boolean) supported : null;
-            String mod = module instanceof String ? (String) module : null;
-            String boot = property("sys.boot_completed");
-            // Class 1 via IWifiManager also wins before any /proc scan.
-            if (resolveBuiltinClass(WLAN0_NONE, false, sup, mod, boot) == ProviderCore.BUILTIN_YES) {
-                return ProviderCore.BUILTIN_YES;
-            }
-            File procRoot = new File("/proc");
-            // Class 2 vs Class 3: scan /proc only after built-in Wi-Fi is not positively identified.
-            boolean extHostapd = hasActiveExternalHostapd(procRoot);
-            int base = resolveBuiltinClass(wlan0Kind, wlan0Kind == WLAN0_USB && extHostapd, sup, mod, boot);
-            if (base != ProviderCore.BUILTIN_NO) return base;
-            boolean usbWireless = wlan0Kind == WLAN0_USB || hasSupportedUsbWireless(new File("/sys/class/net"));
-            boolean grtDaemon = usbWireless && hasActiveGrtDaemon(procRoot, new File(TMP), property("persist.sys.usbwifi.hotspot"));
-            return resolveBuiltinClassWithExternal(wlan0Kind, usbWireless, extHostapd, grtDaemon, sup, mod, boot);
+            int step = initial(wlan0Kind, supported instanceof Boolean ? (Boolean)supported : null,
+                    module instanceof String ? (String)module : null, property("sys.boot_completed"));
+            if (step==USB) step=observe(step,hasSupportedUsbWireless(new File("/sys/class/net")));
+            if (step==HOST_USB || step==HOST) step=observe(step,hasActiveExternalHostapd(new File("/proc")));
+            if (step==DAEMON) step=observe(step,hasActiveGrtDaemon(new File("/proc"),new File(TMP),
+                    property("persist.sys.usbwifi.hotspot")));
+            return step;
         } catch (Throwable ignored) { }
         return ProviderCore.BUILTIN_UNCERTAIN;
     }
@@ -97,44 +90,19 @@ public final class SystemProbe implements ProviderCore.Probe {
     static int classifyWlan0(File wlan0) throws IOException {
         if (wlan0 == null || !wlan0.exists()) return WLAN0_NONE;
         File dev = new File(wlan0, "device");
-        if (dev.exists()) {
-            String device = dev.getCanonicalPath();
-            if (device.contains("/sys/class/net/") || device.contains("/devices/virtual/")) return WLAN0_NONE;
-            return usbPath(device) ? WLAN0_USB : WLAN0_BUILTIN;
-        }
-        String abs = wlan0.getAbsolutePath();
-        String canonical = wlan0.getCanonicalPath();
-        if (canonical.equals(abs) || canonical.contains("/sys/class/net/")
-                || canonical.contains("/devices/virtual/")) {
-            return WLAN0_NONE;
-        }
-        return usbPath(canonical) ? WLAN0_USB : WLAN0_BUILTIN;
-    }
-
-    static String driverBasename(File iface) throws IOException {
-        if (iface == null) return "";
-        File driver = new File(iface, "device/driver");
-        if (!driver.exists()) return "";
-        return driver.getCanonicalFile().getName();
-    }
-
-    static boolean regularNoSymlink(File file) throws IOException {
-        return file != null && file.isFile() && file.getAbsolutePath().equals(file.getCanonicalPath());
+        boolean child = dev.exists();
+        String canonical = (child ? dev : wlan0).getCanonicalPath();
+        boolean unresolved = !child && canonical.equals(wlan0.getAbsolutePath());
+        ByteBuffer reply = WirelessPolicy.fields(416, unresolved ? 1 : 0, 0, 0, canonical);
+        if (reply == null) throw new IOException("wireless device");
+        return reply.getInt();
     }
 
     /** Returns true when a sysfs netdev directory proves a physical USB wireless interface. */
     static boolean isUsbWirelessSysfs(File sys) throws IOException {
         if (sys == null || !sys.isDirectory()) return false;
         boolean wireless = new File(sys, "wireless").exists() || new File(sys, "phy80211").exists();
-        if (!wireless) return false;
-        File dev = new File(sys, "device");
-        if (dev.exists()) {
-            String device = dev.getCanonicalPath();
-            return !device.contains("/sys/class/net/") && !device.contains("/devices/virtual/") && usbPath(device);
-        }
-        String canonical = sys.getCanonicalPath();
-        return !canonical.equals(sys.getAbsolutePath()) && !canonical.contains("/sys/class/net/")
-                && !canonical.contains("/devices/virtual/") && usbPath(canonical);
+        return wireless && classifyWlan0(sys) == WLAN0_USB;
     }
 
     /** Returns true when any supported wireless netdev in sysfs is backed by a physical USB device. */
@@ -171,67 +139,31 @@ public final class SystemProbe implements ProviderCore.Probe {
         try {
             if (!app.getAbsolutePath().equals(app.getCanonicalPath())) return false;
             Process daemon = tryProcess(new File(tmpDir, "daemon.pid"), procRoot);
-            if (daemon == null || daemon.uid != 0) return false;
+            if (daemon == null) return false;
             String daemonPath = new File(app, "svc/usbwifi-hotspot-daemon.sh").getAbsolutePath();
-            return daemon.shellScript(daemonPath);
+            return WirelessPolicy.decide(420,daemon.uid,daemon.shellScript(daemonPath)?1:0,0,0,0,0)==1;
         } catch (Throwable ignored) {
             return false;
         }
     }
 
-    /** Backward-compatible 2-class helper delegating to the unified 3-class decision tree. */
-    static int resolveBuiltin(boolean wlan0Builtin, Boolean supported, String module, String bootCompleted) {
-        return resolveBuiltinClass(wlan0Builtin ? WLAN0_BUILTIN : WLAN0_NONE, false, supported, module, bootCompleted);
+    static final int USB=3, HOST_USB=4, HOST=5, DAEMON=6;
+    static int initial(int kind, Boolean supported, String module, String boot) {
+        ByteBuffer result = WirelessPolicy.fields(435,kind,0,supported==null?-1:supported?1:0,module,boot);
+        return result==null ? ProviderCore.BUILTIN_UNCERTAIN : result.getInt();
     }
 
-    /**
-     * Unified Class 1 / Class 2 / Class 3 hardware ownership decision:
-     * - Class 1 (built-in HU Wi-Fi): non-USB wlan0 OR isWifiSupported() OR module "WIFI_*" -> BUILTIN_YES.
-     * - Class 2 (any USB Wi-Fi package exposing stock-managed wlan0): boot completed, non-built-in HU,
-     *   USB wlan0 present AND no active external hostapd -> BUILTIN_YES.
-     * - Class 3 (standalone external USB SoftAP): boot completed, non-built-in HU, either no USB wlan0
-     *   or an active external hostapd -> BUILTIN_NO.
-     */
-    static int resolveBuiltinClass(int wlan0Kind, boolean hasExternalHostapd,
-            Boolean supported, String module, String bootCompleted) {
-        if (wlan0Kind == WLAN0_BUILTIN) return ProviderCore.BUILTIN_YES;
-        if (Boolean.TRUE.equals(supported)) return ProviderCore.BUILTIN_YES;
-        String name = module != null ? module.trim() : "";
-        if (name.startsWith("WIFI_")) return ProviderCore.BUILTIN_YES;
-        if ("NONE".equals(name) && Boolean.FALSE.equals(supported) && "1".equals(bootCompleted)) {
-            if (wlan0Kind == WLAN0_USB && !hasExternalHostapd) {
-                return ProviderCore.BUILTIN_YES;
-            }
-            return ProviderCore.BUILTIN_NO;
-        }
-        return ProviderCore.BUILTIN_UNCERTAIN;
+    static int observe(int step, boolean present) {
+        return WirelessPolicy.decide(425,step,present?1:0);
     }
 
-    /**
-     * Distinguishes plain BUILTIN_NO (no confirmed external USB AP manager) from BUILTIN_NO_EXTERNAL
-     * (confirmed supported USB wireless interface + active external hostapd or active GRT daemon,
-     * with zero secret file reads). Built-in Class 1/2 always win before any external hold.
-     */
-    static int resolveBuiltinClassWithExternal(int wlan0Kind, boolean hasUsbWireless,
-            boolean hasExternalHostapd, boolean hasExternalGrtDaemon,
-            Boolean supported, String module, String bootCompleted) {
-        int base = resolveBuiltinClass(wlan0Kind, wlan0Kind == WLAN0_USB && hasExternalHostapd,
-                supported, module, bootCompleted);
-        if (base != ProviderCore.BUILTIN_NO) return base;
-        if (hasUsbWireless && (hasExternalHostapd || hasExternalGrtDaemon)) {
-            return ProviderCore.BUILTIN_NO_EXTERNAL;
-        }
-        return ProviderCore.BUILTIN_NO;
-    }
-
-    /** Only the live connectivity AP may receive projection traffic. A saved profile is insufficient. */
     int stockProjectionIndex() {
         try {
-            File wlan = new File("/sys/class/net/wlan0");
+            File wlan = WLAN0;
             if (classifyWlan0(wlan) == WLAN0_NONE) return 0;
             File ifindex = new File(wlan, "ifindex");
             String before = read(ifindex, 32).trim();
-            if (!before.matches("[1-9][0-9]{0,8}")) return 0;
+            if (!ProviderCore.query(428,0,0,0,before)) return 0;
             Object service = wifi();
             if (service == null) return 0;
             Class<?> api = Class.forName("android.net.wifi.IWifiManager");
@@ -243,7 +175,8 @@ public final class SystemProbe implements ProviderCore.Probe {
     }
 
     static boolean connectivityMode(Object state, Object mode) {
-        return Integer.valueOf(13).equals(state) && Integer.valueOf(2).equals(mode);
+        return state instanceof Integer && mode instanceof Integer
+                && WirelessPolicy.decide(402,(Integer)state,(Integer)mode,0,0,0,0) == 1;
     }
 
     private Object wifi() throws Exception {
@@ -258,29 +191,19 @@ public final class SystemProbe implements ProviderCore.Probe {
     static boolean isNetd(File procRoot, int ppid) {
         if (procRoot == null || ppid <= 0) return false;
         try {
-            String raw = read(new File(new File(procRoot, Integer.toString(ppid)), "cmdline"), 4096);
-            int zero = raw.indexOf('\0');
-            String exe = zero < 0 ? raw : raw.substring(0, zero);
-            return "/system/bin/netd".equals(exe);
+            return "/system/bin/netd".equals(processName(procRoot,ppid));
         } catch (Throwable ignored) { return false; }
     }
 
     static boolean isStockHostapd(File procRoot, Process proc, String canonicalConf) {
         if (proc == null) return false;
-        if (isNetd(procRoot, proc.parent)) return true;
-        return STOCK_HOSTAPD_CONF.equals(canonicalConf);
+        return WirelessPolicy.decide(421,isNetd(procRoot,proc.parent)?1:0,
+                STOCK_HOSTAPD_CONF.equals(canonicalConf)?1:0,0,0,0,0)==1;
     }
 
     static boolean isHostapdExecutable(Process proc) {
-        if (proc == null || proc.arguments.isEmpty()) return false;
-        String exe = proc.arguments.get(0);
-        if (exe == null || exe.length() == 0) return false;
-        int slash = exe.lastIndexOf('/');
-        String base = slash >= 0 ? exe.substring(slash + 1) : exe;
-        if ("hostapd_cli".equals(base) || "hostapd-cli".equals(base)) return false;
-        return "hostapd".equals(base)
-                || base.matches("hostapd_[A-Za-z0-9._-]+")
-                || base.matches("hostapd-[A-Za-z0-9._-]+");
+        return proc != null && !proc.arguments.isEmpty()
+                && ProviderCore.query(413,0,0,0,proc.arguments.get(0));
     }
 
     static final class HostapdArgs {
@@ -294,36 +217,10 @@ public final class SystemProbe implements ProviderCore.Probe {
 
     /** Parse hostapd argv: supports positional .conf, -c <conf>, optional -i <iface>, and flag args. */
     static HostapdArgs parseHostapdArgs(List<String> argv) {
-        if (argv == null || argv.size() < 2) return new HostapdArgs(null, null, false);
-        String ifaceOverride = null;
-        List<String> configs = new ArrayList<String>();
-        boolean positionalOnly = false;
-        for (int i = 1; i < argv.size(); i++) {
-            String a = argv.get(i);
-            if (a == null || a.length() == 0) return new HostapdArgs(null, null, true);
-            if (!positionalOnly && "--".equals(a)) { positionalOnly = true; continue; }
-            if (!positionalOnly && a.startsWith("-") && a.length() >= 2) {
-                char opt = a.charAt(1);
-                if (opt == 'i') {
-                    String val = a.length() > 2 ? a.substring(2) : (i + 1 < argv.size() ? argv.get(++i) : null);
-                    if (val == null || val.length() == 0 || ifaceOverride != null) return new HostapdArgs(null, null, true);
-                    ifaceOverride = val;
-                } else if (opt == 'c') {
-                    String val = a.length() > 2 ? a.substring(2) : (i + 1 < argv.size() ? argv.get(++i) : null);
-                    if (val == null || val.length() == 0) return new HostapdArgs(null, null, true);
-                    configs.add(val);
-                } else if (opt == 'P' || opt == 'e' || opt == 'g' || opt == 'G' || opt == 'f' || opt == 'u') {
-                    if (a.length() == 2) {
-                        if (i + 1 >= argv.size()) return new HostapdArgs(null, null, true);
-                        i++;
-                    }
-                }
-                continue;
-            }
-            configs.add(a);
-        }
-        if (configs.size() > 1) return new HostapdArgs(null, ifaceOverride, true);
-        return new HostapdArgs(configs.isEmpty() ? null : configs.get(0), ifaceOverride, false);
+        ByteBuffer reply = WirelessPolicy.fields(414,0,0,0,
+                argv == null ? new String[0] : argv.toArray(new String[argv.size()]));
+        return reply == null ? new HostapdArgs(null,null,true)
+                : new HostapdArgs(WirelessPolicy.field(reply), WirelessPolicy.field(reply), false);
     }
 
     static final class ExternalHostapd {
@@ -340,8 +237,7 @@ public final class SystemProbe implements ProviderCore.Probe {
 
     // A staged hostapd config is relative to that daemon, never to our own cwd.
     static boolean relativeConfig(String path) {
-        return path != null && path.matches("[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}\\.conf")
-                && !path.contains("..");
+        return ProviderCore.query(415,0,0,0,path);
     }
 
     static File hostConfig(File procRoot, Process host, HostapdArgs args) throws IOException {
@@ -357,41 +253,29 @@ public final class SystemProbe implements ProviderCore.Probe {
     }
 
     static boolean stagedHost(Process host, String cwd, String exe) {
-        return host != null && (host.uid == 0 || host.uid == 1010) && !host.arguments.isEmpty()
-                && matchesAppPath(host.arguments.get(0), exe)
-                && isHostapdExecutable(host)
-                && cwd.startsWith("/data/nemesis/") && ProviderCore.approvedRoot(cwd)
-                && ((exe.startsWith("/data/nemesis/") && ProviderCore.approvedRoot(exe))
-                    || "/system/bin/hostapd".equals(exe));
+        return host != null && !host.arguments.isEmpty()
+                && ProviderCore.query(420, host.uid, matchesAppPath(host.arguments.get(0), exe)
+                        && isHostapdExecutable(host) ? 1 : 0, 0, cwd, exe);
     }
 
-    static boolean privateRunStat(int uid, int mode) {
-        return (uid == 0 || uid == 1010) && (mode & 0170077) == 0040000;
-    }
+    static boolean privateRunStat(int uid, int mode) { return permitted(uid, mode, 3); }
 
-    private static boolean privateRunDirectory(File dir) {
-        if (LIBCORE_OS == null || LIBCORE_LSTAT == null || STAT_UID == null || STAT_MODE == null) return false;
-        try {
-            Object st = LIBCORE_LSTAT.invoke(LIBCORE_OS, dir.getAbsolutePath());
-            return privateRunStat(STAT_UID.getInt(st), STAT_MODE.getInt(st));
-        } catch (Throwable ignored) { return false; }
-    }
+    private static boolean privateRunDirectory(File file) { return owned(file,3); }
 
-    /** Fast /proc/<pid>/comm prefilter; reads full proc metadata only for hostapd* processes. */
     static List<ExternalHostapd> findExternalHostapds(File procRoot) {
         List<ExternalHostapd> found = new ArrayList<ExternalHostapd>();
         if (procRoot == null || !procRoot.isDirectory()) return found;
         String[] entries = procRoot.list();
         if (entries == null) return found;
         for (String name : entries) {
-            if (!name.matches("[1-9][0-9]{0,8}")) continue;
+            if (!ProviderCore.query(428,0,0,0,name)) continue;
             File dir = new File(procRoot, name);
             try {
                 String comm = read(new File(dir, "comm"), 128).trim();
                 if (!comm.startsWith("hostapd")) continue;
                 int pid = Integer.parseInt(name);
                 Process p = process(procRoot, pid);
-                if (p == null || (p.uid != 0 && p.uid != 1010) || !isHostapdExecutable(p)) continue;
+                if (p == null || WirelessPolicy.decide(411,p.uid,isHostapdExecutable(p)?1:0,0,0,0,0)!=1) continue;
                 HostapdArgs args = parseHostapdArgs(p.arguments);
                 if (!args.invalid && args.configPath == null) continue;
                 String canonicalConf = args.configPath != null && new File(args.configPath).isAbsolute()
@@ -408,37 +292,22 @@ public final class SystemProbe implements ProviderCore.Probe {
         return !findExternalHostapds(procRoot).isEmpty();
     }
 
-    static boolean safeConfigStat(int uid, int mode) {
-        return (uid == 0 || uid == 1010)
-                && (mode & 0170000) == 0100000
-                && (mode & 0000022) == 0;
+    static boolean safeConfigStat(int uid, int mode) { return permitted(uid,mode,1); }
+
+    private static boolean permitted(int uid, int mode, int kind) {
+        return WirelessPolicy.decide(403,uid,mode,kind,0,0,0) == 1;
     }
 
-    static boolean safeSocketStat(int uid, int mode) {
-        return (uid == 0 || uid == 1010) && (mode & 0170000) == 0140000;
-    }
-
-    static boolean safeConfigOwnership(File file) {
-        if (file == null) return false;
-        if (LIBCORE_OS == null || LIBCORE_LSTAT == null || STAT_UID == null || STAT_MODE == null) {
-            return false;
-        }
+    private static boolean owned(File file, int kind) {
+        if (file == null || LIBCORE_OS == null) return false;
         try {
-            Object st = LIBCORE_LSTAT.invoke(LIBCORE_OS, file.getAbsolutePath());
-            return st != null && safeConfigStat(STAT_UID.getInt(st), STAT_MODE.getInt(st));
+            Object st = LIBCORE_LSTAT.invoke(LIBCORE_OS,file.getAbsolutePath());
+            return st != null && permitted(STAT_UID.getInt(st), STAT_MODE.getInt(st), kind);
         } catch (Throwable ignored) { return false; }
     }
 
-    static boolean safeSocketOwnership(File file) {
-        if (file == null) return false;
-        if (LIBCORE_OS == null || LIBCORE_LSTAT == null || STAT_UID == null || STAT_MODE == null) {
-            return false;
-        }
-        try {
-            Object st = LIBCORE_LSTAT.invoke(LIBCORE_OS, file.getAbsolutePath());
-            return st != null && safeSocketStat(STAT_UID.getInt(st), STAT_MODE.getInt(st));
-        } catch (Throwable ignored) { return false; }
-    }
+    static boolean safeConfigOwnership(File file) { return owned(file,1); }
+    static boolean safeSocketOwnership(File file) { return owned(file,2); }
 
     static boolean safeConfigPath(File config) throws IOException {
         if (config == null || !config.isAbsolute() || !config.isFile()) return false;
@@ -448,40 +317,139 @@ public final class SystemProbe implements ProviderCore.Probe {
         return ProviderCore.approvedRoot(canonical);
     }
 
-    static boolean safeConfigPath(File config, String[] approvedRoots) throws IOException {
-        if (config == null || approvedRoots == null || !config.isAbsolute() || !config.isFile()) return false;
-        String canonical = config.getCanonicalPath();
-        if (!config.getAbsolutePath().equals(canonical)) return false;
-        if (STOCK_HOSTAPD_CONF.equals(canonical)) return false;
-        for (String root : approvedRoots) {
-            if (root != null && root.endsWith("/") && canonical.startsWith(root) && canonical.length() > root.length()) {
-                return true;
-            }
+    // One observation on each side of the hostapd / kernel calls. A driver
+    // can retain its ifindex and MAC while DHCP replaces the IPv4 prefix.
+    private final class Radio {
+        final String iface,index,address;
+        final String[] host;
+        final int status;
+        private String activeText;
+        private Map<String,String> observed;
+        private KernelApProbe.Evidence kernel;
+        Radio(String iface) throws IOException {
+            this.iface=iface;
+            File sys=new File("/sys/class/net",iface);
+            boolean exists=sys.isDirectory(), usb=exists && isUsbWirelessSysfs(sys);
+            index=usb?read(new File(sys,"ifindex"),32).trim():"";
+            boolean valid=usb && ProviderCore.query(428,0,0,0,index);
+            address=valid?read(new File(sys,"address"),64).trim().toLowerCase(Locale.US):"";
+            boolean mac=valid && ProviderCore.mac(address);
+            host=mac?singleHostIpv4(iface):null;
+            status=WirelessPolicy.decide(407,WirelessPolicy.bits(exists,usb,valid,mac),
+                    host==null?-1:host.length,0,0,0,0);
         }
-        return false;
+        boolean stable() throws IOException {
+            Radio after=new Radio(iface);
+            return WirelessPolicy.decide(408,WirelessPolicy.bits(after.status==ProviderCore.READY,
+                    index.equals(after.index),address.equals(after.address),
+                    java.util.Arrays.equals(host,after.host),
+                    classifyWlan0(WLAN0)!=WLAN0_BUILTIN),0,0,0,0,0)==1;
+        }
+        int observe(File endpoint,boolean generic) throws Exception {
+            if (status!=ProviderCore.READY) return status;
+            int controlFacts=0,enabled=-1;
+            if (endpoint!=null) {
+                String canonical=endpoint.getCanonicalPath();
+                int flags=WirelessPolicy.bits(endpoint.exists(),endpoint.getAbsolutePath().equals(canonical),
+                        safeSocketOwnership(endpoint),generic&&ProviderCore.approvedRoot(canonical));
+                if(WirelessPolicy.decide(419,flags,generic?1:0,0,0,0,0)!=1)return ProviderCore.AP_NOT_READY;
+                if (!"PONG".equals(control(endpoint,"PING").trim())) return ProviderCore.AP_NOT_READY;
+                controlFacts=3;
+                try { observed=ProviderCore.parse(control(endpoint,"STATUS"),8192); }
+                catch (UnsupportedOperationException unsupported) { observed=null; }
+                if (observed!=null) enabled="ENABLED".equals(observed.get("state"))?1:0;
+            }
+            if (observed==null) kernel=KernelApProbe.query(Integer.parseInt(index));
+            int rc=WirelessPolicy.decide(414,controlFacts,enabled,kernel==null?-1:kernel.status,0,0,0);
+            if (rc==ProviderCore.READY && endpoint!=null) activeText=activeConfig(endpoint);
+            return rc<0?ProviderCore.AP_NOT_READY:rc;
+        }
+        ProviderCore.Sample finish(Map<String, String> config,String id) throws IOException {
+            String identity=id+"/"+index;
+            int prefix=Integer.parseInt(host[1]);
+            return new ProviderCore.Sample(ProviderCore.fromVerified(iface,config,observed,activeText,kernel,
+                    Integer.parseInt(index),address,host[0],prefix,identity));
+        }
+    }
+
+    private static final File OFFER = new File("/data/nemesis/epp/external-ap");
+    private static final File TETHER = new File("/sys/class/net/tether");
+    private static final File WLAN0 = new File("/sys/class/net/wlan0");
+
+    // libcore on API 19 has lstat/fstat. Pin the descriptor and compare it
+    // against the directory entry so replacement cannot mix two offers.
+    private static String offerIdentity(Object stat, int kind) throws Exception {
+        Class<?> type = stat.getClass();
+        long links = type.getField("st_nlink").getLong(stat);
+        long age = System.currentTimeMillis()/1000L - type.getField("st_mtime").getLong(stat);
+        if (WirelessPolicy.decide(422,STAT_UID.getInt(stat),STAT_MODE.getInt(stat),
+                links == 1 ? 1 : 0,kind,age,android.os.SystemClock.elapsedRealtime()/1000L)!=1)
+            throw new IOException("adapter metadata");
+        return type.getField("st_dev").getLong(stat)+"/"+type.getField("st_ino").getLong(stat);
+    }
+
+    private static String[] readOffer() throws Exception {
+        if (!OFFER.equals(OFFER.getCanonicalFile())) throw new IOException("adapter path");
+        offerIdentity(LIBCORE_LSTAT.invoke(LIBCORE_OS,OFFER.getParent()),0);
+        String id = offerIdentity(LIBCORE_LSTAT.invoke(LIBCORE_OS,OFFER.getPath()),1);
+        FileInputStream in = new FileInputStream(OFFER);
+        try {
+            Object actual = Class.forName("libcore.io.Os").getMethod("fstat",java.io.FileDescriptor.class)
+                    .invoke(LIBCORE_OS,in.getFD());
+            if (!id.equals(offerIdentity(actual,1))) throw new IOException("adapter transition");
+            String contents = read(in,1024);
+            if (!id.equals(offerIdentity(LIBCORE_LSTAT.invoke(LIBCORE_OS,OFFER.getPath()),1)))
+                throw new IOException("adapter replaced");
+            return new String[]{id, contents};
+        } finally { in.close(); }
     }
 
     public ProviderCore.Sample ap() {
+        ProviderCore.Sample ordinary = discover();
+        ProviderCore.Candidate known = ordinary.candidate;
+        int source = WirelessPolicy.decide(423,ordinary.status,WirelessPolicy.bits(
+                OFFER.exists(),TETHER.isDirectory(),WLAN0.exists(),
+                known != null && "tether".equals(known.iface)),0,0,0,0);
+        if (source == 0) return ordinary;
+        if (source < 0) return sample(ProviderCore.INVALID_SOURCE);
+        try {
+            Radio radio = new Radio("tether");
+            if (radio.status != ProviderCore.READY) return sample(radio.status);
+            NetworkInterface link = NetworkInterface.getByName("tether");
+            if (link == null || !link.isUp()) return sample(ProviderCore.AP_NOT_READY);
+            String[] before = readOffer();
+            if (source == 2) {
+                int rc = radio.observe(null,true);
+                if (rc != ProviderCore.READY) return sample(rc);
+            }
+            ProviderCore.Candidate ap = ProviderCore.fromTether(before[1],radio.kernel,known,
+                    Integer.parseInt(radio.index),radio.address,radio.host[0],Integer.parseInt(radio.host[1]));
+            String[] after = readOffer();
+            int rc = WirelessPolicy.decide(424,WirelessPolicy.bits(before[0].equals(after[0]),
+                    before[1].equals(after[1]),radio.stable()),
+                    WirelessPolicy.bits(!link.isUp(),WLAN0.exists(),!TETHER.isDirectory()),0,0,0,0);
+            return rc == ProviderCore.READY ? new ProviderCore.Sample(ap) : sample(ProviderCore.TRANSITION);
+        } catch (Exception unavailable) { return sample(ProviderCore.INVALID_SOURCE); }
+    }
+
+    private ProviderCore.Sample discover() {
         boolean grtStaMode = false;
         int fallbackStatus = ProviderCore.EXTERNAL_ABSENT;
         try {
             // Stage 1: GRT fast-path (usbwifi.hotspot), chipset-agnostic USB wireless sysfs.
             File app = hotspotApp();
             if (app != null && app.isDirectory() && app.getAbsolutePath().equals(app.getCanonicalPath())) {
-                if (!"1".equals(property("persist.sys.usbwifi.hotspot"))) {
-                    fallbackStatus = ProviderCore.GRT_STOPPED;
-                } else {
-                    String installedConfig = readPlain(new File(app, "config/hotspot.conf"), 32768);
-                    Map<String, String> installed = ProviderCore.parse(installedConfig, 32768);
-                    String mode = literal(installed.get("WIFI_MODE"));
-                    if ("sta".equals(mode)) {
-                        grtStaMode = true;
-                    } else if ("ap".equals(mode)) {
-                        ProviderCore.Sample grt = probeGrtFastPath(app, installedConfig);
-                        if (grt != null) return grt;
-                        fallbackStatus = ProviderCore.GRT_STOPPED;
-                    }
+                boolean enabled="1".equals(property("persist.sys.usbwifi.hotspot"));
+                String source=enabled?readPlain(new File(app,"config/hotspot.conf"),32768):null;
+                String mode=enabled?literal(ProviderCore.parse(source,32768).get("WIFI_MODE")):null;
+                ByteBuffer result=WirelessPolicy.fields(431,enabled?1:0,0,0,mode);
+                int plan=result==null?0:result.getInt();
+                if(plan==1){
+                    ProviderCore.Sample grt=probeGrtFastPath(app,source);
+                    if(grt!=null)return grt;
                 }
+                if(plan==1||plan==3)fallbackStatus=ProviderCore.GRT_STOPPED;
+                grtStaMode=plan==2;
             }
         } catch (Throwable ignored) {
             // If GRT layout changed or failed to read, fall through to Stage 2 generic discovery.
@@ -502,11 +470,10 @@ public final class SystemProbe implements ProviderCore.Probe {
             Process dhcp = tryProcess(new File(tmpDir, "dnsmasq.pid"), procRoot);
             if (daemon == null || host == null || dhcp == null) return null;
             String daemonPath = new File(app, "svc/usbwifi-hotspot-daemon.sh").getAbsolutePath();
-            if (daemon.uid != 0 || host.parent != daemon.pid || dhcp.parent != daemon.pid
-                    || !daemon.shellScript(daemonPath) || !host.executable(tmpDir.getAbsolutePath() + "/hostapd_usb")
-                    || !host.has(wifiDir.getAbsolutePath() + "/hostapd.conf") || !dhcp.executable("/system/bin/dnsmasq")) {
-                return null;
-            }
+            int layout=WirelessPolicy.bits(host.parent==daemon.pid,dhcp.parent==daemon.pid,
+                    daemon.shellScript(daemonPath),host.executable(tmpDir.getAbsolutePath()+"/hostapd_usb"),
+                    host.has(wifiDir.getAbsolutePath()+"/hostapd.conf"),dhcp.executable("/system/bin/dnsmasq"));
+            if (WirelessPolicy.decide(412,daemon.uid,layout,0,0,0,0)!=1) return null;
             File config = new File(wifiDir, "hostapd.conf");
             if (!safeConfigPath(config) || !safeConfigOwnership(config)) return sample(ProviderCore.INVALID_SOURCE);
             String before;
@@ -516,66 +483,28 @@ public final class SystemProbe implements ProviderCore.Probe {
                 return null;
             }
             Map<String, String> h = ProviderCore.parse(before, 16384);
-            String iface = h.get("interface");
-            if (!ProviderCore.validWirelessIface(iface)) return sample(ProviderCore.UNSUPPORTED);
-            if (!validHostapdSecurity(h)) return sample(ProviderCore.INVALID_SOURCE);
-            String ctrlDir = ProviderCore.parseCtrlInterfaceDir(h.get("ctrl_interface"));
-            if (!wifiDir.getAbsolutePath().concat("/ctrl").equals(ctrlDir)) return null;
-            if (!dhcp.has("--interface=" + iface) || !dhcp.has("--dhcp-alternate-port=1067,68")
-                    || !dhcp.has("--keep-in-foreground")) {
-                return null;
-            }
-            File sys = new File("/sys/class/net", iface);
-            if (!sys.isDirectory()) return sample(ProviderCore.AP_NOT_READY);
-            if (!isUsbWirelessSysfs(sys)) return sample(ProviderCore.INVALID_SOURCE);
-            String ifindex = read(new File(sys, "ifindex"), 32).trim();
-            if (!ifindex.matches("[1-9][0-9]{0,8}")) return sample(ProviderCore.INVALID_SOURCE);
-            String address = read(new File(sys, "address"), 64).trim().toLowerCase(Locale.US);
-            if (!ProviderCore.mac(address)) return sample(ProviderCore.AP_NOT_READY);
-            String[] netInfo = singleHostIpv4(iface);
-            if (netInfo == null) return sample(ProviderCore.AP_NOT_READY);
-            if (netInfo.length == 0) return sample(ProviderCore.INVALID_SOURCE);
-            String ipv4 = netInfo[0];
-            int prefix = Integer.parseInt(netInfo[1]);
-            File control = new File(wifiDir.getAbsolutePath() + "/ctrl", iface);
-            if (!control.exists() || !control.getAbsolutePath().equals(control.getCanonicalPath())
-                    || !safeSocketOwnership(control)) {
-                return sample(ProviderCore.AP_NOT_READY);
-            }
-            if (!"PONG".equals(control(control, "PING").trim())) return sample(ProviderCore.AP_NOT_READY);
-            String statusText = null;
-            KernelApProbe.Evidence kernel = null;
-            try { statusText = control(control, "STATUS"); }
-            catch (UnsupportedOperationException unsupportedStatus) {
-                kernel = KernelApProbe.query(Integer.parseInt(ifindex));
-                if (kernel.status == KernelApProbe.UNSUPPORTED) return sample(ProviderCore.UNSUPPORTED);
-                if (kernel.status != KernelApProbe.OK) return sample(ProviderCore.AP_NOT_READY);
-            }
-            String activeText = activeConfig(control);
-            if (statusText != null) {
-                Map<String, String> status = ProviderCore.parse(statusText, 8192);
-                if (!"ENABLED".equals(status.get("state"))) return sample(ProviderCore.AP_NOT_READY);
-            }
-            // Recheck configuration, hardware ownership, and exact process incarnations so an in-flight restart yields no lease.
-            if (!safeConfigOwnership(config) || !before.equals(readPlain(config, 16384))
-                    || !daemon.same(tryProcess(new File(tmpDir, "daemon.pid"), procRoot))
-                    || !host.same(tryProcess(new File(tmpDir, "hostapd.pid"), procRoot))
-                    || !dhcp.same(tryProcess(new File(tmpDir, "dnsmasq.pid"), procRoot))
-                    || !installedConfig.equals(readPlain(new File(app, "config/hotspot.conf"), 32768))
-                    || !"1".equals(property("persist.sys.usbwifi.hotspot"))
-                    || classifyWlan0(new File("/sys/class/net/wlan0")) == WLAN0_BUILTIN
-                    || !isUsbWirelessSysfs(sys)
-                    || !ifindex.equals(read(new File(sys, "ifindex"), 32).trim())
-                    || !address.equals(read(new File(sys, "address"), 64).trim().toLowerCase(Locale.US))) {
-                return sample(ProviderCore.TRANSITION);
-            }
-            String identity = daemon.identity() + "/" + host.identity() + "/" + dhcp.identity() + "/" + ifindex;
-            if (kernel != null) {
-                return new ProviderCore.Sample(ProviderCore.fromKernel(before, activeText, kernel,
-                        Integer.parseInt(ifindex), address, ipv4, prefix, identity));
-            }
-            return new ProviderCore.Sample(ProviderCore.fromLive(before, statusText, activeText,
-                    address, ipv4, prefix, identity));
+            ByteBuffer path = endpoint(h, null, wifiDir.getAbsolutePath()+"/ctrl");
+            int selected = path.getInt();
+            if (selected < 0) return null;
+            if (selected != ProviderCore.READY) return sample(selected);
+            String iface = WirelessPolicy.field(path);
+            String ctrlDir = WirelessPolicy.field(path);
+            int layoutFlags=WirelessPolicy.bits(ctrlDir!=null,dhcp.has("--interface="+iface),
+                    dhcp.has("--dhcp-alternate-port=1067,68"), dhcp.has("--keep-in-foreground"));
+            if (WirelessPolicy.decide(413,layoutFlags,0,0,0,0,0)!=1) return null;
+            Radio radio=new Radio(iface);
+            int rc=radio.observe(new File(ctrlDir,iface),false);
+            if (rc!=ProviderCore.READY) return sample(rc);
+            // Never read a replaced configuration after its ownership check fails.
+            boolean owned=safeConfigOwnership(config);
+            int stable=WirelessPolicy.bits(owned,owned && before.equals(readPlain(config,16384)),
+                    daemon.same(tryProcess(new File(tmpDir,"daemon.pid"),procRoot)),
+                    host.same(tryProcess(new File(tmpDir,"hostapd.pid"),procRoot)),
+                    dhcp.same(tryProcess(new File(tmpDir,"dnsmasq.pid"),procRoot)),
+                    installedConfig.equals(readPlain(new File(app,"config/hotspot.conf"),32768)),
+                    "1".equals(property("persist.sys.usbwifi.hotspot")),radio.stable());
+            if (WirelessPolicy.decide(415,1,stable,0,0,0,0)!=ProviderCore.READY) return sample(ProviderCore.TRANSITION);
+            return radio.finish(h,daemon.identity()+"/"+host.identity()+"/"+dhcp.identity());
         } catch (NoSuchMethodException ignored) { return sample(ProviderCore.UNSUPPORTED); }
         catch (UnsupportedOperationException ignored) { return sample(ProviderCore.UNSUPPORTED); }
         catch (Throwable ignored) { return sample(ProviderCore.AP_NOT_READY); }
@@ -584,12 +513,8 @@ public final class SystemProbe implements ProviderCore.Probe {
     ProviderCore.Sample probeGenericExternalAp(boolean grtStaMode, int fallbackStatus, File procRoot) {
         try {
             List<ExternalHostapd> found = findExternalHostapds(procRoot);
-            if (found.isEmpty()) {
-                return sample(grtStaMode ? ProviderCore.STA_MODE : fallbackStatus);
-            }
-            if (found.size() != 1) {
-                return sample(ProviderCore.INVALID_SOURCE);
-            }
+            int discovery=WirelessPolicy.decide(410,found.size(),grtStaMode?1:0,fallbackStatus,0,0,0);
+            if (discovery!=ProviderCore.READY) return sample(discovery<0?ProviderCore.INVALID_SOURCE:discovery);
             ExternalHostapd target = found.get(0);
             Process host = target.process;
             HostapdArgs args = target.args;
@@ -608,85 +533,41 @@ public final class SystemProbe implements ProviderCore.Probe {
             } catch (IOException badConfig) {
                 return sample(ProviderCore.INVALID_SOURCE);
             }
-            String iface = args.ifaceOverride != null ? args.ifaceOverride : h.get("interface");
-            if (!ProviderCore.validWirelessIface(iface) || !validHostapdSecurity(h)) {
-                return sample(ProviderCore.INVALID_SOURCE);
+            ByteBuffer path = endpoint(h, args.ifaceOverride, null);
+            int selected = path.getInt();
+            if (selected != ProviderCore.READY) return sample(selected);
+            String iface = WirelessPolicy.field(path);
+            String ctrlDir = WirelessPolicy.field(path);
+            Radio radio=new Radio(iface);
+            if (radio.status!=ProviderCore.READY) return sample(radio.status);
+            File endpoint=null;
+            if (ctrlDir!=null) {
+                endpoint=NemesisApps.resolve(new File(ctrlDir,iface));
+                if (endpoint==null) return sample(ProviderCore.AP_NOT_READY);
             }
-            File sys = new File("/sys/class/net", iface);
-            if (!sys.isDirectory()) return sample(ProviderCore.AP_NOT_READY);
-            if (!isUsbWirelessSysfs(sys)) return sample(ProviderCore.INVALID_SOURCE);
-            String ifindex = read(new File(sys, "ifindex"), 32).trim();
-            if (!ifindex.matches("[1-9][0-9]{0,8}")) return sample(ProviderCore.INVALID_SOURCE);
-            int idx = Integer.parseInt(ifindex);
-            String address = read(new File(sys, "address"), 64).trim().toLowerCase(Locale.US);
-            if (!ProviderCore.mac(address)) return sample(ProviderCore.AP_NOT_READY);
-            String[] netInfo = singleHostIpv4(iface);
-            if (netInfo == null) return sample(ProviderCore.AP_NOT_READY);
-            if (netInfo.length == 0) return sample(ProviderCore.INVALID_SOURCE);
-            String ipv4 = netInfo[0];
-            int prefix = Integer.parseInt(netInfo[1]);
-
-            String statusText = null;
-            String activeText = null;
-            KernelApProbe.Evidence kernel = null;
-            if (h.containsKey("ctrl_interface")) {
-                String ctrlDir = ProviderCore.parseCtrlInterfaceDir(h.get("ctrl_interface"));
-                if (!ProviderCore.approvedRoot(ctrlDir)) return sample(ProviderCore.INVALID_SOURCE);
-                File control = NemesisApps.resolve(new File(ctrlDir, iface));
-                if (control == null || !control.exists() || !control.getAbsolutePath().equals(control.getCanonicalPath())
-                        || !ProviderCore.approvedRoot(control.getCanonicalPath())
-                        || !safeSocketOwnership(control)) {
-                    return sample(ProviderCore.AP_NOT_READY);
-                }
-                if (!"PONG".equals(control(control, "PING").trim())) return sample(ProviderCore.AP_NOT_READY);
-                try { statusText = control(control, "STATUS"); }
-                catch (UnsupportedOperationException unsupportedStatus) { statusText = null; }
-                activeText = activeConfig(control);
-            }
-            if (statusText != null) {
-                Map<String, String> status = ProviderCore.parse(statusText, 8192);
-                if (!"ENABLED".equals(status.get("state"))) return sample(ProviderCore.AP_NOT_READY);
-            } else {
-                kernel = KernelApProbe.query(idx);
-                if (kernel.status == KernelApProbe.UNSUPPORTED) return sample(ProviderCore.UNSUPPORTED);
-                if (kernel.status != KernelApProbe.OK) return sample(ProviderCore.AP_NOT_READY);
-            }
-            // TOCTOU re-check: config bytes, exact hostapd incarnation, hardware ownership, and interface identity must stay unchanged.
-            if (!host.same(process(procRoot, host.pid)) || !config.equals(hostConfig(procRoot, host, args))
-                    || !safeConfigOwnership(config) || !before.equals(readPlain(config, 16384))
-                    || classifyWlan0(new File("/sys/class/net/wlan0")) == WLAN0_BUILTIN
-                    || !isUsbWirelessSysfs(sys)
-                    || !ifindex.equals(read(new File(sys, "ifindex"), 32).trim())
-                    || !address.equals(read(new File(sys, "address"), 64).trim().toLowerCase(Locale.US))) {
-                return sample(ProviderCore.TRANSITION);
-            }
-            String identity = "ext/" + host.identity() + "/" + ifindex;
-            if (kernel != null) {
-                return new ProviderCore.Sample(ProviderCore.fromKernel(args.ifaceOverride, before, activeText,
-                        kernel, idx, address, ipv4, prefix, identity));
-            }
-            return new ProviderCore.Sample(ProviderCore.fromLive(args.ifaceOverride, before, statusText,
-                    activeText, address, ipv4, prefix, identity));
+            int rc=radio.observe(endpoint,true);
+            if (rc!=ProviderCore.READY) return sample(rc);
+            boolean sameHost=host.same(process(procRoot,host.pid));
+            boolean sameConfig=sameHost && config.equals(hostConfig(procRoot,host,args));
+            boolean owned=sameConfig && safeConfigOwnership(config);
+            boolean unchanged=owned && before.equals(readPlain(config,16384));
+            int stable=WirelessPolicy.bits(sameHost,sameConfig,owned,unchanged,unchanged && radio.stable());
+            if (WirelessPolicy.decide(415,0,stable,0,0,0,0)!=ProviderCore.READY) return sample(ProviderCore.TRANSITION);
+            return radio.finish(h,"ext/"+host.identity());
         } catch (NoSuchMethodException ignored) { return sample(ProviderCore.UNSUPPORTED); }
         catch (UnsupportedOperationException ignored) { return sample(ProviderCore.UNSUPPORTED); }
         catch (Throwable ignored) { return sample(ProviderCore.AP_NOT_READY); }
     }
 
-    static boolean validHostapdSecurity(Map<String, String> h) {
-        if (h == null) return false;
-        String drv = h.get("driver");
-        if (drv != null && !"nl80211".equals(drv.trim())) return false;
-        String wpa = h.get("wpa");
-        if (wpa == null || !"2".equals(wpa.trim())) return false;
-        String rsn = h.get("rsn_pairwise");
-        String cipher = rsn != null && rsn.trim().length() > 0 ? rsn : h.get("wpa_pairwise");
-        if (!ProviderCore.token(cipher, "CCMP")) return false;
-        String keyMgmt = h.get("wpa_key_mgmt");
-        if (keyMgmt != null && !ProviderCore.token(keyMgmt, "WPA-PSK")) return false;
-        String ssid = h.get("ssid");
-        int ssidLen = ProviderCore.utf8Length(ssid);
-        if (ssidLen < 1 || ssidLen > 32 || !ProviderCore.clean(ssid)) return false;
-        return ProviderCore.asciiPass(h.get("wpa_passphrase"));
+    static ByteBuffer endpoint(Map<String,String> h, String override, String expected) {
+        // Do not pass the configuration or passphrase to JNI. A null
+        // codec result cannot authorize any host or control socket.
+        ByteBuffer result = WirelessPolicy.fields(434,expected==null?0:1,
+                ProviderCore.asciiPass(h.get("wpa_passphrase"))?1:0,0,
+                override,h.get("interface"),h.get("ctrl_interface"),expected,
+                h.get("driver"), h.get("wpa"), h.get("rsn_pairwise"), h.get("wpa_pairwise"),
+                h.get("wpa_key_mgmt"), h.get("ssid"));
+        return result == null ? ByteBuffer.allocate(4).putInt(0,ProviderCore.INVALID_SOURCE) : result;
     }
 
     /** Returns null when down/unaddressed, empty array when multiple/invalid IPv4, else {ipv4, prefix}. */
@@ -709,13 +590,9 @@ public final class SystemProbe implements ProviderCore.Probe {
 
     private static ProviderCore.Sample sample(int status) { return new ProviderCore.Sample(status); }
     static String literal(String value) {
-        if (value == null) return "";
-        value = value.trim();
-        if (value.length() >= 2 && ((value.charAt(0) == '"' && value.endsWith("\""))
-                || (value.charAt(0) == '\'' && value.endsWith("'")))) return value.substring(1, value.length() - 1);
-        return value;
+        ByteBuffer reply = WirelessPolicy.fields(425,0,0,0,value);
+        return reply == null ? "" : WirelessPolicy.field(reply);
     }
-    static boolean usbPath(String path) { return path.contains("/usb") && !path.contains("/../"); }
 
     /** Hidden public constructor exists in the exact Korean framework; API18 builds use reflection. */
     private String activeConfig(File endpoint) throws Exception {
@@ -743,7 +620,8 @@ public final class SystemProbe implements ProviderCore.Probe {
             int size = socket.getInputStream().read(answer);
             if (size <= 0 || size > 8192) throw new IOException("invalid control reply");
             String reply = decode(answer, size);
-            if (reply.startsWith("UNKNOWN COMMAND")) throw new UnsupportedOperationException("unsupported control command");
+            if (reply.startsWith("UNKNOWN COMMAND")&&reply.length()<=17&&ProviderCore.query(430,0,0,0,reply))
+                throw new UnsupportedOperationException("unsupported control command");
             return reply;
         } finally { try { socket.close(); } finally { local.delete(); } }
     }
@@ -774,16 +652,18 @@ public final class SystemProbe implements ProviderCore.Probe {
 
     public static String read(File file, int maximum) throws IOException {
         FileInputStream in = new FileInputStream(file);
-        try {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] bytes = new byte[512];
-            for (int n; (n = in.read(bytes)) != -1;) {
-                if (out.size() + n > maximum) throw new IOException("bounded read exceeded");
-                out.write(bytes, 0, n);
-            }
-            byte[] result = out.toByteArray();
-            return decode(result, result.length);
-        } finally { in.close(); }
+        try { return read(in,maximum); }
+        finally { in.close(); }
+    }
+    private static String read(FileInputStream in, int maximum) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] bytes = new byte[512];
+        for (int n; (n = in.read(bytes)) != -1;) {
+            if (out.size() + n > maximum) throw new IOException("bounded read exceeded");
+            out.write(bytes, 0, n);
+        }
+        byte[] result = out.toByteArray();
+        return decode(result, result.length);
     }
     static String decode(byte[] bytes, int length) throws IOException {
         return Charset.forName("UTF-8").newDecoder().onMalformedInput(CodingErrorAction.REPORT)
@@ -794,7 +674,11 @@ public final class SystemProbe implements ProviderCore.Probe {
         return read(file, maximum);
     }
     public static String processName(int pid) throws IOException {
-        String raw = read(new File("/proc/" + pid + "/cmdline"), 4096);
+        return processName(new File("/proc"),pid);
+    }
+
+    private static String processName(File root, int pid) throws IOException {
+        String raw = read(new File(new File(root,Integer.toString(pid)), "cmdline"),4096);
         int zero = raw.indexOf('\0');
         return zero < 0 ? raw : raw.substring(0, zero);
     }
@@ -820,29 +704,21 @@ public final class SystemProbe implements ProviderCore.Probe {
         boolean has(String exact) { return arguments.contains(exact); }
         boolean executable(String exact) { return !arguments.isEmpty() && exact.equals(arguments.get(0)); }
         boolean shellScript(String exact) {
-            return arguments.size() == 2 && (arguments.get(0).equals("/system/bin/sh") || arguments.get(0).equals("sh"))
-                    && matchesAppPath(arguments.get(1), exact);
+            return arguments.size()==2&&ProviderCore.query(432,matchesAppPath(arguments.get(1),exact)?1:0,
+                    0,0,arguments.get(0));
         }
         String identity() { return pid + ":" + start; }
         boolean same(Process other) { return other != null && pid == other.pid && uid == other.uid && parent == other.parent
                 && start.equals(other.start) && arguments.equals(other.arguments); }
     }
-    static Process tryProcess(File pidFile) {
-        return tryProcess(pidFile, new File("/proc"));
-    }
     static Process tryProcess(File pidFile, File procRoot) {
         try {
             String number = readPlain(pidFile, 32).trim();
-            if (!number.matches("[1-9][0-9]{0,8}")) return null;
+            if (!ProviderCore.query(428,0,0,0,number)) return null;
             return process(procRoot, Integer.parseInt(number));
         } catch (IOException ignored) {
             return null;
         }
-    }
-    static Process process(File pidFile) throws IOException {
-        String number = readPlain(pidFile, 32).trim();
-        if (!number.matches("[1-9][0-9]{0,8}")) return null;
-        return process(new File("/proc"), Integer.parseInt(number));
     }
     static Process process(File procRoot, int pid) throws IOException {
         if (procRoot == null || pid <= 0) return null;
@@ -853,19 +729,14 @@ public final class SystemProbe implements ProviderCore.Probe {
         return parseProcess(pid, status, stat, command);
     }
     static Process parseProcess(int pid, String status, String stat, String command) {
-        int uid = -1;
-        for (String line : status.split("\n")) if (line.startsWith("Uid:")) {
-            if (uid >= 0) return null;
-            String[] ids = line.substring(4).trim().split("\\s+");
-            if (ids.length == 4 && ids[1].matches("[0-9]+")) uid = Integer.parseInt(ids[1]);
-        }
-        if (uid < 0) return null;
-        int end = stat.lastIndexOf(')');
-        if (end < 0) return null;
-        String[] fields = stat.substring(end + 1).trim().split(" +");
-        if (fields.length < 20 || !fields[19].matches("[0-9]+") || !fields[1].matches("[0-9]+")) return null;
+        Charset encoding = Charset.forName("UTF-8");
+        byte[] account = WirelessPolicy.packet(423,0,0,0,status.getBytes(encoding));
+        if (account == null) return null;
+        byte[] record = WirelessPolicy.packet(424,0,0,0,stat.getBytes(encoding));
+        if (record == null) return null;
+        ByteBuffer row = ByteBuffer.wrap(record);
         List<String> arguments = new ArrayList<String>();
         for (String part : command.split("\u0000", -1)) if (part.length() > 0) arguments.add(part);
-        return new Process(pid, uid, Integer.parseInt(fields[1]), fields[19], arguments);
+        return new Process(pid, ByteBuffer.wrap(account).getInt(), row.getInt(), WirelessPolicy.field(row), arguments);
     }
 }

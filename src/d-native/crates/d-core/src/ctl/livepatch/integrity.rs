@@ -245,6 +245,74 @@ fn owners(targets: &str, modern: bool) -> (BTreeMap<&str, Owners>, bool) {
     (index, complete)
 }
 
+pub(super) const UTILS: &str = "/system/lib/libCarPlayUtils.so";
+
+// NEMESIS 1.18 commits neither an output nor a table row if the entire
+// chain leaves the bytes unchanged. This exception is a positive check of
+// the specific built-in converter, never a general exemption for a missing row.
+fn retained_utils(
+    targets: &str, table: &Table<'_>, owners: &BTreeMap<&str, Owners>, complete: bool,
+) -> Option<&'static str> {
+    if !complete || table.is_empty() || table.contains_key(UTILS)
+        || !owners.values().all(|o| o.danpung) || !owners.get(UTILS)?.peers.is_empty()
+    {
+        return None;
+    }
+    let mut rows = target_rows(targets).filter_map(target_fields).filter(|&(_, t, _)| t == UTILS);
+    let ("mounted", _, spec) = rows.next()? else { return None };
+    if rows.next().is_some() || !spec.starts_with("assembly:") {
+        return None;
+    }
+    let output = path("/data/nemesis/livepatch/out/system/lib/libCarPlayUtils.so");
+    if !collect::clean(&output)
+        || !fs::symlink_metadata(&output).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return None;
+    }
+    let live = path(UTILS);
+    let stock = path("/data/nemesis/livepatch/stock/system/lib/libCarPlayUtils.so");
+    // libD*.so causes a /system/lib symlink farm. Accept the exact original
+    // in that farm or a real file; never use a path read from an entry.
+    if !collect::clean(live.parent()?) {
+        return None;
+    }
+    let current = || {
+        if live.is_symlink() {
+            (fs::read_link(&live).ok()? == stock).then_some(&stock)
+        } else {
+            Some(&live)
+        }
+    };
+    let source = current()?;
+    let mut file = collect::open_file(source).ok()?;
+    let before = visibility::identity(&file.metadata().ok()?);
+    let size = file.metadata().ok()?.len();
+    for &(md5, digest, bytes) in references::UNCHANGED_UTILS {
+        if size != bytes || pin(spec, md5).ok()?.as_deref() != Some(md5) {
+            continue;
+        }
+        let (n, actual) = collect::digest_read((&mut file).take(bytes + 1), 8192).ok()?;
+        if n == bytes && collect::hex_sha(&actual) == digest && current()? == source
+            && visibility::identity(&file.metadata().ok()?) == before
+            && visibility::identity(&fs::symlink_metadata(source).ok()?) == before
+        {
+            return Some(md5);
+        }
+        break;
+    }
+    None
+}
+
+pub(super) fn quick_retained(targets: &str) -> bool {
+    if !crate::hooks::nemesis_version().is_some_and(|v| v >= (1, 18, 0)) {
+        return false;
+    }
+    let Some(text) = collect::safe_text(&path("/data/nemesis/livepatch/table"), REPORT_LIMIT) else {
+        return false;
+    };
+    let (owners, complete) = owners(targets, true);
+    retained_utils(targets, &read_table(&text), &owners, complete).is_some()
+}
 fn clean_featurexml(p: &Path) -> bool {
     regular(p)
         && fs::read_to_string(p).is_ok_and(|data| {
@@ -400,12 +468,18 @@ fn inspect(
     let targets = patch_targets();
     let catalog = checked_contents(path("/data/nemesis/livepatch/table"));
     let table = read_table(&catalog);
-    if let Some(report) = details.as_deref_mut() {
-        report.stock_inputs(&table);
-    }
     let version = crate::hooks::nemesis_version();
     let modern = version.is_some_and(|v| v >= (1, 18, 0));
     let (owners, complete) = owners(&targets, modern);
+    let retained = if modern && wrapper == "1" && safe == "0" && !rows.contains_key(UTILS) {
+        retained_utils(&targets, &table, &owners, complete)
+    } else {
+        None
+    };
+    if let Some(report) = details.as_deref_mut() {
+        report.retained_utils = retained;
+        report.stock_inputs(&table);
+    }
     let pkg_status = if modern {
         if complete && !owners.is_empty() && owners.values().all(|owner| owner.danpung) {
             "ok"
@@ -424,6 +498,7 @@ fn inspect(
     let (mut mt, mut mo, mut ft, mut fo) = (0u32, 0u32, 0u32, 0u32);
     let mut peers = BTreeSet::new();
     let mut seen = BTreeSet::new();
+    let mut live_bytes = visibility::Findings::default();
     for row in target_rows(&targets) {
         let Some((expect, target, spec)) = target_fields(row) else {
             bad = true;
@@ -431,6 +506,9 @@ fn inspect(
         };
         if !seen.insert(target) {
             bad = true;
+            continue;
+        }
+        if target == UTILS && retained.is_some() {
             continue;
         }
         total += 1;
@@ -479,14 +557,19 @@ fn inspect(
                 true
             };
             let result = output(member, spec, single, &table, record_md5);
-            if let Some(log) = details.as_deref_mut() {
-                let reported = if fx {
-                    rows.get(member).copied()
-                } else {
-                    actual
-                };
-                let applied = if fx { matches!(reported, Some("mounted" | "farmed")) } else { live };
-                if !applied || unreadable_now || !matches!(result, Output::Pinned) {
+            let reported = if fx { rows.get(member).copied() } else { actual };
+            let applied = if fx { matches!(reported, Some("mounted" | "farmed")) } else { live };
+            // Mount state, verified output and the XML currently visible are distinct.
+            let mut mismatch = false;
+            if fx && applied && !unreadable_now && matches!(result, Output::Pinned) {
+                match live_bytes.compare(member) {
+                    Ok("equal" | "same") => (),
+                    Ok("different") => { bad = true; mismatch = true; }
+                    _ => { missing = true; mismatch = true; }
+                }
+            }
+            if !applied || unreadable_now || mismatch || !matches!(result, Output::Pinned) {
+                if let Some(log) = details.as_deref_mut() {
                     log.note(member, reported, Some(&result), unreadable_now);
                 }
             }
@@ -542,7 +625,8 @@ fn inspect(
     } else {
         peers.into_iter().collect::<Vec<_>>().join(",")
     };
-    let line = format!("status={verdict} wrapper={wrapper} safe={safe} live={live}/{total} out={out_ok}/{total} mounted={mo}/{mt} farmed={fo}/{ft} unmounted={unmounted} sys_bad={sys_bad} pkg_status={pkg_status} build={build} shared={shared} peers={peers} chain_only={chain} out_chain={out_chain}/{total}");
+    let kept = if retained.is_some() { " stock_kept=CarPlayUtils" } else { "" };
+    let line = format!("status={verdict} wrapper={wrapper} safe={safe} live={live}/{total} out={out_ok}/{total} mounted={mo}/{mt} farmed={fo}/{ft} unmounted={unmounted} sys_bad={sys_bad} pkg_status={pkg_status} build={build} shared={shared} peers={peers} chain_only={chain}{kept} out_chain={out_chain}/{total}");
     Inspection {
         line,
         check: RepairCheck { status: verdict, live, total },
@@ -566,6 +650,7 @@ pub(in crate::ctl) fn diag_integrity() {
             "unmounted=",
             "pkg_status=",
             "out_chain=",
+            "stock_kept=",
             "build=",
         ]
         .iter()

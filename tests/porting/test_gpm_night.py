@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "toolchain/chain"))
 import dalvik_verify as dv
 import dex_stages
+sys.path.insert(0, str(ROOT))
+from tools.build import compile_java, jdk, lane_host_main
 
 
 SENSOR = "Lcom/google/android/projection/protocol/SensorSource;"
@@ -113,12 +115,19 @@ class DanpungProjectionNight {
     }
     static final long TEST_INTERVAL_MS = 10000;
     static long age = -1;
-    static long testAge() { return age; }
+    static int testDelay(int choice) {
+        return age < 0 ? 1 : ((age / TEST_INTERVAL_MS) & 1) != (choice & 1) ? 1
+                : (int)(TEST_INTERVAL_MS-age%TEST_INTERVAL_MS);
+    }
     static boolean enabled = true;
     static int mode = 16, raw = 1, calls, reads, selection = -1;
     static int aaSelection() { return age < 0 ? selection : 2 + (int) (age / TEST_INTERVAL_MS & 1); }
-    static int replayAa(int raw, int choice) { calls++; return choice < 0 ? raw : choice & 1; }
-    static boolean forAa(boolean night) { return replayAa(night ? 1 : 0, aaSelection()) == 1; }
+    static long sequence;
+    static long beginAa() { return ++sequence; }
+    static int replayAa(int raw, int choice, long order) {
+        if (order <= 0 || order != sequence) throw new AssertionError("stale palette order");
+        calls++; return choice < 0 ? raw : choice & 1; }
+    static boolean forAa(boolean night) { return replayAa(night ? 1 : 0, aaSelection(), beginAa()) == 1; }
     static Runnable duringRead;
     static boolean enabled() { return enabled; }
     static int uiMode() { return mode; }
@@ -159,8 +168,10 @@ public class NightProbe extends DanpungProjectionNight {
         raw = -1;
         change(32, 2);
         raw = 1;
+        int oldCalls = calls;
         duringRead = () -> DanpungAaNight.start(owner, b);
         change(16, 2);
+        if (calls != oldCalls) throw new AssertionError("replaced sensor reached new palette");
         DanpungAaNight.sample(a, true);
         change(32, 2);
         DanpungAaNight.sample(b, true);
@@ -320,11 +331,15 @@ public class Handler {
         for (Runnable r : batch) r.run();
     }
 }""", encoding="utf-8", newline="\n")
-            javabin = Path(os.environ["JAVA_HOME"]) / "bin" if os.environ.get("JAVA_HOME") else Path()
-            subprocess.run([javabin / "javac", "-encoding", "UTF-8", "-d", folder, probe,
-                            handler, ROOT / "tests/lanes/stubs/android/os/Looper.java",
-                            ROOT / "src/kr-lanes/DanpungAaNight.java"], cwd=folder, check=True, timeout=30)
-            subprocess.run([javabin / "java", "-cp", folder, "kr.danpung.NightProbe"],
+            files = [probe, handler, ROOT / "tests/lanes/stubs/android/os/Looper.java",
+                     ROOT / "tests/lanes/stubs/android/os/SystemProperties.java"]
+            files.extend(ROOT / "src/kr-lanes" / (name + ".java") for name in
+                         ("DanpungAaNight", "DLanesBridge", "DAaBridge", "NativeFiles"))
+            files.extend(ROOT / "tests/lanes" / (name + ".java") for name in
+                         ("HostNativeRunner", "HostLaneLibrary", "RuntimeFixture"))
+            compile_java(files, folder / "classes")
+            main = lane_host_main("kr.danpung.NightProbe", aa=False)
+            subprocess.run([jdk("java"), "-Xcheck:jni", "-cp", folder / "classes", *main],
                            cwd=folder, check=True, timeout=15)
 
     @unittest.skipUnless(os.environ.get("DANPUNG_HISTORY_CHAIN_OUT"), "실제 조립 체인 출력 필요")

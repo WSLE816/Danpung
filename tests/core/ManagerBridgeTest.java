@@ -122,7 +122,7 @@ public final class ManagerBridgeTest {
             "ar_high_kmh 80", "ar_high_m 1000", "dist_round off", "log off",
             "switch_autoplay on", "aa_seat_c 18", "aa_dpi 216", "aa_buffer normal",
             "aa_stock_lanes off", "aa_roundabout auto", "warn_guard on", "arrival_hold off",
-            "tunnel_guide off", "boot_confirm off", "cp_appearance auto", "media_auto_popup off",
+            "tunnel_guide off", "boot_confirm off", "cp_appearance auto", "media_auto_popup off", "knob_focus off",
             "cp_scale 100", "cp_dock auto", "cp_fps 60", "cp_nav_db 0",
             "music_resume off", "nav_focus off", "aa_split_cc off", "aa_split_dpi auto",
             "cp_demo off", "projection_climate on"
@@ -132,7 +132,10 @@ public final class ManagerBridgeTest {
             check(Bridge.allowedAction("set " + setting), "공개 설정 명령 " + setting);
             keys.add(setting.substring(0, setting.indexOf(' ')));
         }
-        check(keys.size() == 30, "set 명령으로 바꾸는 공개 키 30개");
+        check(keys.size() == 31, "set 명령으로 바꾸는 공개 키 31개");
+        check(Bridge.allowedAction("set knob_focus on"), "공통 노브 켜기");
+        for (String value : Arrays.asList("0", "1", "test", "3", "on extra"))
+            check(!Bridge.allowedAction("set knob_focus " + value), "공통 노브 입력 거부 " + value);
         check(Bridge.allowedAction("set projection_climate off"), "공통 공조 끄기");
         for (String value : Arrays.asList("1", "true", "auto", "S2", "on extra", "off\n"))
             check(!Bridge.allowedAction("set projection_climate " + value), "공통 공조 입력 거부 " + value);
@@ -614,6 +617,10 @@ public final class ManagerBridgeTest {
         check("Yes".equals(StatusModel.parse("unsaved=1\nincidents=21\n").unsavedLabel()), "bad count");
         StatusModel dropped = StatusModel.parse("unsaved=1\nincidents=2\nincident_links=2\n");
         StatusModel mixed = StatusModel.parse("unsaved=1\nincidents=3\nincident_links=1\n");
+        StatusModel lostCP = StatusModel.parse("unsaved=1\nincidents=6\nincident_links=6\nincident_source=cp\n");
+        StatusModel lostBoth = StatusModel.parse("unsaved=1\nincidents=20\nincident_links=20\nincident_source=both\n");
+        check(lostCP.incidentNotice().contains("CarPlay") && !lostCP.incidentNotice().contains("Android Auto")
+            && lostBoth.incidentNotice().contains("phone"), "link message follows DCore source");
         check("2 drops".equals(dropped.unsavedLabel()) && "2 err · 1 drop".equals(mixed.unsavedLabel()), "English drops");
         check(!dropped.incidentNotice().contains("rror") && mixed.incidentNotice().contains("Error"), "English notice");
         StatusModel full = StatusModel.parse("unsaved=1\nincidents=20\nincident_links=19\n");
@@ -621,6 +628,9 @@ public final class ManagerBridgeTest {
         check("1 err · 19 drops".equals(full.unsavedLabel()) && full.incidentNotice().startsWith("All 20 slots are full"),
                 "English notice of twenty mixed records");
         UiText.select("ko", null);
+        check("끊김 6건".equals(lostCP.unsavedLabel()) && lostCP.incidentNotice().contains("CarPlay 연결")
+            && !lostCP.incidentNotice().contains("오류") && lostBoth.incidentNotice().contains("휴대전화"),
+            "CP and combined records are retained without blaming the app");
         check("끊김 2건".equals(dropped.unsavedLabel()) && "오류 2 · 끊김 1".equals(mixed.unsavedLabel()), "lost link tile");
         check(!dropped.incidentNotice().contains("오류") && !dropped.recordingLine().contains("오류")
                 && dropped.incidentNotice().contains("Android Auto 연결이 끊긴 기록"), "a lost link is not an error");

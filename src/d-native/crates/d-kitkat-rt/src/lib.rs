@@ -14,6 +14,9 @@ pub mod abi_generated;
 pub mod binding;
 pub mod containers;
 pub mod digits;
+pub mod log_level;
+pub mod map_observation;
+pub mod numeric_line;
 #[cfg(feature = "guest-check")]
 pub mod guest;
 pub mod jni;

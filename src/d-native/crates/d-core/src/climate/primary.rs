@@ -177,6 +177,7 @@ struct Counts {
     // Prior releases stored only the first five fields. Keep the original
     // length until another uncertain request supplies a complete receipt.
     last: Vec<u64>,
+    earlier: Vec<[u64; LAST_KEYS.len()]>,
     saved: Option<Instant>,
     dirty: bool,
 }
@@ -195,7 +196,7 @@ fn session_key() -> Option<String> {
 }
 
 fn previous() -> Option<String> {
-    crate::ctl::read_app_record(&crate::path(CONTROL).join("d_tbt.primary"), 384)
+    crate::ctl::read_app_record(&crate::path(CONTROL).join("d_tbt.primary"), 4096)
 }
 
 impl Counts {
@@ -224,6 +225,10 @@ impl Counts {
     ) {
         let Some(key) = session_key() else { return };
         self.record(key, 7);
+        if let Ok(prior) = self.last.as_slice().try_into() {
+            if self.earlier.len() == 31 { self.earlier.remove(0); }
+            self.earlier.push(prior);
+        }
         self.last = vec![
             if source == 3 { 1 } else { 2 },
             u64::from(clear),
@@ -264,6 +269,10 @@ impl Counts {
         for v in self.numbers() {
             text.push_str(&format!(" {v}"));
         }
+        for event in &self.earlier {
+            text.push_str(" U");
+            for v in event { text.push_str(&format!(" {v}")); }
+        }
         self.dirty = storage::atomic(
             &crate::path(CONTROL).join("d_tbt.primary"),
             text.as_bytes(),
@@ -273,7 +282,8 @@ impl Counts {
     }
 
     fn parse(text: &str, session: &str) -> Option<Self> {
-        let mut fields = text.split_ascii_whitespace();
+        let mut rows = text.split(" U ");
+        let mut fields = rows.next()?.split_ascii_whitespace();
         if session.is_empty() || fields.next()? != session {
             return None;
         }
@@ -282,7 +292,7 @@ impl Counts {
             *v = fields.next()?.parse().ok()?;
         }
         let detail = fields.clone().count();
-        if detail == 0 {
+        if detail == 0 && rows.clone().next().is_none() {
             return Some(counts);
         }
         if counts.values[7] == 0 || (detail != 5 && detail != LAST_KEYS.len()) {
@@ -298,12 +308,24 @@ impl Counts {
             0..=20,
             0..=1,
         ];
-        for (field, range) in fields.zip(bounds) {
+        for (field, range) in fields.zip(bounds.clone()) {
             let v = field.parse().ok()?;
             if !range.contains(&v) {
                 return None;
             }
             counts.last.push(v);
+        }
+        for row in rows {
+            if detail != LAST_KEYS.len() || counts.earlier.len() >= 31 ||
+                counts.earlier.len() as u64 + 1 >= counts.values[7] { return None; }
+            let mut event = [0; LAST_KEYS.len()];
+            let mut values = row.split_ascii_whitespace();
+            for (v, range) in event.iter_mut().zip(bounds.clone()) {
+                *v = values.next()?.parse().ok()?;
+                if !range.contains(v) { return None; }
+            }
+            if values.next().is_some() { return None; }
+            counts.earlier.push(event);
         }
         Some(counts)
     }
@@ -323,6 +345,11 @@ fn snapshot(text: &str, session: &str, out: &mut String) {
     out.push_str("tbt_primary.v=1\n");
     for (key, value) in KEYS.into_iter().chain(LAST_KEYS).zip(counts.numbers()) {
         out.push_str(&format!("tbt_primary.{key}={value}\n"));
+    }
+    // The latest event retains the original keys. Older entries use the same
+    // ordered columns and contain no message contents or device identifiers.
+    for (i, [src, clear, stage, at, ms, seq, ack, write]) in counts.earlier.iter().rev().enumerate() {
+        out.push_str(&format!("tbt_primary.previous_{}={src},{clear},{stage},{at},{ms},{seq},{ack},{write}\n", i+1));
     }
 }
 
@@ -626,6 +653,18 @@ mod tests {
                 assert!(!out.contains("stamp"));
             }
         }
+    }
+    #[test]
+    fn earlier_receipts_are_bounded_and_scoped() {
+        let latest = "seg 1 0 0 0 1 0 0 33 0 0 2 0 2 200 35 33 0 1";
+        let prior = " U 1 0 2 101 12 2 4 1";
+        let mut out = String::new();
+        snapshot(&format!("{latest}{prior}"), "seg", &mut out);
+        assert!(out.contains("previous_1=1,0,2,101,12,2,4,1"));
+        assert!(Counts::parse(&format!("{latest}{prior}"), "other").is_none());
+        assert!(Counts::parse(&format!("{latest}{}", prior.repeat(31)), "seg").is_some());
+        assert!(Counts::parse(&format!("{latest}{}", prior.repeat(32)), "seg").is_none());
+        assert!(Counts::parse(&format!("{latest}{prior} bad"), "seg").is_none());
     }
     #[test]
     fn request_preserves_bits_and_accepts_only_matching_receipts() {

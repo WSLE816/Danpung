@@ -14,7 +14,7 @@ mod shared;
 mod spec;
 
 pub use basic::BasicFilter;
-pub(crate) use basic::{control_failure, listen_failure, milestone};
+pub(crate) use basic::{aa_sync_signal, control_failure, listen_failure, milestone};
 pub(crate) use route::Route;
 pub(crate) use recent::{Replay, Rows};
 pub(crate) use records::{climate_probe, media_ring_row, producer as record_producer, typed_kv_record};

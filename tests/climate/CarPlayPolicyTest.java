@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.cpc;
 
+import kr.danpung.test.RuntimeFixture;
+
 import java.io.File;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -39,8 +41,12 @@ public final class CarPlayPolicyTest {
                     | (code(CarPlayPolicy.PROP_NAV_DB, "0","3","6","9","12") << 12);
         }
         final List<byte[]> frames = new ArrayList<byte[]>();
+        Runnable accepted;
         public int sync(byte[] frame) {
             frames.add(frame.clone());
+            Runnable nested=accepted;
+            accepted=null;
+            if (nested!=null) nested.run();
             return 0;
         }
         byte[] last() { return frames.get(frames.size() - 1); }
@@ -138,8 +144,9 @@ public final class CarPlayPolicyTest {
     }
 
     static void signalOnly(File climate, File theme, File dir) {
-        CarPlayPolicy.resetForTest();
+        RuntimeFixture.resetPolicy();
         Capture sink = new Capture();
+        CarPlayPolicy.syncOwner(1);
         CarPlayPolicy.sink = sink;
         CarPlayPolicy.night = new CarPlayPolicy.Night() { public int read() { return 1; } };
         DanpungClimate.activeClimateFlag = climate;
@@ -224,8 +231,8 @@ public final class CarPlayPolicyTest {
                             "stopping the test restores the saved policy and genuine car source");
                 }
             }
-            CarPlayPolicy.lane3Opened();
-            CarPlayPolicy.phonePreference(2);
+            CarPlayPolicy.lane3Opened(1);
+            CarPlayPolicy.phonePreference(2,1);
             check(sink.last()[6] == 0x52 && sink.last()[21] == 2
                     && kr.danpung.dnative.DCarPlayBridge.uiSyncKickCount() == kicks,
                     "cluster events do not kick an active sender in profile 5");
@@ -258,7 +265,7 @@ public final class CarPlayPolicyTest {
             prop(CpAppearance.MAP_DIAG_PROP, "");
             prop(CpAppearance.OVERRIDE_PROP, "");
             prop(CpAppearance.PROP, "");
-            CarPlayPolicy.resetForTest();
+            RuntimeFixture.resetPolicy();
         }
     }
 
@@ -316,7 +323,8 @@ public final class CarPlayPolicyTest {
     }
 
     static void refreshAndEvents(File climate, File theme, File dir, Capture sink, int[] night, long[] clock) throws Exception {
-        CarPlayPolicy.resetForTest();
+        RuntimeFixture.resetPolicy();
+        CarPlayPolicy.syncOwner(1);
         CarPlayPolicy.sink = sink;
         CarPlayPolicy.night = new CarPlayPolicy.Night() { public int read() { return night[0]; } };
         DanpungClimate.activeClimateFlag = climate;
@@ -368,16 +376,26 @@ public final class CarPlayPolicyTest {
         CarPlayPolicy.refresh();
         int afterDark = sink.frames.size();
 
-        CarPlayPolicy.lane3Opened();
+        CarPlayPolicy.lane3Opened(1);
         check(sink.frames.size() == afterDark + 1 && sink.last()[20] == 1 && sink.last()[21] == -1, "lane 3 opened always sent");
-        CarPlayPolicy.phonePreference(1);
+        CarPlayPolicy.phonePreference(1,1);
         check(sink.frames.size() == afterDark + 2 && sink.last()[20] == 2 && sink.last()[21] == 1, "0x13 preference 1");
-        CarPlayPolicy.phonePreference(7);
+        CarPlayPolicy.phonePreference(7,1);
         check(sink.last()[21] == 99, "an out-of-domain preference is malformed (99)");
         CarPlayPolicy.refresh();
         check(sink.frames.size() == afterDark + 3, "events do not reset the policy dedup");
         for (int event : new int[] {CarPlayPolicy.EVENT_LANE3_OPENED, CarPlayPolicy.EVENT_PHONE_PREF}) {
             eventPolicyOrder(climate, sink, event);
+            int start=sink.frames.size();
+            CarPlayPolicy.syncOwner(2);
+            sendEvent(event);
+            check(sink.frames.size()==start, "no delivery from replaced UI connection " + event);
+            CarPlayPolicy.syncOwner(0);
+            sendEvent(event);
+            check(sink.frames.size()==start, "no delivery from retired UI connection " + event);
+            CarPlayPolicy.syncOwner(1);
+            sendEvent(event);
+            check(sink.frames.size()==start+1, "current connection retains its event " + event);
         }
 
         prop(DanpungClimate.PROP_THEME_GUARD, "1");
@@ -393,8 +411,8 @@ public final class CarPlayPolicyTest {
         int before = sink.frames.size();
         DanpungClimate.carplayOverride = 0;
         CarPlayPolicy.refresh();
-        CarPlayPolicy.lane3Opened();
-        CarPlayPolicy.phonePreference(2);
+        CarPlayPolicy.lane3Opened(1);
+        CarPlayPolicy.phonePreference(2,1);
         check(sink.frames.size() == before && CarPlayPolicy.currentMode() == CarPlayPolicy.S0, "unbound: no JNI, S0");
         DanpungClimate.carplayOverride = 1;
         CarPlayPolicy.refresh();
@@ -418,12 +436,47 @@ public final class CarPlayPolicyTest {
         DanpungClimate.readyMarked = false;
         check(CarPlayPolicy.keyMask() == (CpClimateCatalog.DEFAULT | (127 << 22)), "no ready caps: the r1 default");
         CarPlayPolicy.sessionEnded();
-        CarPlayPolicy.resetForTest();
+        prop(CpAppearance.PROP,"light");
+        sink.accepted=new Runnable() {
+            public void run() {
+                prop(CpAppearance.PROP,"dark");
+                CarPlayPolicy.refresh();
+            }
+        };
+        CarPlayPolicy.forget();
+        CarPlayPolicy.refresh();
+        int afterNested=sink.frames.size();
+        check(sink.last()[6]==CpAppearance.POLICY_DARK, "nested dark reached sink");
+        prop(CpAppearance.PROP,"light");
+        CarPlayPolicy.refresh();
+        check(sink.frames.size()==afterNested+1 && sink.last()[6]==CpAppearance.POLICY_LIGHT,
+                "stale outer write cannot hide next light after nested dark");
+
+        prop(CpAppearance.PROP,"auto");
+        CarPlayPolicy.forget();
+        final java.util.List<String> stale=new java.util.ArrayList<String>();
+        int count=sink.frames.size();
+        CarPlayPolicy.night = new CarPlayPolicy.Night() {
+            public int read() { DanpungClimate.carplayOverride=0; return 0; }
+        };
+        CarPlayPolicy.refresh();
+        if(sink.frames.size()!=count || CarPlayPolicy.currentMode()!=CarPlayPolicy.S0)stale.add("published during disconnect");
+        CarPlayPolicy.refresh();
+        CarPlayPolicy.night = new CarPlayPolicy.Night() { public int read() { return 1; } };
+        DanpungClimate.carplayOverride=1;
+        CarPlayPolicy.refresh();
+        if(sink.last()[7]!=1)stale.add("preceding session night crossed rebind");
+        CarPlayPolicy.sessionEnded();
+        CarPlayPolicy.night = new CarPlayPolicy.Night() { public int read() { return 0; } };
+        CarPlayPolicy.refresh();
+        if(sink.last()[7]!=0)stale.add("next connection reused previous illumination");
+        check(stale.isEmpty(),"ownership at night read "+stale);
+        RuntimeFixture.resetPolicy();
     }
 
     private static void sendEvent(int event) {
-        if (event == CarPlayPolicy.EVENT_LANE3_OPENED) CarPlayPolicy.lane3Opened();
-        else CarPlayPolicy.phonePreference(2);
+        if (event == CarPlayPolicy.EVENT_LANE3_OPENED) CarPlayPolicy.lane3Opened(1);
+        else CarPlayPolicy.phonePreference(2,1);
     }
 
     /** A 7135 event carries the entire policy. Neither an A-B-A change nor a delayed read may restore stale B. */
@@ -473,6 +526,19 @@ public final class CarPlayPolicyTest {
         before = sink.frames.size();
         CarPlayPolicy.refresh();
         check(sink.frames.size() == before, "unchanged policy after racing event " + event);
+        DanpungClimate.activeClimateFlag=new File(climate.getPath()) {
+            @Override public File getParentFile() {
+                CarPlayPolicy.syncOwner(2);
+                return super.getParentFile();
+            }
+        };
+        try {
+            sendEvent(event);
+            check(sink.frames.size()==before,"subscriber replaced during layout lookup " + event);
+        } finally {
+            DanpungClimate.activeClimateFlag=climate;
+            CarPlayPolicy.syncOwner(1);
+        }
     }
 
     static void diplayProperties(File climate, File theme, File dir) {
@@ -486,8 +552,9 @@ public final class CarPlayPolicyTest {
             prop(RETIRED_VEHICLE, "");
 
             // 6. Wireless cp_climate=off (S0) policy frame emission when non-default scale/dock/fps/nav_db are set!
-            CarPlayPolicy.resetForTest();
-            CarPlayPolicy.sink = sink;
+            RuntimeFixture.resetPolicy();
+            CarPlayPolicy.syncOwner(1);
+        CarPlayPolicy.sink = sink;
             CarPlayPolicy.night = new CarPlayPolicy.Night() { public int read() { return 0; } };
             DanpungClimate.activeClimateFlag = climate;
             DanpungClimate.activeThemeFlag = theme;
@@ -561,7 +628,7 @@ public final class CarPlayPolicyTest {
             prop(CarPlayPolicy.PROP_NAV_DB, "");
             prop(RETIRED_VEHICLE, "");
             prop(CpAppearance.PROP, "");
-            CarPlayPolicy.resetForTest();
+            RuntimeFixture.resetPolicy();
         }
     }
 
@@ -584,7 +651,7 @@ public final class CarPlayPolicyTest {
         try {
             for (int i = 0; i < rows.length; i++) {
                 Files.write(layout.toPath(), rows[i].getBytes("US-ASCII"));
-                CarPlayPolicy.resetForTest();
+                RuntimeFixture.resetPolicy();
                 CarPlayPolicy.sink = capture;
                 CarPlayPolicy.refresh();
                 int wanted = stepBits | expected[i];
@@ -624,7 +691,7 @@ public final class CarPlayPolicyTest {
             }
         } finally {
             Files.deleteIfExists(layout.toPath());
-            CarPlayPolicy.resetForTest();
+            RuntimeFixture.resetPolicy();
         }
     }
 
@@ -635,7 +702,7 @@ public final class CarPlayPolicyTest {
         prop(DanpungClimate.PROP_ON, "1");
         prop(DanpungClimate.PROP_THEME, "0");
         prop(DanpungClimate.PROP_STD_GUARD, "");
-        DanpungClimate.resetStdGuardForTest();
+        RuntimeFixture.resetClimate();
         check(DanpungClimate.mode() == CarPlayPolicy.S1, "S1 for the guard test");
 
         DanpungClimate.stdSessionStarted(0, 0L, "");
@@ -729,7 +796,7 @@ public final class CarPlayPolicyTest {
         prop(DanpungClimate.PROP_ON, "1");
         prop(DanpungClimate.PROP_THEME, "0");
         prop(DanpungClimate.PROP_STD_GUARD, "");
-        DanpungClimate.resetStdGuardForTest();
+        RuntimeFixture.resetClimate();
         check(DanpungClimate.mode() == CarPlayPolicy.S1, "S1 with a private power fixture");
         String root = System.getenv("DANPUNG_HUB_HOST_MOCK");
         check(root != null && new File(root).isDirectory(), "private power directory");
@@ -810,7 +877,7 @@ public final class CarPlayPolicyTest {
             propertyNames();
         } finally {
             DanpungClimate.carplayOverride = -1;
-            DanpungClimate.resetStdGuardForTest();
+            RuntimeFixture.resetClimate();
         }
         System.out.println("S0/S1/S2 for neev/ax1/nx4/ceev/cvev, DCP2 bytes, DiPlay properties, policy dedup and uiSync events, S1 guard: "
                 + assertions + " checks");

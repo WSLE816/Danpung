@@ -53,23 +53,13 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import kr.danpung.DanpungAaSide;
 import kr.danpung.DanpungLane;
+import kr.danpung.test.RuntimeFixture;
 import kr.danpung.DanpungLog;
 import kr.danpung.DanpungMediaPopup;
 
 public final class RealProducerSeed {
-    private static final class FakeSurfaceFrame {
-        public final int left, top, right, bottom;
-        FakeSurfaceFrame(int l, int t, int r, int b) { left = l; top = t; right = r; bottom = b; }
-    }
-    private static final class FakeSurfaceHolder {
-        private final FakeSurfaceFrame frame;
-        FakeSurfaceHolder(int w, int h) { frame = new FakeSurfaceFrame(0, 0, w, h); }
-        public Object getSurfaceFrame() { return frame; }
-    }
-    private static final class FakeSurfaceView extends View {
-        private final FakeSurfaceHolder holder;
-        FakeSurfaceView(int w, int h) { holder = new FakeSurfaceHolder(w, h); }
-        public Object getHolder() { return holder; }
+    private static final class FakeSurfaceView extends android.view.SurfaceView {
+        FakeSurfaceView(int w, int h) { frame.right = w; frame.bottom = h; }
     }
 
     private static boolean invokeOptionalStatic(Class<?> cls, String name) throws Exception {
@@ -83,15 +73,6 @@ public final class RealProducerSeed {
         }
     }
 
-    private static void invokeOptionalInstance(Object target, String name) throws Exception {
-        try {
-            Method m = target.getClass().getDeclaredMethod(name);
-            m.setAccessible(true);
-            m.invoke(target);
-        } catch (NoSuchMethodException ignored) {
-        }
-    }
-
     public static void main(String[] args) throws Exception {
         System.load(args[3]);
         String dataRoot = args[0];
@@ -102,30 +83,30 @@ public final class RealProducerSeed {
         VehicleState vs1 = new VehicleState(null, false, false, 0x3fffff, 7);
         vs1.sessionGen = 1;
         vs1.boundLanes = 3;
-        vs1.rxMsgs = 24;
-        vs1.txMsgs = 8;
-        vs1.regCount = 3;
-        vs1.readCount = 5;
-        vs1.writeCount = 2;
-        vs1.ctrlCount = 1;
+        vs1.traffic[0] = 24;
+        vs1.traffic[1] = 8;
+        vs1.traffic[2] = 3;
+        vs1.traffic[3] = 5;
+        vs1.traffic[4] = 2;
+        vs1.traffic[5] = 1;
         VsChannel.writeVsSummary(dipoDir, vs1, true);
 
         VehicleState vs2 = new VehicleState(null, false, false, 0x3fffff, 7);
         vs2.sessionGen = 2;
         vs2.boundLanes = 3;
-        vs2.rxMsgs = 61;
-        vs2.txMsgs = 19;
-        vs2.regCount = 4;
-        vs2.readCount = 11;
-        vs2.writeCount = 6;
-        vs2.ctrlCount = 2;
+        vs2.traffic[0] = 61;
+        vs2.traffic[1] = 19;
+        vs2.traffic[2] = 4;
+        vs2.traffic[3] = 11;
+        vs2.traffic[4] = 6;
+        vs2.traffic[5] = 2;
         VsChannel.writeVsSummary(dipoDir, vs2, true);
 
         // 2) Real DanpungAaSide (log=off) -> 2 compact sessions -> danpung-aa.snap.prev & danpung-aa.snap
         Field laneRootField = DanpungLane.class.getDeclaredField("root");
         laneRootField.setAccessible(true);
         laneRootField.set(null, dataRoot + File.separator);
-        invokeOptionalStatic(DanpungAaSide.class, "simulateProcessRestartForTest");
+        RuntimeFixture.restartAa();
         SystemProperties.P.clear();
         SystemProperties.S.clear();
         SystemProperties.P.put("persist.danpung.log", 0);
@@ -172,9 +153,9 @@ public final class RealProducerSeed {
         pc[0].x = 1270f; pc[0].y = 700f;
         MotionEvent upRailEv = MotionEvent.obtain(100L, 150L, MotionEvent.ACTION_UP, 1, pp, pc, 0, 0, 1f, 1f, 5, 0, 4098, 0);
         DanpungAaSide.scaleCompactMotion(upRailEv, 1280, 720, false);
-        invokeOptionalStatic(DanpungAaSide.class, "flushSnapForTest");
+        RuntimeFixture.flushAa();
 
-        invokeOptionalStatic(DanpungAaSide.class, "simulateProcessRestartForTest");
+        RuntimeFixture.restartAa();
         ViewGroup q1 = new ViewGroup(); q1.setSizeForTest(1280, 720);
         ViewGroup q0 = new ViewGroup(); q0.setParentForTest(q1); q0.setSizeForTest(1280, 720);
         FakeSurfaceView sv2 = new FakeSurfaceView(1280, 720);
@@ -191,7 +172,7 @@ public final class RealProducerSeed {
         DanpungAaSide.onCompactVideoConfig(800, 480, 0, 15, false);
         DanpungAaSide.scaleCompactMotion(downEv, 1280, 720, false);
         DanpungAaSide.scaleCompactMotion(upRailEv, 1280, 720, false);
-        invokeOptionalStatic(DanpungAaSide.class, "flushSnapForTest");
+        RuntimeFixture.flushAa();
 
         // 3) Real DanpungMediaPopup (log=off) -> 2 boots -> danpung-media.ring.prev & danpung-media.ring (CP & AA)
         Field dataRootField = DanpungMediaPopup.class.getDeclaredField("dataRoot");
@@ -213,8 +194,8 @@ public final class RealProducerSeed {
             ((java.util.Set<?>) rotField.get(cpInst)).clear();
             ((java.util.Set<?>) rotField.get(aaInst)).clear();
         }
-        invokeOptionalInstance(cpInst, "clearRingForTest");
-        invokeOptionalInstance(aaInst, "clearRingForTest");
+        RuntimeFixture.clearRing(cpInst);
+        RuntimeFixture.clearRing(aaInst);
         DanpungMediaPopup.cpReset();
         DanpungMediaPopup.cpTitle("SECRET_CP_BOOT1_BASE", 2, false, true, 1);
         SystemClock.T += 1000L;
@@ -229,15 +210,15 @@ public final class RealProducerSeed {
         DanpungMediaPopup.aaKey(87, true, 0);
         SystemClock.T += 50L;
         DanpungMediaPopup.aaTitle("SECRET_AA_BOOT1_NEXT", 200, false, true);
-        invokeOptionalStatic(DanpungMediaPopup.class, "flushPersistForTest");
+        RuntimeFixture.flushMedia();
 
         // Simulate process restart so DanpungMediaPopup's real first-write .prev rotation runs.
         synchronized (ringIoLock) {
             ((java.util.Set<?>) rotField.get(cpInst)).clear();
             ((java.util.Set<?>) rotField.get(aaInst)).clear();
         }
-        invokeOptionalInstance(cpInst, "clearRingForTest");
-        invokeOptionalInstance(aaInst, "clearRingForTest");
+        RuntimeFixture.clearRing(cpInst);
+        RuntimeFixture.clearRing(aaInst);
         DanpungMediaPopup.cpReset();
         DanpungMediaPopup.cpTitle("SECRET_CP_BOOT2_BASE", 2, false, true, 1);
         SystemClock.T += 1000L;
@@ -252,7 +233,7 @@ public final class RealProducerSeed {
         DanpungMediaPopup.aaKey(87, true, 0);
         SystemClock.T += 50L;
         DanpungMediaPopup.aaTitle("SECRET_AA_BOOT2_TRACK_LONGER", 215, false, true);
-        invokeOptionalStatic(DanpungMediaPopup.class, "flushPersistForTest");
+        RuntimeFixture.flushMedia();
 
         if (!new File(sinkDir, "danpung-aa.snap").isFile() || !new File(sinkDir, "danpung-aa.snap.prev").isFile()) {
             throw new AssertionError("DanpungAaSide did not produce danpung-aa.snap/.prev");
@@ -281,6 +262,7 @@ def run_real_java_producers(data_root: Path, dipo: Path, sink: Path) -> None:
             "    boolean commanding() { return false; }\n"
             "    public void phoneWrote(VehicleState s, Map<Long, Object> w, Map<Long, Object> n) {}\n"
             "    boolean stateFresh() { return true; }\n"
+            "    boolean audioActive(VehicleState s) { throw new AssertionError(); }\n"
             "    boolean canWrite(long iid, Object value) { return true; }\n"
             "    void seed(VehicleState vs) {}\n"
             "}\n",
@@ -290,12 +272,21 @@ def run_real_java_producers(data_root: Path, dipo: Path, sink: Path) -> None:
             "package kr.danpung.cpc;\n"
             "final class DanpungClimate {\n"
             "    static void panelChanged() {}\n"
+            "    static void log(String row) { throw new AssertionError(row); }\n"
             "    static void onLaneListening(VsChannel lane) {}\n"
+            "    static void openVehicleDemo(VsChannel lane, VehicleState vs, long at) {throw new AssertionError();}\n"
             "    static boolean controlsOn() { return true; }\n"
             "    static boolean themeOn() { return true; }\n"
             "    static String prop(String key) { return \"\"; }\n"
             "}\n",
             encoding="utf-8",
+        )
+        # This isolated producer calls writeVsSummary, never a phone command.
+        (stub_pkg / "CpLayoutDiag.java").write_text(
+            "package kr.danpung.cpc;\n"
+            "final class CpLayoutDiag {\n"
+            "    static void cpDispStage4(int l,int o,int i,int ok,int m,int b) {throw new AssertionError();}\n"
+            "}\n", encoding="utf-8",
         )
         (stub_pkg / "CpVehicleTelemetry.java").write_text(
             "package kr.danpung.cpc;\n"
@@ -327,7 +318,7 @@ def run_real_java_producers(data_root: Path, dipo: Path, sink: Path) -> None:
         from tools.build import host_library, javac, jdk, lane_host_main, lane_host_sources
         sources = [
             *lane_host_sources(stubs_only=True),
-            ROOT / "tests/lanes/HostNativeRunner.java", ROOT / "tests/lanes/HostLaneLibrary.java",
+            ROOT / "tests/lanes/HostNativeRunner.java", ROOT / "tests/lanes/HostLaneLibrary.java", ROOT / "tests/lanes/RuntimeFixture.java",
             ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/SeatSnapshot.java",
             ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/CpDemoData.java",
             ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/CpDemoPage.java",

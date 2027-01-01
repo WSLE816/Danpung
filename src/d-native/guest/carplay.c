@@ -30,10 +30,15 @@ static const void *vm_slots[7], **vm = vm_slots;
 static int frames, pushes, pops, failed, exception, lookup, available, reject_first, iap2_lookups;
 static int fail_get, fail_set, clears, get_count, set_count;
 static struct bytes in, out;
+/* The callback only exposes this larger backing store during a catalog transfer. */
+static unsigned char catalog_page[32768];
+static int catalog_mode, catalog_at;
 static struct word_array { int length, data[186]; } words;
-static void *(*decode)(void *, void *, struct bytes *);
+static void *(*decode)(void *, void *, struct bytes *, struct word_array *);
+static void *(*view)(void *, void *, int, struct word_array *, struct bytes *);
 static void *(*encode)(void *, void *, struct word_array *, struct bytes *);
 static int (*abi)(void *, void *);
+static int (*vehicle_frame)(void *, void *, int, struct bytes *, int, int, struct word_array *, long long);
 static int (*climate_frame)(void *, void *, int, struct word_array *, struct bytes *, long long);
 static int (*dial)(void *, void *, int);
 static send_tbt primary;
@@ -92,16 +97,17 @@ static int register_methods(void *e, void *cls, const struct method *m, int n) {
                            "nativeBindCarPlayCore", "nativeUnbindCarPlayCore", "nativeSyncCarPlayPolicy",
                            "nativeTakeStreamKey", "nativeStreamCipherInit", "nativeStreamSeal",
                            "nativeStreamOpen", "nativeUiSyncStep", "nativePrimaryTbt", "nativeDisplayFlags", "nativeProjectionWidth", "nativePanelEvent", "nativeDemoArchive", "nativeClimateLayout",
-                           "nativeOpackDecode", "nativeOpackEncode", "nativeVehicle", "nativeClimateFrame"};
+                           "nativeOpackDecode", "nativeOpackEncode", "nativeVehicle", "nativeClimateFrame", "nativeVehicleFrame", "nativeOpackView"};
     const char *types[] = {"()I", "(I)I", "(II[BI)I", "(II[BI)I", "(I)V", "()I", "()V", "([B)I", "(I[B)I",
                            "(I[B)I", "(I[BII[BI)I", "(I[BII[BI)I", "(I[BII[B)I", "(IIIIIIIII)I", "()I", "(IIII)I", "(II)I", "(I[B)I", "([BII)I",
-                           "([B)[I", "([I[B)[B", "(IIII[IJJ)I", "(I[I[BJ)I"};
-    if (e != &env || cls != &available || !frames || exception || n != 23 || !m) return -1;
+                           "([B[I)[I", "([I[B)[B", "(IIII[IJJ)I", "(I[I[BJ)I", "(I[BII[IJ)I", "(I[I[B)[B"};
+    if (e != &env || cls != &available || !frames || exception || n != 25 || !m) return -1;
     if (reject_first && lookup == 1) { exception = 1; return -1; }
     for (int i = 0; i < n; ++i)
         if (strcmp(m[i].name, names[i]) || strcmp(m[i].proto, types[i]) || !m[i].fn) return -1;
     abi = m[0].fn;
     climate_frame = m[22].fn;
+    vehicle_frame = m[23].fn;
     dial = m[1].fn;
     send_frame = m[2].fn;
     recv_frame = m[3].fn;
@@ -109,10 +115,18 @@ static int register_methods(void *e, void *cls, const struct method *m, int n) {
     primary = m[13].fn;
     decode = m[19].fn;
     encode = m[20].fn;
+    view = m[24].fn;
     int (*vehicle)(void*,void*,int,int,int,int,void*,long long,long long) = m[21].fn;
     if (vehicle(e,cls,8,512,0x1fffffff,0,0,0,0) != (2<<16 | 63250)
         || vehicle(e,cls,8,1024,0x1fffffff,0,0,0,0) != (1<<16 | 21592)
         || vehicle(e,cls,7,22,4,2,0,0,0) != 0x204) return -1;
+    words.length = 7;
+    for (int i=0; i<words.length; ++i) words.data[i]=0;
+    words.data[0]=63;
+    if (vehicle(e,cls,129,0,0,199,&words,0,0)!=3 || words.data[0]!=64 ||
+        vehicle(e,cls,129,0,0,200,&words,0,0)!=0 || words.data[0]!=65 ||
+        vehicle(e,cls,129,2,2<<24,3,&words,0x100000000LL,0)!=-1 || words.data[2]!=0 ||
+        vehicle(e,cls,129,2,2<<24,3,&words,0,0)!=258 || words.data[2]!=1) return -1;
     words.length = 186;
     for (int i=0;i<words.length;i++) words.data[i] = 0;
     /* Same-packet MAX A/C, driver OFF and passenger ON. One OFF only. */
@@ -146,7 +160,19 @@ static void *new_words(void *e, int n) {
     words.length = n;
     return &words;
 }
+static int counted;
 static void read_words(void *e, struct word_array *a, int off, int n, int *data) {
+    if (counted) {
+        /* The counted OPACK probe must read its two-word header once,
+           then exactly one triple. Reject any read of unused capacity. */
+        if (e != &env || frames != 1 || exception || a != &words || !data || a->length != 8 ||
+            !((counted == 1 && off == 0 && n == 2) || (counted == 2 && off == 2 && n == 3))) {
+            failed = 1; return;
+        }
+        ++counted;
+        memcpy(data, a->data + off, (unsigned)n * sizeof(int));
+        return;
+    }
     if (e != &env || frames != 1 || exception || a != &words || off || n != a->length || !data) {
         failed = 1; return;
     }
@@ -164,16 +190,48 @@ static int test_opack(void) {
     static const unsigned char ref[] = {0xd2,0x71,0x45,0xc1,0};
     in.length=sizeof(packet);
     memcpy(in.data,packet,sizeof(packet));
-    if (decode(&env,&available,&in) != &words || words.length != 15 || memcmp(words.data,doc,sizeof(doc))) return 37;
+    if (decode(&env,&available,&in,0) != &words || words.length != 15 || memcmp(words.data,doc,sizeof(doc))) return 37;
     words.data[4]=0;
     in.length=1; in.data[0]=0x61;
     if (encode(&env,&available,&words,&in) != &out || out.length != sizeof(packet) ||
             memcmp(out.data,packet,sizeof(packet))) return 38;
+    static const int prefix[] = {0x44500003,1,6,0,1,-1,-1,-1};
+    words.length=8; memcpy(words.data,prefix,sizeof(prefix));
+    in.length=4; in.data[1]=in.data[2]=in.data[3]=255;
+    counted=1;
+    if (encode(&env,&available,&words,&in)!=&out || counted!=4 ||
+            out.length!=2 || out.data[0]!=0x41 || out.data[1]!=0x61) return 72;
+    counted=1;
+    if (view(&env,&available,0,&words,&in)!=&out || counted!=4 ||
+            out.length!=3 || memcmp(out.data,"\"a\"",3)) return 73;
+    counted=1; words.data[1]=5;
+    if (encode(&env,&available,&words,&in) || counted!=2) return 74;
+    counted=1; words.data[1]=1; words.data[0]=0x44500009;
+    if (encode(&env,&available,&words,&in) || counted!=2) return 75;
+    counted=1; words.data[0]=0x44500003; fail_get=1;
+    if (encode(&env,&available,&words,&in) || counted!=4 || exception) return 76;
+    counted=fail_get=0;
     in.length=sizeof(ref);
     memcpy(in.data,ref,sizeof(ref));
-    if (decode(&env,&available,&in) != &words || words.length != 9 || words.data[6]!=10 || words.data[7]!=1) return 39;
+    if (decode(&env,&available,&in,0) != &words || words.length != 9 || words.data[6]!=10 || words.data[7]!=1) return 39;
+    words.length=6;
+    words.data[0]=7; words.data[1]=0; words.data[2]=1;
+    words.data[3]=7; words.data[4]=1; words.data[5]=1;
+    in.length=2; in.data[0]=1; in.data[1]=1;
+    if (view(&env,&available,3,&words,&in) != &out || out.length != 1 || out.data[0]!=1) return 49;
+    in.data[1]=2;
+    if (view(&env,&available,3,&words,&in) != &out || out.length != 1 || out.data[0]!=0) return 50;
+    words.length=3;
+    if (view(&env,&available,0,&words,&in) != &out || out.length != 9 || memcmp(out.data,"opacktrue",9)) return 51;
+    in.length=sizeof(ref); memcpy(in.data,ref,sizeof(ref));
     in.data[4]=1;
-    if (decode(&env,&available,&in) != &words || words.length != 1 || words.data[0] != -1) return 40;
+    if (decode(&env,&available,&in,0) != &words || words.length != 1 || words.data[0] != -1) return 40;
+    static const unsigned char envelope[] = "\xe2\x48pluginID\x08\x4apluginData\x71\xe0";
+    in.length = sizeof(envelope)-1;
+    memcpy(in.data,envelope,in.length);
+    words.length=2; words.data[0]=0; words.data[1]=in.length;
+    if (decode(&env,&available,&in,&words)!=&words || words.length!=3 ||
+        words.data[0]!=9 || words.data[1]!=0 || words.data[2]!=0) return 52;
     return 0;
 }
 static int length(void *e, struct bytes *a) {
@@ -189,12 +247,25 @@ static int valid(void *e, struct bytes *a, int start, int n) {
 }
 static void get(void *e, struct bytes *a, int start, int n, void *dst) {
     ++get_count;
+    if (counted) {
+        if (counted != 3 || a != &in || start || n != 1) { failed = 1; return; }
+        ++counted;
+    }
     if (!valid(e, a, start, n)) return;
     if (fail_get) { exception = 1; return; }
     memcpy(dst, a->data, (unsigned)n);
 }
 static void set(void *e, struct bytes *a, int start, int n, const void *src) {
     ++set_count;
+    if (catalog_mode) {
+        if (e!=&env || frames!=1 || exception || a!=&out || start!=catalog_at || n<1 || n>4096 ||
+            start<0 || a->length>(int)sizeof(catalog_page) || start>a->length-n) {
+            failed=1;return;
+        }
+        memcpy(catalog_page+start,src,(unsigned)n);
+        catalog_at+=n;
+        return;
+    }
     if (!valid(e, a, start, n)) return;
     if (fail_set) { exception = 1; return; }
     memcpy(a->data, src, (unsigned)n);
@@ -341,6 +412,40 @@ int run_carplay(const char *mode) {
         || words.data[27] != 0x1000000) return 43;
     if (climate_frame(&env, &available, 0, &words, &in, 124) != -1
         || words.data[27] != 0x1000000) return 44;
+    /* Round trip a big-endian VS header across the ARM JNI boundary. */
+    words.length = 2;
+    words.data[0] = 0x73796e63;
+    words.data[1] = 0x636d6e64;
+    out.length = 32;
+    if (vehicle_frame(&env,&available,2,&out,0,32,&words,0x70000000fLL) != 32) return 45;
+    in.length = 32;
+    memcpy(in.data,out.data,32);
+    words.length = 5;
+    if (vehicle_frame(&env,&available,1,&in,0,32,&words,0) != 32 || words.data[0]!=0x73796e63 ||
+            words.data[2]!=7 || words.data[3]!=15 || words.data[4]!=3) return 46;
+    if (vehicle_frame(&env,&available,1,&in,1,32,&words,0) != -1) return 47;
+    /* Four original catalogues and two read-only style projections. */
+    static const int sizes[] = {25682,869,4450,8680,184,388};
+    static const unsigned checks[] = {0xf700601eU,0x57baa480U,0x9b8e717dU,0x09b22238U,0x3c35b5a2U,0x02db1759U};
+    catalog_mode=1;
+    words.length=0;
+    for (int id=0;id<6;id++) {
+        catalog_at=0;
+        out.length=0;
+        int n=vehicle_frame(&env,&available,4,&out,0,0,&words,id);
+        if (n!=sizes[id]) return 48;
+        out.length=n-1;
+        if (vehicle_frame(&env,&available,4,&out,0,n-1,&words,id)!=-1 || catalog_at) return 49;
+        out.length=n;
+        if (vehicle_frame(&env,&available,4,&out,0,n,&words,id)!=n || catalog_at!=n) return 50;
+        unsigned crc=~0U;
+        for (int i=0;i<n;i++) {
+            crc^=catalog_page[i];
+            for (int j=0;j<8;j++) crc=(crc>>1)^(0xedb88320U & (0U-(crc&1U)));
+        }
+        if (~crc!=checks[id]) return 51;
+    }
+    catalog_mode=0;
     result = test_opack();
     if (result) return result;
     return failed || frames || exception || pushes != pops;

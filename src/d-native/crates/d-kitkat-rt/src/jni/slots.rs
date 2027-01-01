@@ -18,7 +18,7 @@ type Attach = unsafe extern "system" fn(JavaVm, *mut JniEnv, *mut c_void) -> i32
 type FindClass = unsafe extern "system" fn(JniEnv, *const c_char) -> *mut c_void;
 type Push = unsafe extern "system" fn(JniEnv, i32) -> i32;
 type Register = unsafe extern "system" fn(JniEnv, *mut c_void, *const NativeMethod, i32) -> i32;
-type ArrayLength = unsafe extern "system" fn(JniEnv, *mut c_void) -> i32;
+type Length = unsafe extern "system" fn(JniEnv, *mut c_void) -> i32;
 type Lookup =
     unsafe extern "system" fn(JniEnv, *mut c_void, *const c_char, *const c_char) -> *mut c_void;
 type Invoke = unsafe extern "system" fn(JniEnv, *mut c_void, *mut c_void, *const c_void) -> u8;
@@ -85,13 +85,17 @@ methods!(EnvTable,
     pop: Pop = 20;
     lookup: Lookup = 113;
     invoke: Invoke = 119;
-    len: ArrayLength = 171;
+    string_len: Length = 164;
+    len: Length = 171;
     new_byte: NewArray = 176;
     new_int: NewArray = 179;
     get_byte: GetRegion<u8> = 200;
+    get_char: GetRegion<u16> = 201;
     get_int: GetRegion<i32> = 203;
     set_byte: SetRegion<u8> = 208;
+    set_char: SetRegion<u16> = 209;
     set_int: SetRegion<i32> = 211;
     register: Register = 215;
+    string_region: GetRegion<u16> = 220;
     check: ExceptionCheck = 228;
 );

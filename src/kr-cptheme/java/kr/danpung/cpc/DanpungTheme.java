@@ -15,7 +15,7 @@ import android.os.Process;
 import android.util.Log;
 import android.widget.Toast;
 import java.io.File;
-import java.io.FileOutputStream;
+import kr.danpung.dnative.NativeFiles;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -42,16 +42,7 @@ public final class DanpungTheme {
     static final int WHY_PROPERTY = 1, WHY_FLAG = 2, WHY_LANES = 11, WHY_LANES_MARKER = 12, WHY_LISTENERS = 13, WHY_MARKER = 14,
         WHY_THREW = 15, WHY_CLIMATE_GUARD = 16, WHY_PUBLISH = 28, WHY_HEALTH_GUARD = 51;
      
-    static final long FAST_MS = 250, SLOW_MS = 1000, FAST_WINDOW_MS = 90000;
-    /** Safety valve when native CarPlay skips onSessionFinalized (onSessionFailed) without ever starting, or after switch. */
-    static final long ORPHAN_HOLD_MS = 30000L;
-    /** Short callback-reordering race window across JNI callback threads (onSessionCreated / Started / Finalized). */
-    static final long OVERLAP_HOLD_MS = 2000L;
-    /** Pre-SETUP 0x4301 bootstrap failure window, fast-retry supersede bound, settle delay, and ppswitch exemption bounds. */
-    static final long PRE_SESSION_TIMEOUT_MS = 10000L;
-    static final long PRE_SESSION_SUPERSEDE_MS = 6000L;
-    static final long PRE_SESSION_SETTLE_MS = 250L;
-
+    static final long FAST_MS = 250, FAST_WINDOW_MS = 90000;
     /** T2 / T1b: lock-free AtomicBooleans prevent Worker -> DanpungTheme.class monitor inversion (JS-1). */
     static final AtomicBoolean readyToastSent = new AtomicBoolean(false);
     static final AtomicBoolean guardToastSent = new AtomicBoolean(false);
@@ -81,7 +72,7 @@ public final class DanpungTheme {
     // 0.9.7-r4: S1 (assetless VSP, developer mode only) sends no CarPlayStartSession (0x4301);
     // only S2 with the theme asset publishes a reply, so S1 bootstraps like S0.
     static int bootstrapMode(File climateFlag, File themeFlag) {
-        return enabled(climateFlag, themeFlag) ? CarPlayPolicy.S2 : CarPlayPolicy.S0;
+        return WirelessPolicy.decide(876,enabled(climateFlag,themeFlag)?1:0);
     }
 
     static boolean healthGuarded() {
@@ -90,7 +81,8 @@ public final class DanpungTheme {
 
     static void tripHealthGuard(Context context) {
         DanpungClimate.themeGuarded = true;
-        CpLayoutDiag.setSystemProp(PROP_GUARD, "1");
+        // A guard must survive a full or delayed diagnostics queue.
+        DanpungClimate.setProp(PROP_GUARD, "1");
         if (guardToastSent.compareAndSet(false, true)) {
             showToast(context, TOAST_GUARD);
         }
@@ -142,11 +134,6 @@ public final class DanpungTheme {
         } catch (Throwable ignored) { }
     }
 
-    /** how long the worker waits before its next pass: state as Worker.state, sinceArmedMs since it started or was woken */
-    static long period(int state, long sinceArmedMs) {
-        return (state == 1 || state == 2) && sinceArmedMs >= 0 && sinceArmedMs < FAST_WINDOW_MS ? FAST_MS : SLOW_MS;
-    }
-
     public static synchronized void attach(Context context) {
         attach(context, new File(FLAG), new File(DanpungClimate.FLAG));
     }
@@ -194,10 +181,6 @@ public final class DanpungTheme {
     }
 
     /** When one attach was first looked at and what the access point was then. Bluetooth thread only, diagnostics only. */
-    private static final long FIRST_LOOK_MS = 1500L;
-    private static long firstLookAt = -1L;
-    private static int firstLookAp = -1;
-
     /**
      * The phone is about to be offered. True while the reply can still get ready, so that the caller may look again
      * shortly. The panel and the early width are read again first: a split chosen since then withdraws the reply here.
@@ -206,17 +189,18 @@ public final class DanpungTheme {
         Worker w = worker;
         if (w == null) return false;
         long now = CpLayoutDiag.clock();
-        if (firstLookAt < 0 || now - firstLookAt > FIRST_LOOK_MS) {
-            firstLookAt = now;
-            firstLookAp = StartSession.accessPointCode();
+        boolean first = WirelessPolicy.decide(448,0,0,0,0,
+                w.firstLookAt < 0 ? -1 : now - w.firstLookAt,0)==1;
+        if (first) {
+            w.firstLookAt = now;
+            w.firstLookAp = StartSession.accessPointCode();
         }
         if (DanpungClimate.screenWidthPx == 0) DanpungClimate.publishScreenWidth(w.context);
         int width = DanpungClimate.expectedWidth();
         if (width != DanpungClimate.expectedWidthPx) w.selectExpected(width);
-        if (!w.preparing()) return false;
-        // The worker holds its monitor while it writes files. Only wake it out of the slow part of its own sleep.
-        if (w.lastState > 0 && CpLayoutDiag.clock() - w.armed >= FAST_WINDOW_MS
-                && w.getState() == Thread.State.TIMED_WAITING) w.wake();
+        if (!w.preparing() || w != worker) return false;
+        if (WirelessPolicy.decide(447,w.lastState,first?1:0,0,0,CpLayoutDiag.clock()-w.armed,0)==1)
+            w.wake();
         return true;
     }
 
@@ -226,18 +210,17 @@ public final class DanpungTheme {
      */
     public static void attachHeld(long ageMs, boolean held, int end) {
         Worker w = worker;
-        if (w != null && end == 2) w.missed = true;
+        int initial = w == null ? -1 : w.firstLookAp;
+        if (w != null) {
+            if (WirelessPolicy.decide(880,end,0,0,0,w.firstLookAt,0)==1) w.missed = true;
+            w.firstLookAt = -1L;
+            w.firstLookAp = -1;
+        }
         try {
-            int[] row = startNow();
-            boolean aged = ageMs >= 0 && ageMs <= 60000;
-            row[6] = aged ? CpLayoutDiag.clamp(CpLayoutDiag.clock() - ageMs, 0, CpLayoutDiag.MAX) : -1;
-            row[8] = aged ? (int) ageMs : -1;
-            row[9] = end;
-            row[14] = firstLookAp;
-            row[15] = StartSession.accessPointCode();
-            firstLookAt = -1L;
-            firstLookAp = -1;
-            CpLayoutDiag.SENT.set(row);
+            int[] row = startReadings();
+            int recorded = (int) WirelessPolicy.evaluate(501, end, initial, StartSession.accessPointCode(),
+                    row, CpLayoutDiag.clock(), ageMs);
+            if (recorded == 1) CpLayoutDiag.SENT.set(row);
         } catch (Throwable t) {
             // diagnostics only
         }
@@ -245,11 +228,14 @@ public final class DanpungTheme {
 
     /** What the connection record (CpLayoutDiag.REC_STARTS) can tell right now, -1 for the rest. No lock, nothing written. */
     static int[] startNow() {
+        int[] row = startReadings();
+        return WirelessPolicy.evaluate(501, -1, 0, 0, row, 0, 0) == 1 ? row : null;
+    }
+
+    private static int[] startReadings() {
         Worker w = worker;
         int[] row = new int[CpLayoutDiag.STARTS_FIELDS];
         Arrays.fill(row, -1);
-        row[0] = 1;
-        row[7] = 0;
         String view = DanpungClimate.viewport(), stop = DanpungClimate.prop("sys.danpung.accstop");
         row[10] = "wide".equals(view) ? 1 : "split".equals(view) ? 2 : "compact".equals(view) ? 3 : 0;
         row[11] = DanpungClimate.widthWhy;
@@ -284,9 +270,8 @@ public final class DanpungTheme {
             if (worker != null && worker.context == context) {
                 boolean completed;
                 synchronized (worker) {
-                    completed = worker.running && worker.createdCount == 1L && worker.finalizedCount == 1L
-                            && !worker.sessionLive && worker.earlyStartedAtMs < 0L && !worker.bootstrapActive
-                            && CpLayoutDiag.cleanSetupEnded();
+                    completed = WirelessPolicy.decide(878,worker.running?1:0,worker.holds[2],
+                            worker.boot[2],CpLayoutDiag.cleanSetupEnded()?1:0)==1;
                     worker.close();
                 }
                 worker = null;
@@ -306,18 +291,24 @@ public final class DanpungTheme {
 
     /** Runs DanpungClimate.started and CpLayoutDiag.sessionStarted outside DanpungTheme/Worker locks when accepted. */
     public static boolean started(int transport) {
-        Worker w;
-        synchronized (DanpungTheme.class) {
-            w = worker;
-        }
-        ThemeChannels ch = null;
-        if (w != null) {
+        Worker w=currentWorker();
+        int ticket=0;
+        ThemeChannels ch=null;
+        if (w!=null) synchronized (w) {
             if (!w.acceptSessionStarted(transport)) return false;
-            ch = w.channels();
+            ticket=w.sessionEpoch;
+            ch=w.channels;
         }
+        if (!current(w,ticket)) return false;
         try { DanpungClimate.started(transport); } catch (Throwable t) { log("climate unavailable"); }
+        if (!current(w,ticket)) return false;
         CpLayoutDiag.sessionStarted(transport, ch);
         return true;
+    }
+
+    private static boolean current(Worker w,int ticket) {
+        return WirelessPolicy.decide(879,worker==w?1:0,w==null||w.running?1:0,0,0,
+                ticket,w==null?0:w.sessionEpoch)==1;
     }
 
     public static synchronized void finalized(int transport) {
@@ -338,10 +329,7 @@ public final class DanpungTheme {
 
     /** Wakes the theme worker promptly when wireless CarPlay bootstrap starts or expires. */
     public static void noteWirelessBootstrap() {
-        Worker w;
-        synchronized (DanpungTheme.class) {
-            w = worker;
-        }
+        Worker w=currentWorker();
         if (w != null) w.noteWirelessBootstrap();
     }
 
@@ -352,10 +340,7 @@ public final class DanpungTheme {
 
     /** Marks any active pre-SETUP bootstrap episode as explicitly cancelled/aborted by Owner. */
     public static void cancelPreSession() {
-        Worker w;
-        synchronized (DanpungTheme.class) {
-            w = worker;
-        }
+        Worker w=currentWorker();
         if (w != null) w.cancelPreSession();
     }
 
@@ -397,31 +382,35 @@ public final class DanpungTheme {
 
     /** Every appearance write and removal holds this leaf lock: one writer at a time on the shared .tmp file. */
     private static final Object APPEARANCE_LOCK = new Object();
-    private static File appearanceDir;
-    private static int appearanceMode = -1, appearanceSetting = -1, appearancePolicy = -1;
 
     /**
      * Both producers publish the policy together with its mode and wire setting. Recheck the
      * selection under the writer lock so a delayed call cannot label an old pair as the new policy.
      */
     public static boolean publishAppearance(File dir, int mode, int setting) {
-        if (dir == null || (mode != 0 && mode != 1) || setting < CpAppearance.SETTING_AUTO
-                || setting > CpAppearance.SETTING_ALWAYS) return false;
+        if (dir == null) return false;
         synchronized (APPEARANCE_LOCK) {
             int policy = CpAppearance.recordPolicy(mode, setting, DanpungClimate.prop(CpAppearance.PROP),
                     DanpungClimate.prop(CpAppearance.OVERRIDE_PROP));
             if (policy < 0) return false;
-            if (dir.equals(appearanceDir) && mode == appearanceMode && setting == appearanceSetting
-                    && policy == appearancePolicy) return true;
-            if (!publish(dir, APPEARANCE, CpAppearance.policyRow(Process.myPid(), policy, mode, setting).getBytes(StartSession.UTF8))) {
-                return false;
-            }
-            appearanceDir = dir;
-            appearanceMode = mode;
-            appearanceSetting = setting;
-            appearancePolicy = policy;
-            return true;
+            String line=CpAppearance.policyRow(Process.myPid(), policy, mode, setting);
+            if (line==null) return false;
+            byte[] bytes=line.getBytes(StartSession.UTF8);
+            return matchesFile(dir,APPEARANCE,bytes) || publish(dir, APPEARANCE, bytes);
         }
+    }
+
+    private static boolean matchesFile(File dir, String name, byte[] bytes) {
+        if (bytes==null) return false;
+        byte[] copy=null;
+        try {
+            File target=new File(dir,name);
+            if (!target.isFile() || target.length()!=bytes.length ||
+                    !target.getAbsoluteFile().equals(target.getCanonicalFile())) return false;
+            copy=NativeFiles.prefix(target,bytes.length+1);
+            return Arrays.equals(bytes,copy);
+        } catch (java.io.IOException ignored) { return false; }
+        finally { if (copy!=null) Arrays.fill(copy,(byte)0); }
     }
 
     /** Removes the appearance record: hooks.c then keeps the OEM's values and the USER setting. */
@@ -429,36 +418,29 @@ public final class DanpungTheme {
         if (dir == null) return;
         synchronized (APPEARANCE_LOCK) {
             clear(dir, APPEARANCE);
-            if (dir.equals(appearanceDir)) {
-                appearanceDir = null;
-                appearanceMode = appearanceSetting = appearancePolicy = -1;
-            }
         }
     }
 
     /** Permissions precede every sensitive write; rename publishes one complete record. */
     static boolean publish(File dir, String name, byte[] bytes) {
-        File tmp = new File(dir, name + ".tmp");
         try {
-            if (!tmp.getCanonicalFile().equals(tmp.getAbsoluteFile())) return false;
-            FileOutputStream stream = new FileOutputStream(tmp);
-            try {
-                if (!tmp.setReadable(false, false) || !tmp.setWritable(false, false) ||
-                    !tmp.setExecutable(false, false) || !tmp.setReadable(true, true) || !tmp.setWritable(true, true)) return false;
-                stream.write(bytes);
-                stream.getFD().sync();
-            } finally { stream.close(); }
-            return tmp.renameTo(new File(dir, name));
+            return NativeFiles.Store.publish(dir, name, name+".tmp", null, bytes, bytes.length, true);
         } catch (Exception e) { return false; }
-        finally { tmp.delete(); }
     }
 
     static final class Worker extends Thread {
+        // Do not acquire this worker's monitor on the SPP offer path. A signal
+        // that arrives during file I/O must still be visible at tryAcquire.
+        private final java.util.concurrent.Semaphore refreshSignal = new java.util.concurrent.Semaphore(0);
+        private volatile long firstLookAt = -1L;
+        private volatile int firstLookAp = -1;
         final Context context;
         final File dir;
         final File flag;
         final File climateFlag;
         volatile boolean running = true;
+        private long offer;
+        private volatile int sessionEpoch;
         ThemeChannels channels;
         byte[] published;
         int[] publishedFacts;
@@ -466,18 +448,12 @@ public final class DanpungTheme {
         volatile int lastState = -1, lastWhy = -1;
         private int lastClimateOn = -1;
         private int lastBootstrapMode = CarPlayPolicy.S0;
-        private long createdCount, finalizedCount;
-        private long unstartedSinceMs = -1L, overlapSinceMs = -1L, switchMovedSinceMs = -1L;
-        private long earlyStartedAtMs = -1L, unstartedFinalizeAtMs = -1L;
-        private boolean sessionLive, overlapSkippedFinalize;
+        // Private to this worker. The Rust transition returns platform effects.
+        private final int[] holds = new int[13];
         private String startSwitchRaw;
-        private int maxObservedTx, ackedTx;
-        private boolean bootstrapActive, bootstrapCancelled;
-        private int bootstrapStartTx, bootstrapCoalescedTx, supersededTx;
-        private int bootstrapOwnerDisc;
-        private long bootstrapStartMs = -1L, bootstrapFailAtMs = -1L, bootstrapSettleAtMs = -1L, supersededStartMs = -1L;
+        // Worker-scoped request window. Numeric state and deadlines are owned by d-wireless.
+        private final int[] boot = new int[15];
         private String bootstrapStartSwitchRaw;
-        private int bootstrapPower = -1, supersededPower = -1;
         private BroadcastReceiver wakeReceiver;
         private boolean receiverRegistered;
         /** uptime in ms when the worker started or was last woken: the start of its fast window */
@@ -491,25 +467,12 @@ public final class DanpungTheme {
         // The OEM manager returns false on a failed illumination read. Query its
         // Binder directly so that an unavailable service cannot manufacture night.
         static int vehicleAppearance() {
-            try {
-                String name = (String) Class.forName("com.hkmc.Service").getField("VIDEOSETUP_SERVICE").get(null);
-                Object binder = Class.forName("android.os.ServiceManager").getMethod("getService", String.class)
-                        .invoke(null, name);
-                if (binder == null) return -1;
-                Class<?> api = Class.forName("com.hkmc.setup.IVideoSetupService");
-                Object service = Class.forName("com.hkmc.setup.IVideoSetupService$Stub")
-                        .getMethod("asInterface", Class.forName("android.os.IBinder")).invoke(null, binder);
-                int dim = ((Integer) api.getMethod("getDim").invoke(service)).intValue();
-                if (dim == 1 || dim == 2) return dim - 1;
-                if (dim != 0 && dim != 3) return -1;
-                return Boolean.TRUE.equals(api.getMethod("getIlluminateStatus").invoke(service)) ? 0 : 1;
-            } catch (Exception unavailable) { return -1; }
-            catch (LinkageError unavailable) { return -1; }
+            return WirelessPolicy.videoSetup(null)[0];
         }
 
         /** The car's day/night through the cp_appearance policy (auto/light/dark), at most once a second. */
         private void refreshAppearance(long now) {
-            if (lastAppearanceRead >= 0 && now >= lastAppearanceRead && now-lastAppearanceRead < 1000L) return;
+            if (WirelessPolicy.decide(743, 0, 0, 0, 0, now, lastAppearanceRead) != 1) return;
             lastAppearanceRead = now;
             int[] current = CpAppearance.resolve(vehicleAppearance(), DanpungClimate.prop(CpAppearance.PROP),
                     DanpungClimate.prop(CpAppearance.OVERRIDE_PROP));
@@ -566,220 +529,93 @@ public final class DanpungTheme {
             wake();
         }
 
-        synchronized void wake() {
+        void wake() {
             armed = CpLayoutDiag.clock();
-            notifyAll();
+            if (refreshSignal.availablePermits() == 0) refreshSignal.release();
         }
 
         synchronized ThemeChannels channels() { return channels; }
 
-        synchronized long openSessions() {
-            return createdCount > finalizedCount ? createdCount - finalizedCount : 0L;
+        synchronized long openSessions() { return holds[0]; }
+
+        private int transition(int event,int moved,long now) {
+            int plan=(int)WirelessPolicy.evaluate(81,event,moved,startSwitchRaw==null?1:0,holds,now,0);
+            if (plan<0) throw new IllegalStateException("theme session");
+            if ((plan&64)!=0) startSwitchRaw=null;
+            if ((plan&1)!=0) startSwitchRaw=readSwitchProp();
+            if ((plan&2)!=0) VsChannel.keys=new VsChannel.KeyReads();
+            if ((plan&4)!=0) CpLayoutDiag.sessionCreated();
+            CpLayoutDiag.holdDepth=holds[0];
+            return plan;
         }
 
-        synchronized boolean isBootstrapActive() { return bootstrapActive; }
+        synchronized boolean isBootstrapActive() { return boot[2] > 0; }
+        synchronized boolean isBootstrapSettling() { return boot[14] != 0; }
+        synchronized int maxObservedTx() { return boot[0]; }
+        synchronized int ackedTx() { return boot[1]; }
 
-        synchronized boolean isBootstrapSettling() { return bootstrapActive && bootstrapSettleAtMs >= 0L; }
+        private long stamp(int i) { return ((long)boot[i+1] << 32) | (boot[i] & 0xffffffffL); }
 
-        synchronized int maxObservedTx() { return maxObservedTx; }
-
-        synchronized int ackedTx() { return ackedTx; }
-
-        private void clearBootstrapFieldsLocked() {
-            boolean wasActive = bootstrapActive;
-            bootstrapActive = false;
-            bootstrapCancelled = false;
-            bootstrapStartTx = 0;
-            bootstrapCoalescedTx = 0;
-            supersededTx = 0;
-            bootstrapOwnerDisc = 0;
-            bootstrapStartMs = -1L;
-            bootstrapFailAtMs = -1L;
-            bootstrapSettleAtMs = -1L;
-            supersededStartMs = -1L;
-            bootstrapStartSwitchRaw = null;
-            bootstrapPower = supersededPower = -1;
-            if (wasActive && !sessionLive && earlyStartedAtMs < 0L && openSessions() == 0L) {
-                CpLayoutDiag.forget();
+        private int episode(int event, int tx, int flag, long now) {
+            long live = (holds[2]&1) | (openSessions() != 0 ? 2 : 0);
+            int step = (int)WirelessPolicy.evaluate(80, event, tx, flag, boot, now, live);
+            if (step < 0) return 0;
+            if ((step & 1) != 0) {
+                bootstrapStartSwitchRaw = null;
+                if (live == 0 && (holds[2]&4)==0) CpLayoutDiag.forget();
             }
-        }
-
-        private void clearBootstrapEpisodeLocked(boolean consumeAll) {
-            if (consumeAll) {
-                ackedTx = maxObservedTx;
-            } else if (bootstrapCoalescedTx > ackedTx) {
-                ackedTx = bootstrapCoalescedTx;
+            if ((step & 2) != 0) {
+                if (live == 0) CpLayoutDiag.prepareNextSession();
+                bootstrapStartSwitchRaw = readSwitchProp();
             }
-            clearBootstrapFieldsLocked();
+            return step;
         }
 
         private void resetBootstrapAllLocked() {
-            if (dir != null) {
-                int[] req = CpLayoutDiag.record(new File(dir, CpLayoutDiag.REC_REQUEST), 4);
-                if (req != null && req[2] > maxObservedTx) maxObservedTx = req[2];
-            }
-            ackedTx = maxObservedTx;
-            clearBootstrapFieldsLocked();
-        }
-
-        private void supersedeLocked(int tx, long now) {
-            if (supersededTx == 0) {
-                supersededStartMs = now;
-                supersededPower = WirelessPolicy.powerCycle();
-            }
-            supersededTx = tx;
-        }
-
-        private void openBootstrapLocked(int tx, long now, int power) {
-            if (!sessionLive && openSessions() == 0L) {
-                CpLayoutDiag.prepareNextSession();
-            }
-            bootstrapActive = true;
-            bootstrapCancelled = false;
-            bootstrapStartTx = tx;
-            bootstrapCoalescedTx = tx;
-            supersededTx = 0;
-            bootstrapOwnerDisc = 0;
-            bootstrapStartMs = now;
-            bootstrapFailAtMs = -1L;
-            bootstrapSettleAtMs = -1L;
-            supersededStartMs = -1L;
-            bootstrapPower = power;
-            bootstrapStartSwitchRaw = readSwitchProp();
-        }
-
-        private void armBootstrapSettleLocked(long now, int ownerDisconnect) {
-            if (!bootstrapActive) return;
-            if (ownerDisconnect == 1) bootstrapOwnerDisc = 1;
-            if (bootstrapSettleAtMs < 0L) {
-                bootstrapFailAtMs = now;
-                bootstrapSettleAtMs = now + PRE_SESSION_SETTLE_MS;
-            }
+            int[] req = dir == null ? null : CpLayoutDiag.record(new File(dir, CpLayoutDiag.REC_REQUEST), 4);
+            episode(1, req == null ? 0 : req[2], 0, 0);
         }
 
         private void syncPreSessionTxLocked(long now) {
             if (dir == null || !running || healthGuarded() || !enabled(climateFlag, flag)) return;
             int[] req = CpLayoutDiag.record(new File(dir, CpLayoutDiag.REC_REQUEST), 4);
-            if (req == null) return;
-            int tx = req[2];
-            int last = req[3];
-            if (tx <= 0) return;
-            boolean increased = tx > maxObservedTx;
-            if (increased) maxObservedTx = tx;
-            if (sessionLive) {
-                ackedTx = maxObservedTx;
-                if (bootstrapActive) clearBootstrapFieldsLocked();
-                return;
-            }
-            if (maxObservedTx <= ackedTx) return;
-            if (!increased && last != 1) return;
-
-            // A fresh request after an ACC transition gets its own timeout,
-            // even if the previous attempt is still settling or could coalesce.
-            if (bootstrapActive && increased
-                    && WirelessPolicy.powerInterrupted(supersededTx == 0 ? bootstrapPower : supersededPower)) {
-                if (supersededTx > ackedTx) ackedTx = supersededTx;
-                clearBootstrapEpisodeLocked(false);
-            }
-            if (!bootstrapActive) {
-                openBootstrapLocked(maxObservedTx, now, WirelessPolicy.powerCycle());
-                return;
-            }
-            if (maxObservedTx <= bootstrapCoalescedTx) return;
-
-            if (bootstrapSettleAtMs >= 0L) {
-                if (maxObservedTx > supersededTx) supersedeLocked(maxObservedTx, now);
-                return;
-            }
-            if (openSessions() == 0L && bootstrapStartMs >= 0L
-                    && (now < bootstrapStartMs || now - bootstrapStartMs >= PRE_SESSION_SUPERSEDE_MS)) {
-                supersedeLocked(maxObservedTx, now);
-                armBootstrapSettleLocked(now, 0);
-                return;
-            }
-            bootstrapCoalescedTx = maxObservedTx;
-        }
-
-        private boolean settleBootstrapLocked(long now) {
-            if (!bootstrapActive) return false;
-            int startTx = bootstrapStartTx;
-            int coalescedTx = bootstrapCoalescedTx;
-            int nextTx = supersededTx;
-            long nextStartMs = supersededStartMs;
-            int nextPower = supersededPower;
-            long startMs = bootstrapStartMs;
-            long failMs = bootstrapFailAtMs >= 0L ? bootstrapFailAtMs : now;
-            boolean cancelled = bootstrapCancelled || bootstrapOwnerDisc == 1;
-            String startSw = bootstrapStartSwitchRaw;
-
-            if (sessionLive) {
-                clearBootstrapEpisodeLocked(true);
-                return false;
-            }
-            if (nextTx == 0 && openSessions() > 0L) {
-                bootstrapFailAtMs = -1L;
-                bootstrapSettleAtMs = -1L;
-                return false;
-            }
-
-            boolean setupMatched = nextTx > 0
-                    ? CpLayoutDiag.hasMatchingSetupInRange(startTx, nextTx - 1)
-                    : CpLayoutDiag.hasMatchingSetup(startTx);
-
-            String endSw = readSwitchProp();
-            boolean exempt = cancelled || setupMatched || WirelessPolicy.powerInterrupted(bootstrapPower)
-                    || preSessionSwitchExempt(startSw, endSw, startMs, now);
-
-            boolean trippedNow = false;
-            boolean recordedFailure = false;
-            if (!exempt && !healthGuarded()) {
-                recordedFailure = true;
-                trippedNow = CpLayoutDiag.recordPreSessionFailure(channels, startMs, failMs);
-                log("theme pre-session failure tx=" + startTx + ".." + coalescedTx + " strikes="
-                        + CpLayoutDiag.currentGuardStrikes() + " tripped=" + (trippedNow ? 1 : 0));
-            }
-
-            if (coalescedTx > ackedTx) ackedTx = coalescedTx;
-            clearBootstrapFieldsLocked();
-
-            if (trippedNow) {
-                ackedTx = maxObservedTx;
-                tripHealthGuard(context);
-                withdrawGuardLocked();
-                notifyOwnerBootstrapFailed(true);
-                return true;
-            }
-            if (recordedFailure && nextTx <= 0) {
-                notifyOwnerBootstrapFailed(false);
-            }
-            if (nextTx > ackedTx && !healthGuarded()) {
-                openBootstrapLocked(nextTx, nextStartMs >= 0L ? nextStartMs : now, nextPower);
-            }
-            return false;
+            if (req != null) episode(3, req[2], req[3], now);
         }
 
         private boolean checkPreSessionLocked(long now) {
             if (!running || healthGuarded() || !enabled(climateFlag, flag)) return false;
             syncPreSessionTxLocked(now);
-            if (!bootstrapActive) return false;
-            if (bootstrapSettleAtMs < 0L) {
-                if (bootstrapCancelled) {
-                    clearBootstrapEpisodeLocked(true);
-                    return false;
-                }
-                if (openSessions() == 0L && bootstrapStartMs >= 0L
-                        && (now < bootstrapStartMs || now - bootstrapStartMs >= PRE_SESSION_TIMEOUT_MS)) {
-                    if (CpLayoutDiag.hasMatchingSetup(bootstrapStartTx)) {
-                        clearBootstrapEpisodeLocked(false);
-                        return false;
-                    }
-                    armBootstrapSettleLocked(now, 0);
-                }
+            int step = episode(4, 0, 0, now);
+            if (step == 4) {
+                episode(CpLayoutDiag.hasMatchingSetup(boot[2]) ? 5 : 2, 0, 0, now);
+                return false;
             }
-            if (bootstrapSettleAtMs >= 0L && (now < bootstrapFailAtMs || now >= bootstrapSettleAtMs)) {
-                return settleBootstrapLocked(now);
+            if (step != 8) return false;
+            int startTx = boot[2], coalescedTx = boot[3], nextTx = boot[4];
+            long startMs = stamp(8), failMs = stamp(10);
+            boolean setupMatched = nextTx > 0
+                    ? CpLayoutDiag.hasMatchingSetupInRange(startTx, nextTx - 1)
+                    : CpLayoutDiag.hasMatchingSetup(startTx);
+            String endSw = readSwitchProp();
+            boolean recorded = WirelessPolicy.decide(761, boot[5], setupMatched ? 1 : 0,
+                    WirelessPolicy.powerInterrupted(boot[6]) ? 1 : 0,
+                    preSessionSwitchExempt(bootstrapStartSwitchRaw, endSw, startMs, now) ? 1 : 0,
+                    healthGuarded() ? 1 : 0, 0) == 1;
+            boolean tripped = false;
+            if (recorded) {
+                tripped = CpLayoutDiag.recordPreSessionFailure(channels, startMs, failMs);
+                log("theme pre-session failure tx=" + startTx + ".." + coalescedTx + " strikes="
+                        + CpLayoutDiag.currentGuardStrikes() + " tripped=" + (tripped ? 1 : 0));
             }
-            return false;
+            episode(5, 0, tripped ? 1 : healthGuarded() ? 2 : 0, now);
+            if (tripped) {
+                tripHealthGuard(context);
+                withdrawGuardLocked();
+                notifyOwnerBootstrapFailed(true);
+            } else if (recorded && nextTx <= 0) {
+                notifyOwnerBootstrapFailed(false);
+            }
+            return tripped;
         }
 
         synchronized void noteWirelessBootstrap() {
@@ -788,37 +624,34 @@ public final class DanpungTheme {
             wake();
         }
 
+        private void releaseListeners() {
+            if (channels != null) channels.close();
+            channels = null;
+            erasePublished();
+            VehicleState.variant = "";
+        }
+
         private void changeBootstrapModeLocked(int mode) {
-            if (lastBootstrapMode != mode) {
-                // Withhold the old reply even during a live-session hold.
-                if (lastBootstrapMode != CarPlayPolicy.S0) {
-                    clear(dir, READY, REPLY, KEY, GATE);
-                    erasePublished();
-                    if (channels != null) {
-                        channels.close();
-                        channels = null;
-                    }
-                    VehicleState.variant = "";
-                    resetBootstrapAllLocked();
-                }
-                lastBootstrapMode = mode;
+            int action=WirelessPolicy.decide(877,lastBootstrapMode,mode);
+            if (action==0) return;
+            if (action!=1) {
+                clear(dir,READY,REPLY,KEY,GATE);
+                releaseListeners();
+                resetBootstrapAllLocked();
             }
+            lastBootstrapMode=mode;
         }
 
-        synchronized void selectViewport(int width) {
-            if (!running || (width == DanpungClimate.projectionWidthPx && DanpungClimate.expectedWidthPx == 0)) return;
-            DanpungClimate.expectedWidthPx = 0;
-            DanpungClimate.projectionWidthPx = width;
-            viewportSelectedLocked();
-        }
+        void selectViewport(int width) { select(0,width); }
+        void selectExpected(int width) { select(1,width); }
 
-        synchronized void selectExpected(int width) {
-            if (!running || DanpungClimate.projectionWidthPx != 0 || width == DanpungClimate.expectedWidthPx) return;
-            DanpungClimate.expectedWidthPx = width;
-            viewportSelectedLocked();
-        }
-
-        private void viewportSelectedLocked() {
+        private synchronized void select(int source,int width) {
+            int action=WirelessPolicy.decide(875,source,width,DanpungClimate.projectionWidthPx,
+                    DanpungClimate.expectedWidthPx,running?1:0,0);
+            if (action<=0) return;
+            ++offer;
+            if (action==1) DanpungClimate.projectionWidthPx=width;
+            DanpungClimate.expectedWidthPx=action==2 ? width : 0;
             missed = false;
             CarPlayPolicy.forget();
             DanpungClimate.reportViewport();
@@ -838,113 +671,47 @@ public final class DanpungTheme {
          * panel, a setting that is off, a guard and an unknown receiver identity end the wait at once.
          */
         boolean preparing() {
-            if (!running || missed || healthGuarded() || !new File(dir, IDENTITY).isFile()
-                    || !DanpungClimate.pairAllowed(climateFlag, flag)) return false;
+            if (WirelessPolicy.decide(762, running ? 1 : 0, missed ? 1 : 0, healthGuarded() ? 1 : 0,
+                    new File(dir, IDENTITY).isFile() ? 0 : 1,
+                    DanpungClimate.pairAllowed(climateFlag, flag) ? 1 : 0, 0) != 1) return false;
             String view = DanpungClimate.viewport();
-            if ("pending".equals(view)) return DanpungClimate.widthWhy == 2 || DanpungClimate.widthWhy == 4;
-            if (!"wide".equals(view)) return false;
-            int state = lastState, why = lastWhy;
-            return state <= 0
-                    || state == 1 && (why == WHY_LANES || why == WHY_LANES_MARKER || why == WHY_LISTENERS)
-                    || state == 2 && (why == StartSession.WHY_WIFI || why == StartSession.WHY_AP
-                            || why == StartSession.WHY_KEY || why == StartSession.WHY_ADDRESS);
+            int screen = "pending".equals(view) ? 0 : "wide".equals(view) ? 2 : 1;
+            return WirelessPolicy.decide(443,screen,DanpungClimate.widthWhy,lastState,lastWhy) == 1;
         }
 
         synchronized void cancelPreSession() {
             if (!running) return;
             syncPreSessionTxLocked(CpLayoutDiag.clock());
-            if (bootstrapActive) {
-                bootstrapCancelled = true;
-                clearBootstrapEpisodeLocked(true);
+            if (isBootstrapActive()) {
+                episode(1, 0, 0, 0);
             }
         }
 
         private void resetSessionHoldLocked() {
-            finalizedCount = createdCount;
-            sessionLive = false;
-            overlapSkippedFinalize = false;
-            unstartedSinceMs = -1L;
-            overlapSinceMs = -1L;
-            switchMovedSinceMs = -1L;
-            earlyStartedAtMs = -1L;
-            unstartedFinalizeAtMs = -1L;
-            startSwitchRaw = null;
-            CpLayoutDiag.holdDepth = 0L;
+            transition(0,0,0);
         }
 
         synchronized void beginSession() {
-            long now = CpLayoutDiag.clock();
-            lastAppearanceRead = -1L;
-            if (running && enabled(climateFlag, flag)) refreshAppearance(now);
+            if (!running) return;
+            ++sessionEpoch;
+            long now=CpLayoutDiag.clock();
+            lastAppearanceRead=-1L;
+            if (running && enabled(climateFlag,flag)) refreshAppearance(now);
             expireOrphanHoldLocked(now);
             syncPreSessionTxLocked(now);
-            unstartedFinalizeAtMs = -1L;
-            long prevOpen = openSessions();
-            if (prevOpen > 0 && !sessionLive && unstartedSinceMs >= 0
-                    && (now < unstartedSinceMs || now - unstartedSinceMs > OVERLAP_HOLD_MS)) {
-                finalizedCount = createdCount;
-                prevOpen = 0L;
-                overlapSinceMs = -1L;
-                overlapSkippedFinalize = false;
-            } else if (prevOpen > 0 && overlapSkippedFinalize && overlapSinceMs >= 0
-                    && (now < overlapSinceMs || now - overlapSinceMs > OVERLAP_HOLD_MS)) {
-                finalizedCount = createdCount;
-                prevOpen = 0L;
-                overlapSinceMs = -1L;
-                overlapSkippedFinalize = false;
-                sessionLive = false;
-            }
-            createdCount++;
-            if (createdCount - finalizedCount > 2L) {
-                finalizedCount = createdCount - 2L;
-            }
-            long open = openSessions();
-            switchMovedSinceMs = -1L;
-            if (prevOpen == 0L && earlyStartedAtMs >= 0L) {
-                earlyStartedAtMs = -1L;
-                sessionLive = true;
-                unstartedSinceMs = -1L;
-                if (startSwitchRaw == null) startSwitchRaw = readSwitchProp();
-            } else {
-                sessionLive = false;
-                unstartedSinceMs = now;
-                startSwitchRaw = readSwitchProp();
-                VsChannel.keys = new VsChannel.KeyReads();
-                CpLayoutDiag.sessionCreated();
-            }
-            if (open > 1L) {
-                overlapSinceMs = now;
-                overlapSkippedFinalize = false;
-            }
-            CpLayoutDiag.holdDepth = open;
+            transition(2,0,now);
             wake();
         }
 
         synchronized boolean acceptSessionStarted(int transport) {
-            long now = CpLayoutDiag.clock();
+            if (!running) return false;
+            long now=CpLayoutDiag.clock();
             expireOrphanHoldLocked(now);
             syncPreSessionTxLocked(now);
-            long open = openSessions();
-            if (open == 0L && unstartedFinalizeAtMs >= 0L
-                    && now >= unstartedFinalizeAtMs && now - unstartedFinalizeAtMs <= OVERLAP_HOLD_MS) {
-                unstartedFinalizeAtMs = -1L;
-                return false;
-            }
-            unstartedFinalizeAtMs = -1L;
-            if (open == 0L) {
-                earlyStartedAtMs = now;
-                startSwitchRaw = readSwitchProp();
-                VsChannel.keys = new VsChannel.KeyReads();
-            } else {
-                sessionLive = true;
-                unstartedSinceMs = -1L;
-                earlyStartedAtMs = -1L;
-                if (startSwitchRaw == null) startSwitchRaw = readSwitchProp();
-            }
-            // Session reached onSessionStarted: hand off guard evaluation to post-SETUP lifecycle
-            // while preserving unified CpLayoutDiag.guardStrikes until sy==1 or (wasLive && dur>=60).
-            clearBootstrapEpisodeLocked(true);
-            CpLayoutDiag.holdDepth = open;
+            if ((transition(3,0,now)&8)==0) return false;
+            ++sessionEpoch;
+            // A matching start passes guard ownership to the post-SETUP path.
+            episode(1,0,0,0);
             wake();
             return true;
         }
@@ -960,124 +727,57 @@ public final class DanpungTheme {
         }
 
         synchronized boolean finishSession(int transport, int ownerDisconnect) {
+            if (!running) return false;
             long now = CpLayoutDiag.clock();
             syncPreSessionTxLocked(now);
-            if (earlyStartedAtMs >= 0L && (now < earlyStartedAtMs || now - earlyStartedAtMs > OVERLAP_HOLD_MS)) {
-                earlyStartedAtMs = -1L;
-            }
-            if (unstartedFinalizeAtMs >= 0L && (now < unstartedFinalizeAtMs || now - unstartedFinalizeAtMs > OVERLAP_HOLD_MS)) {
-                unstartedFinalizeAtMs = -1L;
-            }
-            long openNow = openSessions();
-            if (openNow > 1L && overlapSinceMs >= 0L && (now < overlapSinceMs || now - overlapSinceMs > OVERLAP_HOLD_MS)) {
-                finalizedCount = createdCount - 1L;
-                overlapSinceMs = -1L;
-                overlapSkippedFinalize = false;
-                CpLayoutDiag.holdDepth = 1L;
-            }
-            long depthBefore = openSessions();
-            boolean wasStarted = sessionLive;
-            if (createdCount > finalizedCount) finalizedCount++;
-            long remaining = openSessions();
-            CpLayoutDiag.holdDepth = remaining;
-            if (remaining > 0L) {
-                overlapSkippedFinalize = true;
-                return false;
-            }
-            sessionLive = false;
-            overlapSkippedFinalize = false;
-            unstartedSinceMs = -1L;
-            overlapSinceMs = -1L;
-            switchMovedSinceMs = -1L;
-            earlyStartedAtMs = -1L;
-            if (!wasStarted && depthBefore > 0L) {
-                unstartedFinalizeAtMs = now;
-            }
+            int plan=transition(4,0,now);
+            if ((plan&16)==0) return false;
+            ++sessionEpoch;
+            long depthBefore=plan>>>8;
+            boolean wasStarted=(plan&32)!=0;
             String endSwitch = readSwitchProp();
             int sw = switchMoved(startSwitchRaw, endSwitch);
             startSwitchRaw = null;
-            boolean hadMatchingSetup = bootstrapActive && CpLayoutDiag.hasMatchingSetup(bootstrapStartTx);
+            boolean hadMatchingSetup = isBootstrapActive() && CpLayoutDiag.hasMatchingSetup(boot[2]);
             int strikesBefore = CpLayoutDiag.currentGuardStrikes();
             boolean trippedNow = CpLayoutDiag.sessionEnded(transport, channels, depthBefore, ownerDisconnect, sw);
             if (channels != null) channels.endSession();
             if (trippedNow) {
-                clearBootstrapEpisodeLocked(true);
+                episode(1, 0, 0, 0);
                 tripHealthGuard(context);
                 withdrawGuardLocked();
                 notifyOwnerBootstrapFailed(true);
-            } else if (bootstrapActive) {
-                boolean postSetupHandled = hadMatchingSetup || wasStarted
-                        || CpLayoutDiag.currentGuardStrikes() > strikesBefore || transport != 1;
-                if (postSetupHandled || ownerDisconnect != 0 || bootstrapCancelled ||
-                        (sw == 1 && switchEvent(3, endSwitch, null, 0, 0) != 1)) {
-                    clearBootstrapEpisodeLocked(true);
-                } else {
-                    armBootstrapSettleLocked(now, ownerDisconnect);
-                }
+            } else if (isBootstrapActive()) {
+                boolean switched = sw == 1 && switchEvent(3, endSwitch, null, 0, 0) != 1;
+                int reason = WirelessPolicy.bits(hadMatchingSetup, wasStarted, switched);
+                int action = WirelessPolicy.decide(746, transport, ownerDisconnect, reason, 0,
+                        CpLayoutDiag.currentGuardStrikes(), strikesBefore);
+                if (action == 1) episode(1, 0, 0, 0);
+                if (action == 2) episode(2, ownerDisconnect, 0, now);
             }
             wake();
             return true;
         }
 
         private void expireOrphanHoldLocked(long now) {
-            if (earlyStartedAtMs >= 0L && (now < earlyStartedAtMs || now - earlyStartedAtMs > OVERLAP_HOLD_MS)) {
-                earlyStartedAtMs = -1L;
-            }
-            if (unstartedFinalizeAtMs >= 0L && (now < unstartedFinalizeAtMs || now - unstartedFinalizeAtMs > OVERLAP_HOLD_MS)) {
-                unstartedFinalizeAtMs = -1L;
-            }
-            long open = openSessions();
-            if (open <= 0L) return;
-            if (!sessionLive && unstartedSinceMs >= 0L && now >= unstartedSinceMs && now - unstartedSinceMs > ORPHAN_HOLD_MS) {
-                resetSessionHoldLocked();
-                CpLayoutDiag.clearSessionCreated();
-                CpLayoutDiag.forget();
-                if (bootstrapActive) {
-                    if (bootstrapCancelled) {
-                        clearBootstrapEpisodeLocked(true);
-                    } else {
-                        armBootstrapSettleLocked(now, 0);
-                    }
-                }
-                return;
-            }
-            if (open > 1L && overlapSinceMs >= 0L && (now < overlapSinceMs || now - overlapSinceMs > OVERLAP_HOLD_MS)) {
-                finalizedCount = createdCount - 1L;
-                overlapSinceMs = -1L;
-                overlapSkippedFinalize = false;
-                CpLayoutDiag.holdDepth = 1L;
-                open = 1L;
-            }
-            if (open == 1L && sessionLive) {
-                if (switchMoved(startSwitchRaw, readSwitchProp()) == 1) {
-                    if (switchMovedSinceMs < 0L) {
-                        switchMovedSinceMs = now;
-                    } else if (now >= switchMovedSinceMs && now - switchMovedSinceMs > ORPHAN_HOLD_MS) {
-                        resetSessionHoldLocked();
-                        CpLayoutDiag.forget();
-                    }
-                } else {
-                    switchMovedSinceMs = -1L;
-                }
-            }
+            int moved=(holds[2]&1)!=0?switchMoved(startSwitchRaw,readSwitchProp()):0;
+            int plan=transition(1,moved,now);
+            if ((plan&128)!=0) CpLayoutDiag.clearSessionCreated();
+            if ((plan&64)!=0) CpLayoutDiag.forget();
+            if ((plan&128)!=0 && isBootstrapActive()) episode(2,0,0,now);
         }
 
         private void withdrawGuardLocked() {
             if (!running) return;
             boolean enteringGuard = lastState != 5;
             // A stock fallback may have been created while theme publication was suspended.
-            if (enteringGuard && openSessions() == 0 && earlyStartedAtMs < 0) {
+            if (WirelessPolicy.decide(747, lastState, holds[0], holds[2]) == 1) {
                 resetSessionHoldLocked();
                 CpLayoutDiag.clearSessionCreated();
             }
             resetBootstrapAllLocked();
             clear(dir, READY, REPLY, KEY);
-            if (channels != null) {
-                channels.close();
-                channels = null;
-            }
-            erasePublished();
-            VehicleState.variant = "";
+            releaseListeners();
             state(5, WHY_HEALTH_GUARD);
             if (enteringGuard || new File(dir, DanpungClimate.READY).exists()) {
                 DanpungClimate.clearIfAllOff(climateFlag, flag);
@@ -1086,11 +786,10 @@ public final class DanpungTheme {
         }
 
         synchronized void close() {
-            if (!running) {
-                erasePublished();
-                return;
-            }
+            if (!running) return;
             running = false;
+            ++sessionEpoch;
+            ++offer;
             clearAppearance(dir);
             if (receiverRegistered) {
                 receiverRegistered = false;
@@ -1103,14 +802,9 @@ public final class DanpungTheme {
             resetSessionHoldLocked();
             resetBootstrapAllLocked();
             CpLayoutDiag.clearSessionCreated();
-            if (channels != null) {
-                channels.close();
-                channels = null;
-            }
-            erasePublished();
-            VehicleState.variant = "";
+            releaseListeners();
             if (lastBootstrapMode != CarPlayPolicy.S0) clear(dir, READY, REPLY, KEY);
-            notifyAll();
+            refreshSignal.release();
         }
 
         synchronized void state(int value, int why) {
@@ -1122,59 +816,49 @@ public final class DanpungTheme {
             log("theme state=" + value + " why=" + why + " up=" + CpLayoutDiag.uptime()
                 + " (0 off, 1 waiting listeners, 2 waiting local identity or Wi-Fi, 3 ready, 4 held, 5 guarded)");
             CpLayoutDiag.theme(value, why);
-            if (lastBootstrapMode == CarPlayPolicy.S2 && (value == 3 || value == 4)
-                    && prevState == 2 && prevWhy == StartSession.WHY_IDENTITY_ABSENT) {
-                if (readyToastSent.compareAndSet(false, true)) {
-                    showToast(context, TOAST_READY);
-                }
-            }
+            if (WirelessPolicy.decide(744, lastBootstrapMode, value, prevState, prevWhy) == 1
+                    && readyToastSent.compareAndSet(false, true)) showToast(context, TOAST_READY);
         }
 
         // Keep the published frame throughout a created..finalized interval. Readiness may
         // still go away when the listeners are down. Switching off always withdraws both.
+        private boolean retainReply(boolean settingOn) {
+            return WirelessPolicy.decide(745, holds[0], settingOn ? 1 : 0) == 1;
+        }
+
         synchronized void withdrawIfIdle(boolean settingOn) {
             if (!running) return;
             clear(dir, READY);
-            if (openSessions() == 0L || !settingOn) {
+            if (!retainReply(settingOn)) {
                 clear(dir, REPLY);
                 erasePublished();
             }
         }
 
-        synchronized boolean holdFrame(byte[] frame, boolean settingOn) {
-            if (openSessions() == 0L || !settingOn) return false;
-            if (frame == null) {
-                state(2, StartSession.why);
-            } else {
-                boolean same = Arrays.equals(frame, published) && new File(dir, REPLY).isFile();
-                state(same ? 3 : 4, 0);
-                Arrays.fill(frame, (byte) 0);
-            }
-            return true;
-        }
+        private static final int ERASE=256, PUBLISH=512, RETAIN=1024, WITHDRAW=2048, ANNOUNCE=4096;
 
         private void consumeManualRetry() {
             String request = DanpungClimate.prop(PROP_RETRY);
-            if (!request.startsWith("q") || request.length() > 12) return;
+            if (WirelessPolicy.decide(885,request.isEmpty()?0:request.charAt(0),request.length())!=1) return;
             // Consume once even if a session starts, the worker restarts or the request expires.
             DanpungClimate.setProp(PROP_RETRY, "busy");
-            if (!"busy".equals(DanpungClimate.prop(PROP_RETRY))) return;
-            long issued;
-            try { issued = Long.parseLong(request.substring(1)); }
-            catch (NumberFormatException malformed) { return; }
-            long age = CpLayoutDiag.clock() / 1000L - issued;
-            if (issued < 0 || age < 0 || age > 5 || openSessions() != 0 || earlyStartedAtMs >= 0 || bootstrapActive
-                    || !enabled(climateFlag, flag)
-                    || !"1".equals(DanpungClimate.prop(PROP_GUARD))
-                    || !CpLayoutDiag.retryGuardWhenIdle()) return;
+            if (!CpLayoutDiag.retryGuardWhenIdle(request, holds[0], holds[2],
+                    isBootstrapActive(), enabled(climateFlag, flag))) return;
             resetBootstrapAllLocked();
             guardToastSent.set(false);
             armed = CpLayoutDiag.clock();
             DanpungClimate.setProp(PROP_RETRY, "done");
         }
 
+        private int listeners(int mode) {
+            ThemeChannels ch=channels;
+            return WirelessPolicy.decide(881,mode,ch!=null&&ch.alive()?1:0,
+                    ch!=null&&ch.ready()?1:0);
+        }
+
         synchronized void refresh() {
             if (!running) return;
+            long visit=++offer;
             consumeManualRetry();
             long now = CpLayoutDiag.clock();
             expireOrphanHoldLocked(now);
@@ -1182,18 +866,20 @@ public final class DanpungTheme {
             int mode = bootstrapMode(climateFlag, flag);
             boolean themed = mode == CarPlayPolicy.S2;
             changeBootstrapModeLocked(mode);
-            if (mode == CarPlayPolicy.S0) {
+            int flags = ("1".equals(DanpungClimate.prop(PROP)) ? 1 : 0)
+                    | (climateOn ? 2 : 0) | (themed && healthGuarded() ? 4 : 0);
+            int start = WirelessPolicy.decide(758,mode,flags,lastClimateOn);
+            if (start < 0) { clear(dir, READY, REPLY, KEY); erasePublished(); return; }
+            if (start != 0 && start != WHY_HEALTH_GUARD) {
                 resetSessionHoldLocked();
                 CpLayoutDiag.clearSessionCreated();
-                if (!climateOn && lastClimateOn == 1) {
-                    clear(dir, LATCH, INFO_FIRST);
-                }
+                if ((start & 256) != 0) clear(dir, LATCH, INFO_FIRST);
                 DanpungClimate.clearIfAllOff(climateFlag, flag);
                 lastClimateOn = climateOn ? 1 : 0;
-                state(0, "1".equals(DanpungClimate.prop(PROP)) ? WHY_FLAG : WHY_PROPERTY);
+                state(0, start & 255);
                 return;
             }
-            if (themed && healthGuarded()) {
+            if (start == WHY_HEALTH_GUARD) {
                 resetBootstrapAllLocked();
                 CpLayoutDiag.markGuardTripped();
                 withdrawGuardLocked();
@@ -1205,65 +891,78 @@ public final class DanpungTheme {
             }
             lastClimateOn = climateOn ? 1 : 0;
             DanpungClimate.evaluate("theme setting", climateFlag, flag);
-            if (!DanpungClimate.up || !new File(dir, DanpungClimate.READY).isFile()) {
+            if (offer!=visit) return;
+            boolean up = DanpungClimate.up;
+            int reason = WirelessPolicy.decide(759,up ? 1 : 0,
+                    !up && DanpungClimate.crashGuardTripped(dir) ? 1 : 0,
+                    up && new File(dir, DanpungClimate.READY).isFile() ? 1 : 0);
+            if (reason != 0) {
                 withdrawIfIdle(bootstrapMode(climateFlag, flag) == mode);
-                int why = DanpungClimate.up ? WHY_LANES_MARKER
-                    : DanpungClimate.crashGuardTripped(dir) ? WHY_CLIMATE_GUARD : WHY_LANES;
-                state(1, why);
+                state(1, reason);
                 return;
             }
-            if (themed && (channels == null || !channels.alive())) {
+            int listener= listeners(mode);
+            if (listener==1) {
                 if (channels != null) channels.close();
                 withdrawIfIdle(enabled(climateFlag, flag));
                 clear(dir, KEY);
                 channels = new ThemeChannels(dir);
                 channels.start();
+                listener=listeners(mode);
             }
-            if (themed && !channels.ready()) {
+            if (listener!=3) {
                 withdrawIfIdle(enabled(climateFlag, flag));
                 state(1, WHY_LISTENERS);
                 return;
             }
-            VehicleState.variant = themed ? "DBX" : ""; // Variant belongs to the signed asset only.
+            VehicleState.variant = "DBX"; // Only after both S2 listeners are ready.
             if (bootstrapMode(climateFlag, flag) != mode) {
                 clear(dir, READY, REPLY, KEY);
                 return;
             }
-            File ready = new File(dir, READY);
-            if (!ready.isFile() && !publish(dir, READY, (Process.myPid() + "\n").getBytes(StartSession.UTF8))) {
-                state(1, WHY_MARKER);
-                return;
-            }
+            byte[] pid=(Process.myPid()+"\n").getBytes(StartSession.UTF8);
             int[] facts = new int[9];
             byte[] frame = StartSession.build(context, dir, facts, themed);
-            if (holdFrame(frame, bootstrapMode(climateFlag, flag) == mode)) {
-                if (publishedFacts != null)
-                    CpLayoutDiag.frame(publishedFacts, StartSession.identityMatch(published, new File(dir, IDENTITY), initialIdentityStamp));
-                return;
-            }
-            if (frame == null || bootstrapMode(climateFlag, flag) != mode) {
-                clear(dir, REPLY);
-                erasePublished();
-                if (bootstrapMode(climateFlag, flag) != mode) clear(dir, READY, KEY);
-                state(2, frame == null ? StartSession.why : WHY_PUBLISH);
-                if (frame != null) Arrays.fill(frame, (byte) 0);
-                return;
-            }
-            if (!Arrays.equals(frame, published) || !new File(dir, REPLY).isFile()) {
-                if (bootstrapMode(climateFlag, flag) != mode || !publish(dir, REPLY, frame)
-                        || bootstrapMode(climateFlag, flag) != mode) {
-                    clear(dir, READY, REPLY);
+            try {
+                int files = (frame!=null && Arrays.equals(frame,published)?1:0)
+                        | (matchesFile(dir,REPLY,published)?0:2) | (matchesFile(dir,READY,pid)?0:4);
+                boolean current = bootstrapMode(climateFlag, flag) == mode;
+                int plan = WirelessPolicy.decide(760,holds[0],current ? 1 : 0,
+                        frame != null ? 1 : 0,files,visit,offer);
+                if (plan==0) return;
+                if ((plan & WITHDRAW)!=0) clear(dir, READY);
+                if (plan < 0 || (plan & ERASE) != 0) {
+                    clear(dir, REPLY);
+                    if (!current || plan < 0) clear(dir, READY, KEY);
                     erasePublished();
-                    Arrays.fill(frame, (byte) 0);
-                    state(2, WHY_PUBLISH);
+                    state(2, frame == null ? StartSession.why : WHY_PUBLISH);
                     return;
                 }
-                erasePublished();
-                published = frame;
-            } else Arrays.fill(frame, (byte) 0);
-            publishedFacts = facts;
-            CpLayoutDiag.frame(facts, StartSession.identityMatch(published, new File(dir, IDENTITY), initialIdentityStamp));
-            state(3, 0);
+                if ((plan & PUBLISH) != 0) {
+                    if (bootstrapMode(climateFlag, flag) != mode || !publish(dir, REPLY, frame)
+                            || bootstrapMode(climateFlag, flag) != mode) {
+                        clear(dir, READY, REPLY);
+                        erasePublished();
+                        state(2, WHY_PUBLISH);
+                        return;
+                    }
+                    erasePublished();
+                    published = frame;
+                }
+                if ((plan & ANNOUNCE)!=0 && (bootstrapMode(climateFlag,flag)!=mode
+                        || !publish(dir, READY, pid) || bootstrapMode(climateFlag,flag)!=mode)) {
+                    clear(dir, READY);
+                    state(1, WHY_MARKER);
+                    return;
+                }
+                if ((plan & RETAIN) == 0) publishedFacts = facts;
+                if (publishedFacts != null)
+                    CpLayoutDiag.frame(publishedFacts, StartSession.identityMatch(published, new File(dir, IDENTITY), initialIdentityStamp));
+                state(plan & 255, frame==null ? StartSession.why
+                        : (plan&(WITHDRAW|RETAIN))==(WITHDRAW|RETAIN) ? WHY_PUBLISH : 0);
+            } finally {
+                if (frame != null && frame != published) Arrays.fill(frame, (byte) 0);
+            }
         }
 
         synchronized void erasePublished() {
@@ -1276,21 +975,23 @@ public final class DanpungTheme {
         @Override public void run() {
             try {
                 while (running) {
+                    refreshSignal.drainPermits();
+                    if (!running) break;
                     try { refresh(); } catch (Throwable t) {
                         withdrawIfIdle(enabled(climateFlag, flag));
                         log("theme waiting: " + t.getClass().getSimpleName());
                         try { state(1, WHY_THREW); } catch (Throwable ignored) { }
                     }
                     
+                    if (!running) break;
                     CpLayoutDiag.requestSeen();
                     try { DanpungClimate.guardTick(); } catch (Throwable ignored) { }
                     CpLayoutDiag.startsTick();
-                    synchronized (this) {
-                        if (running) {
-                            long waitMs = (bootstrapActive || bootstrapSettleAtMs >= 0L)
-                                    ? FAST_MS : period(lastState, CpLayoutDiag.clock() - armed);
-                            wait(waitMs);
-                        }
+                    if (running) {
+                        int waitMs = WirelessPolicy.decide(445,lastState,isBootstrapActive()?1:0,0,0,
+                                CpLayoutDiag.clock()-armed,0);
+                        if (waitMs<=0) break;
+                        refreshSignal.tryAcquire(waitMs, java.util.concurrent.TimeUnit.MILLISECONDS);
                     }
                 }
             } catch (InterruptedException e) { Thread.currentThread().interrupt(); }

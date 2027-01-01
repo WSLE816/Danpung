@@ -11,13 +11,15 @@ import kr.danpung.dnative.DCarPlayBridge;
  * lock of ours, reads the level back and tells the phone what the car has. Speed and step size are not limited. */
 final class CpVolumeLink implements Runnable {
     // Rust returns a terminal status or requests one more stock operation.
-    private static final int READ = 100, SET = 101, UNMUTE = 102;
+    private static final int READ = 100, SET = 101, UNMUTE = 102, REPLACED = 103;
     private static final int STEPS = 0, MIN = 1, CURRENT = 2, TYPE = 3, MUTE = 4, GOAL = 5;
     private static final int STREAM = 14; // DiPOMUSIC. Its level is shared by all car media.
     private static final int GROUP = 4, LEVEL = 3, MINIMUM = 6, MAXIMUM = 7;
     private static final int POPUP = 1;   // As the knob: the car's popup stays visible.
     private static final int AV_OFF = 33, REAR_TALK = 55;
-    private static final long DRAG_MS = 500;
+    private static int waitLeft(Drag drag,long now) {
+        return DCarPlayBridge.vehicle(113,0,0,0,null,now,drag.arrived);
+    }
     // From BUSY on the car refuses. SCREEN + n is DanpungProjectionOwner.volumeGate(), SCREEN alone means no answer.
     static final int OK = 0, GONE = 1, LATE = 2, BUSY = 3, MUTED = 4, QUIET = 5, UNREADABLE = 6, IGNORED = 7,
             FAILED = 8, UNKNOWN_RANGE = 9, SCREEN = 10;
@@ -28,9 +30,8 @@ final class CpVolumeLink implements Runnable {
         long iid, arrived;
         int phone;
         // Worker only.
-        final int[] io = {0, 0, -1, 0, 0, -1};
-        boolean unread;
-        int set, slowest, pass, why, stream = -1;
+        final int[] io = {0, 0, -1, 0, 0, -1, 0, 0, 0, 0, 0};
+        int stream = -1;
         long sure;
         Drag(VehicleState session) { this.session = session; }
     }
@@ -55,10 +56,11 @@ final class CpVolumeLink implements Runnable {
     private Drag open;
 
     static boolean slider(long iid) { return DCarPlayBridge.vehicle(23, 0, 0, 0, null, iid, 0) == 1; }
-    static boolean item(long iid) { return DCarPlayBridge.vehicle(23, 0, 0, 0, null, iid, 0) != 0; }
+    static boolean item(long iid) { return DCarPlayBridge.vehicle(23, 0, 0, 0, null, iid, 0) > 0; }
     static int cap(int steps) { return DCarPlayBridge.vehicle(20, steps, 0, 0, null, 0, 0); }
     static int step(int percent, int cap) { return DCarPlayBridge.vehicle(21, percent, cap, 0, null, 0, 0); }
     static int percent(int level, int steps) { return DCarPlayBridge.vehicle(22, level, steps, finger, null, 0, 0); }
+    static int fingerPosition() { return finger; }
 
     static boolean offer(VehicleState session, long iid, int percent, int turn) {
         // The stock calls were read on these builds only.
@@ -75,7 +77,7 @@ final class CpVolumeLink implements Runnable {
                 }
             }
             long now = VehicleState.monoMs();
-            if (newest == null || newest.session != session || now - newest.arrived >= DRAG_MS) newest = new Drag(session);
+            if (newest == null || newest.session != session || waitLeft(newest,now)<=0) newest = new Drag(session);
             newest.iid = iid;
             newest.arrived = now;
             newest.phone++;
@@ -95,7 +97,7 @@ final class CpVolumeLink implements Runnable {
                     if (open == null) {
                         SLOT.wait();
                     } else {
-                        long left = open.arrived + DRAG_MS - VehicleState.monoMs();
+                        int left = waitLeft(open,VehicleState.monoMs());
                         if (left > 0) SLOT.wait(left);
                     }
                 }
@@ -113,7 +115,7 @@ final class CpVolumeLink implements Runnable {
         synchronized (SLOT) {
             next = slot;
             slot = null;
-            if (next == null && (open == null || VehicleState.monoMs() - open.arrived < DRAG_MS)) return false;
+            if (next == null && (open == null || waitLeft(open,VehicleState.monoMs())>0)) return false;
         }
         Drag before = open;
         open = next == null ? null : next.drag;
@@ -133,9 +135,9 @@ final class CpVolumeLink implements Runnable {
             d.io[CURRENT] = -1;
             try { d.io[CURRENT] = new Stock().member(GROUP, LEVEL); } catch (Throwable again) { /* the regular sample tells it */ }
         }
-        d.pass = Math.max(d.pass, elapsed(begin));
-        if (why != OK) d.why = why;
-        tell(d, d.session.volumeSettled(w.turn, why == GONE ? -1 : shown(d), why >= BUSY));
+        int plan = DCarPlayBridge.vehicle(124,1,why,0,d.io,VehicleState.monoMs(),begin);
+        if (plan > 0) tell(d, d.session.volumeSettled(w.turn,
+                (plan & 2) != 0 ? -1 : shown(d), (plan & 4) != 0));
     }
 
     private static int sample(Stock car) throws Exception {
@@ -149,8 +151,16 @@ final class CpVolumeLink implements Runnable {
         if (car.member(GROUP, MAXIMUM) == d.io[STEPS] && car.member(GROUP, MINIMUM) == d.io[MIN]) facts |= 16;
         facts |= sample(car);
         if (car.stream() == d.stream) facts |= 8;
+        // The last OEM query may run while a camera or a call takes the screen.
+        // A late grant must never override an earlier veto.
+        if (gate == 0) gate = CpMusicPanel.askGate();
         if (serves(d.session)) facts |= 32;
-        return DCarPlayBridge.vehicle(26, action, facts, gate, d.io, VehicleState.monoMs() - w.at, 0);
+        long age = VehicleState.monoMs() - w.at;
+        // Serialize the last decision with offer(). Never hold SLOT over a Binder call.
+        synchronized (SLOT) {
+            if (slot != null || newest != d) facts |= 64;
+            return DCarPlayBridge.vehicle(26, action, facts, gate, d.io, age, 0);
+        }
     }
 
     private static int apply(Want w, Drag d) throws Exception {
@@ -159,7 +169,7 @@ final class CpVolumeLink implements Runnable {
         int[] io = d.io;
         long now = VehicleState.monoMs();
         int action = DCarPlayBridge.vehicle(24, w.percent, 0, 0, io, now - w.at, d.sure == 0 ? -1 : now - d.sure);
-        if (action == OK) { d.unread = true; return OK; }
+        if (action == OK) return OK;
         if (action == LATE) {
             if (io[STEPS] <= 0) io[STEPS] = car.member(GROUP, MAXIMUM);
             io[CURRENT] = car.member(GROUP, LEVEL);
@@ -177,15 +187,13 @@ final class CpVolumeLink implements Runnable {
             d.stream = stream;
         }
         io[CURRENT] = car.member(GROUP, LEVEL);
-        d.unread = false;
         action = DCarPlayBridge.vehicle(25, w.percent, sample(car), 0, io, VehicleState.monoMs() - w.at, 0);
         if (action == SET) {
             action = authorize(car, w, action);
             if (action != SET) return action < 0 ? FAILED : action;
             long call = VehicleState.monoMs();
             car.set(io[GOAL]);
-            d.set++;
-            d.slowest = Math.max(d.slowest, elapsed(call));
+            DCarPlayBridge.vehicle(124,0,0,0,d.io,VehicleState.monoMs(),call);
             d.sure = 0;
             io[CURRENT] = car.member(GROUP, LEVEL);
             action = DCarPlayBridge.vehicle(27, 0, 0, 0, io, 0, 0);
@@ -200,13 +208,14 @@ final class CpVolumeLink implements Runnable {
 
     private static void end(Drag d) {
         int shared = -1;
-        boolean missed = d.why != OK, again = missed || d.unread;
+        int action = DCarPlayBridge.vehicle(124,2,0,d.stream,d.io,0,0);
+        boolean again = action > 0 && (action & 1) != 0;
         try {
             if (serves(d.session)) {
                 Stock car = new Stock();
                 if (again) d.io[CURRENT] = car.member(GROUP, LEVEL);
                 // Does the source that plays now have the same stored level? Depends on the car's audio revision.
-                if (DCarPlayBridge.vehicle(28, d.set, d.stream, d.io[TYPE], null, 0, 0) == 1)
+                if (action > 0 && (action & 4) != 0)
                     shared = car.member(car.group(d.stream), LEVEL) == d.io[CURRENT] ? 1 : 0;
             } else {
                 d.io[CURRENT] = -1;
@@ -216,7 +225,7 @@ final class CpVolumeLink implements Runnable {
         }
         // A phone may ignore a correction while the finger is down. A drag with a value that the car did not take ends
         // with the car's level, or with the next regular reading if the car cannot be asked now.
-        if (again) tell(d, d.session.volumeEnd(shown(d), missed));
+        if (again) tell(d, d.session.volumeEnd(shown(d), (action & 2) != 0));
         int phone;
         long iid;
         synchronized (SLOT) {
@@ -224,15 +233,11 @@ final class CpVolumeLink implements Runnable {
             iid = d.iid;
             if (newest == d) newest = null; // Keep no phone that has left.
         }
-        DanpungClimate.log("cpvolset v=1 iid=" + iid + " n=" + Math.min(phone, 99999) + " set=" + Math.min(d.set, 99999)
-                + " ms=" + d.slowest + " pass=" + d.pass + " why=" + d.why + " step=" + within(d.io[STEPS], 0)
-                + " cur=" + within(d.stream, -1) + " shared=" + shared + " lane=" + d.session.mediaLane);
+        String report = DCarPlayBridge.vehicleReport(7, new int[] { (int)iid, phone, d.io[7],
+                d.io[8], d.io[9], d.io[10], d.io[STEPS], d.stream, shared, d.session.mediaLane });
+        if (report != null) DanpungClimate.log(report);
     }
 
-    private static int within(int value, int least) { return Math.max(least, Math.min(value, 255)); }
-    private static int elapsed(long since) {
-        return (int)Math.max(0, Math.min(VehicleState.monoMs() - since, 99999));
-    }
     private static int shown(Drag d) { return d.io[CURRENT] < 0 || d.io[STEPS] <= 0 ? -1 : percent(d.io[CURRENT], d.io[STEPS]); }
 
     private static boolean serves(VehicleState session) {

@@ -7,7 +7,7 @@
 Native 시험 ZIP에는 차종별 완성 ODEX가 들어 있지 않다. 설치 때 [네이티브 포터](native-dex-porter.md)가 순정 ODEX와 세대별 편집 규칙으로 DEX를 만들고, Dalvik이 차량의 부트 클래스 경로에 맞춰 최적화한다. 크기를 비교할 때는 같은 순정 입력, 같은 7개 앱, 같은 KitKat 환경으로 맞춘다. ZIP 크기, DEX 길이, 최적화한 ODEX의 길이, Java 소스 줄 수를 각각 기록한다.
 
 - [앱별 참조 검사](../../toolchain/chain/dex_closure.py)는 감사한 단풍 클래스에 한해 컴파일된 코드에 이미 들어간 비공개 정수·불리언 상수의 중복 선언을 제거한다. 바이트코드, 주석 또는 이름 문자열로 참조된 필드와 공조 버전 지문은 유지한다. `INLINE_ONLY`는 필드에만 적용한다. 순정 클래스, JNI 진입점, 생성자와 가상 호출 대상은 그대로 둔다. 마지막에 남은 필드·메서드 참조를 다시 검사한다.
-- AA 공조의 초기 표시·제어 마스크는 [Rust 공조 코드](../../src/d-native/crates/d-aa/src/control/output.rs)에서 한 번에 계산한다. CarPlay의 고정 공조 자료는 [VsData](../../src/kr-cpclimate/java/kr/danpung/cpc/VsData.java)가 정해진 길이로 복원한다. [호스트 시험](../../tests/climate/test_cp_catalog.py)에서 실제 전송 자료와 대조한다.
+- AA 공조의 초기 표시·제어 마스크는 [Rust 공조 코드](../../src/d-native/crates/d-aa/src/control/output.rs)에서 한 번에 계산한다. CarPlay의 공조 목록·초깃값·쓰기 권한표·개발용 차량 목록은 [생성기](../../toolchain/native-features/cp_catalog.py)와 [개발용 데이터 생성기](../../toolchain/native-features/cp_demo.py)가 만든다. [Rust](../../src/d-native/crates/d-carplay/src/vehicle/catalog.rs)가 libDCarPlay에 내장한 4 KiB 단위 LZ4 블록의 길이와 CRC를 확인하고 OPACK을 복원한다. [VsData](../../src/kr-cpclimate/java/kr/danpung/cpc/VsData.java)는 JNI용 배열만 할당한다. [호스트 시험](../../tests/climate/test_cp_catalog.py)에서 원문 지문과 대조하고 [ARM 시험](../../src/d-native/guest/carplay.c)에서 네 목록의 복원 길이·지문과 짧은 출력 거절을 검사한다. 쓰기 권한표는 단풍 내부에서만 쓴다.
 - [네이티브 크기 비교](../../tools/native_sizes.py)는 두 설치 ZIP의 내부 패키지와 영수증을 대조하고 DCore와 JNI 라이브러리 4개의 파일·코드·적재 구간을 바이트 단위로 출력한다. 앱 수는 소스의 JNI 등록 대상 수다. 실행 중의 메모리 비용은 [관리 앱에서 직접 측정](manager-operations.md)한다.
 
 ```powershell
@@ -28,11 +28,13 @@ python -B tools/native_sizes.py previous.zip current.zip --table native-sizes.md
 
 | 파일 | 한도 | 판단 근거 |
 | --- | ---: | --- |
-| `libDCarPlay.so` | 256 KiB | 화면·오디오·세션 처리를 함께 싣는다. 이전 160 KiB 한도를 상향했다. |
-| `libDLanes.so` | 64 KiB | 차선 기하와 메시지 해석을 포함한 현재 사용량을 수용한다. |
-| `libDAA.so` | 95 KiB | AA 수신 진단이 들어간 빌드에도 여유가 있다. |
-| `libDWireless.so` | 32 KiB | 여러 앱에 로드한다. 현재 계산과 읽기 전용 표를 포함해 기존 한도 안에서 확인한다. |
-| `bin/DCore` | 1,536 KiB | 정적 실행 파일이다. 진단과 USB 저장을 포함한 결과물을 별도로 확인한다. |
+| `libDCarPlay.so` | 244 KiB | CarPlay 화면·오디오·세션, 공조 메시지 |
+| `libDLanes.so` | 96 KiB | 차선 기하·소유권, 거리 표시와 재전송 |
+| `libDAA.so` | 120 KiB | AA 메시지 큐, 채널 상태, 쓰기 전 화면 확인 |
+| `libDWireless.so` | 160 KiB | 기기 선택·전환, 무선 세션, 공조·주 안내 브리지, 개발용 지도 입력 |
+| `bin/DCore` | 1,504 KiB | 정적 실행 파일, 진단과 USB 저장 |
+
+1.0.5-r4에서는 DCore가 저장공간 수치를 고정소수점으로 읽는다. DCore에 할당하던 32 KiB를 무선 모듈로 옮겼다. 개별 한도의 합은 2,124 KiB이며 실제 설치하는 다섯 파일의 합은 2,096 KiB 이하다. 파일마다 허용량 안에 들어도 합계가 1바이트만 초과하면 빌드를 중단한다.
 
 [일반 빌드](../../tools/build-d-native.py)와 [재현 빌드](../../toolchain/native-source/build_d_native.py)는 같은 크기 기준을 쓴다. 압축된 ZIP 크기와 ELF 파일 크기, 로더의 메모리 매핑, 실제 공유·상주 메모리 사용량은 각각 따로 비교해야 한다. [한도 회귀 시험](../../tests/porting/test_d_native_elf.py)
 

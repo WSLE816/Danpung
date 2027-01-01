@@ -2,24 +2,26 @@
 
 단풍은 국내형 현대·기아 Gen5W 내비게이션에서 **무선 Apple CarPlay와 Android Auto**를 사용할 수 있게 하는 오픈소스 패키지입니다. 지원 차량에서는 스마트폰의 길안내와 추천 차선을 계기판과 HUD에서 확인하고, 지도를 보면서 화면 양쪽의 공조 버튼으로 온도를 조절할 수 있습니다.
 
-**[설치 파일 선택](#설치-파일-선택)** · **[설치·업데이트](docs/INSTALL_AND_SAFEMODE_KO.md)** · [1.0.4-r6 사용법](docs/USER_GUIDE_KO.md) · [안전 모드·복구](docs/INSTALL_AND_SAFEMODE_KO.md#71-안전-모드-전환-순정-부팅-및-복귀) · [1.0.4-r6 변경 사항](docs/CHANGELOG_KO.md#release-104r6)
+**[설치 파일 선택](#설치-파일-선택)** · **[설치·업데이트](docs/INSTALL_AND_SAFEMODE_KO.md)** · [1.0.5-r9 사용법](docs/USER_GUIDE_KO.md) · [안전 모드·복구](docs/INSTALL_AND_SAFEMODE_KO.md#71-안전-모드-전환-순정-부팅-및-복귀) · [1.0.5-r9 변경 사항](docs/CHANGELOG_KO.md#release-105r9)
 
 **[Android Auto 공조 ADB 명령](docs/ADB_KO.md)** · [켜기](docs/ADB_KO.md#켜기) · [끄기와 복구](docs/ADB_KO.md#끄기와-복구)
 
 **[오류·차종 제보](docs/ISSUE_REPORT_KO.md)** · [이메일](mailto:interseb@naver.com) · [순정 파일 추출 도구](#stock-extractor) · [차종 포팅](docs/PORTING_KO.md) · [개발과 기여](#개발과-기여)
 
-**[1.0.4-r6 정식판](https://github.com/WSLE816/Danpung/releases/tag/v1.0.4-r6)** · 국내형 Gen5W용 [Native 설치 ZIP과 SHA-256](#설치-파일-선택)을 받으세요. [순정 파일 대조 목록](#지원-차량)에는 V039·V040 아홉 조합이 있습니다. 다른 국내형 빌드도 같은 설치 파일로 호환성을 검사합니다.
+**[1.0.5-r9 정식판](https://github.com/WSLE816/Danpung/releases/tag/v1.0.5-r9)** · 국내형 Gen5W용 [Native 설치 ZIP과 SHA-256](#설치-파일-선택)을 받으세요. [순정 파일 대조 목록](#지원-차량)에는 V039·V040 아홉 조합이 있습니다. 다른 국내형 빌드도 같은 설치 파일로 호환성을 검사합니다.
 
-### 1.0.3에서 1.0.4로 달라진 점
+### 1.0.4에서 1.0.5로 달라진 점
 
 > [!IMPORTANT]
 > **업데이트하면 차량에 남아 있던 기록이 지워집니다.** 정차 후 **기록 → USB 저장**에서 필요한 파일을 먼저 옮기세요. [설정 백업](docs/USER_GUIDE_KO.md#settings-backup)은 별도입니다.
 
-- **USB와 앱으로 설치하려면 모두 NEMESIS 1.17.4 이상이 필요합니다.** 1.17.2·1.17.3은 먼저 NEMESIS를 업데이트하고 헤드유닛을 한 번 재부팅하세요. 1.0.3에서 처음 올릴 때는 [USB 설치](#설치-파일-선택)를 사용합니다. 이후 등록 차량에서는 [정보 → 업데이트](docs/USER_GUIDE_KO.md#app-update)에서도 설치할 수 있습니다.
-- **추천 차선**은 갈림길의 방향과 각도, 가까운 교차로 사이의 정차·재출발을 고려합니다. 다음 교차로인지 불분명하면 강조를 잠시 보류합니다. [차선 안내 켜기](docs/USER_GUIDE_KO.md#계기판-차선)
-- **계기판과 HUD**에서 Android Auto의 오래된 회전·경보를 정리하고 CarPlay 고속도로 출구 문구를 보완했습니다. [길안내 보정](docs/USER_GUIDE_KO.md#aa-길안내-필터)
-- **공조와 음량**은 차량 버튼으로 바꾼 상태를 더 빨리 반영합니다. 공조를 켠 무선 와이드 CarPlay 전체 화면에서는 음악 음량 막대로 차량 최대 음량의 40%까지 조절할 수 있습니다. [작동 조건](docs/technical/carplay-music-panel.md)
-- **소형 화면**에서 베뉴 QX23의 Android Auto 영상 버퍼 크기를 보정합니다. [캐스퍼와 베뉴의 적용 조건](docs/changelogs/1.0.4-r6_DETAILS_KO.md#소형-화면)과 [차량별 확인 범위](docs/VERIFICATION_KO.md#r6-scope)를 확인하세요.
+- **[안내·경보 첫 소리 보정](docs/USER_GUIDE_KO.md#prompt-audio)**은 Android Auto와 CarPlay에서 짧은 버퍼를 자동으로 적용합니다. 이어지는 안내와 음악에 섞인 소리에는 적용하지 않습니다.
+- **[지도 노브로 포커스 이동·선택](docs/USER_GUIDE_KO.md#map-knob)**은 기본으로 꺼져 있습니다. 공통 설정에서 켜고 다시 연결하면 Android Auto와 무선 CarPlay에서 순정 지도 조작부로 항목을 옮기고 선택할 수 있습니다.
+- **[Android Auto 주차 중 영상 싱크](docs/USER_GUIDE_KO.md#parked-sync)**는 정차·P단에서 휴대전화가 요청할 때 소리보다 앞서는 영상을 늦춥니다. 휴대전화와 앱에 따라 지원 범위가 다릅니다.
+- **무선 CarPlay 안내 음량**은 와이드 전체 화면의 차량 앱에서 마지막으로 조절한 값을 차량에 저장합니다. 계기판 추천 차선과 일부 니로의 회전교차로 출구, 공조 배치와 기기 전환도 보완했습니다.
+- **[정보 → 새 기능과 수정 사항](docs/USER_GUIDE_KO.md#첫-실행과-새-기능)**에서 변경 내용을 다시 볼 수 있습니다. 메뉴의 빨간 N·NEW는 새 기능, 파란 M·MOD는 수정된 기능입니다.
+
+**USB와 앱 설치 모두 NEMESIS 1.17.4 이상이 필요합니다.** 1.17.2·1.17.3은 먼저 NEMESIS를 업데이트하고 한 번 재부팅하세요. 처음 설치하거나 1.0.3-r4 이하, 미등록 차량 또는 같은 번호의 시험본에서 올릴 때는 [USB 설치](#설치-파일-선택)를 사용하세요. 1.0.4부터 등록 차량은 [정보 → 업데이트](docs/USER_GUIDE_KO.md#app-update)에서도 새 버전을 설치할 수 있습니다.
 
 [전체 변경 기록](docs/CHANGELOG_KO.md) · [화면 크기별 안내](docs/USER_GUIDE_KO.md#화면-크기별-보기) · [정식판과 시험본](docs/USER_GUIDE_KO.md#native-trial)
 
@@ -58,12 +60,12 @@
 
 ## 설치 파일 선택
 
-[**1.0.4-r6 릴리스의 Assets**](https://github.com/WSLE816/Danpung/releases/tag/v1.0.4-r6)에서 아래 두 파일을 받으세요.
+[**1.0.5-r9 릴리스의 Assets**](https://github.com/WSLE816/Danpung/releases/tag/v1.0.5-r9)에서 아래 두 파일을 받으세요.
 
 | 다운로드 | 용도 |
 |---|---|
-| [`Danpung_1.0.4-r6_Native_Install.zip`](https://github.com/WSLE816/Danpung/releases/download/v1.0.4-r6/Danpung_1.0.4-r6_Native_Install.zip) | 모든 대상 차종에 공통으로 쓰는 설치·업데이트 파일 |
-| [`SHA256SUMS`](https://github.com/WSLE816/Danpung/releases/download/v1.0.4-r6/SHA256SUMS) | 설치 ZIP을 USB에 풀기 전 PC에서 확인할 SHA-256 |
+| [`Danpung_1.0.5-r9_Native_Install.zip`](https://github.com/WSLE816/Danpung/releases/download/v1.0.5-r9/Danpung_1.0.5-r9_Native_Install.zip) | 모든 대상 차종에 공통으로 쓰는 설치·업데이트 파일 |
+| [`SHA256SUMS`](https://github.com/WSLE816/Danpung/releases/download/v1.0.5-r9/SHA256SUMS) | 설치 ZIP을 USB에 풀기 전 PC에서 확인할 SHA-256 |
 
 이전에 Native, Fast, Universal 중 어느 방식을 사용했어도 **새 Native 설치 ZIP 한 개**로 업데이트하세요. 단풍이 각 앱의 구조를 두 세대의 규칙과 대조합니다. 파일명에 `_Test_`가 들어가면 시험본입니다.
 
@@ -87,7 +89,7 @@
 1. **먼저 기록을 USB로 옮기고 설치 상태를 확인합니다.** 구형 단풍 `0.8.0` 계열이나 구형 Leafia 사용자는 [순정 복원이 필요한 경로](docs/INSTALL_AND_SAFEMODE_KO.md#1-내-차-상태에-맞는-설치-경로-찾기)를 먼저 따르세요.
 2. [충돌하는 패키지](docs/INSTALL_AND_SAFEMODE_KO.md#25-함께-쓸-수-있는-패키지와-사전-제거가-필요한-패키지)를 정리하고 **NEMESIS 1.17.4 이상**을 설치하거나 업데이트한 뒤 헤드유닛을 한 번 재부팅합니다. 내장 Wi-Fi가 없다면 [USB Wi-Fi 준비 사항](docs/INSTALL_AND_SAFEMODE_KO.md#24-무선-연결용-usb-wi-fi-준비-내장-wi-fi-미탑재-차량)을 확인하세요.
 3. **빈 FAT32 USB 최상위에 설치 ZIP 하나만** 압축 해제합니다. GitHub의 `Source code` 압축 파일과 관리 앱 APK는 설치 USB로 사용할 수 없습니다.
-4. 정차 상태에서 [설치 절차](docs/INSTALL_AND_SAFEMODE_KO.md)를 따릅니다. 설치가 끝날 때까지 전원을 끄거나 USB를 분리하지 마세요. 설치 후 NEMESIS에는 `1.0.4.6`로 표시됩니다.
+4. 정차 상태에서 [설치 절차](docs/INSTALL_AND_SAFEMODE_KO.md)를 따릅니다. 설치가 끝날 때까지 전원을 끄거나 USB를 분리하지 마세요. 설치 후 NEMESIS에는 `1.0.5.9`로 표시됩니다. 같은 번호의 시험본에서 바꿨다면 [패치 다시 빌드 (복구)](docs/INSTALL_AND_SAFEMODE_KO.md#72-패치-다시-빌드-복구) 후 재부팅하세요.
 
 ## 연결과 복구
 
@@ -118,6 +120,8 @@
 [**순정 파일 추출 USB 다운로드**](artifacts/usb/Danpung_StockExtract_USB.zip) · [SHA-256](artifacts/usb/SHA256SUMS) · [구성 파일과 사용법](packaging/stock-extract/README_KO.txt) · [PC에서 순정 지문 대조](docs/PRIVATE_VAULT_SETUP_KO.md)
 
 개발자가 호환성 확인을 위해 요청한 경우에만 사용하세요. 조사 권한이 있는 차량에서 지정된 앱·라이브러리·프레임워크·설정 파일과 펌웨어 정보, NEMESIS의 패키지 ID와 적용 상태를 읽습니다. /system 내용을 바꾸지 않습니다. 계정, 비밀키, 사용자 로그와 전체 펌웨어는 수집하지 않습니다.
+
+`collected.txt`의 `patched`는 패치 적용 경로에서 읽은 파일, `stock_view`는 읽기 전용 원본 경로에서 읽은 파일입니다. 수집한 파일은 지문을 대조한 뒤에 순정 여부를 판단합니다.
 
 **추출 범위**도 먼저 확인하세요. 내비 분석용 `libExSLNavi.so`와 `libExSLAndroidJNI.so`를 내비 앱의 `BIN` 폴더 등 [지정된 경로](packaging/stock-extract/README_KO.txt)에서 찾아 `stock-extras/`에 따로 복사합니다. 조사 권한이 있고 이 범위에 동의할 때만 실행하세요. 일반 오류 제보에는 이 도구가 필요하지 않습니다.
 

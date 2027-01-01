@@ -51,9 +51,10 @@ public final class DiscoveryParityTest {
                 || LEASE.current(input, now) != live)
             throw new AssertionError("discovery case " + checked);
         for (int used=0; used<=1; used++) {
-            int route = live ? 1 : (pending || expected != null) ? 2 : status == 1 || used == 0 ? 0
+            int absent = (pending || expected != null) ? 2 : status == 1 || used == 0 ? 0
                     : status == 2 ? 2 : 3;
-            if (ExistingApClient.classifyState(input, now, LEASE, used != 0) != route)
+            if (ExistingApClient.classifyState(input, now, LEASE, used != 0) != (live ? 1 : absent)
+                    || ExistingApClient.classifyState(input, now, null, used != 0) != absent)
                 throw new AssertionError("route case " + checked);
         }
         checked++;
@@ -103,6 +104,9 @@ public final class DiscoveryParityTest {
         reply(true, "169.255.1.2", 24, "ap1", "12345678901234567890123456789한", mac);
         reply(false, ip, 24, "ap1", "123456789012345678901234567890한", mac);
         reply(false, ip, 24, "ap1", "", mac);
+        reply(true, ip, 24, "ap1", "AB\ud83c\udf41", mac);
+        reply(false, ip, 24, "ap1", "AB\ud83c", mac);
+        reply(false, ip, 24, "ap1", "\udf41CD", mac);
         reply(false, ip, 24, "ap1", "\u0000", mac);
         reply(false, ip, 24, "ap1234", "test", mac);
         reply(false, ip, 24, "ap", "test", mac);

@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tests.core.test_cp_music_panel import PANEL, STUBS
-from tools.build import compile_java, host_library, jdk
+from tests.core.test_cp_music_panel import PANEL, PANEL_RUNNER, PANEL_SOURCES, STUBS, panel_stubs
+from tools.build import compile_java, ensure_wireless_host, host_library, jdk
 
 SDK = Path(os.environ.get("DANPUNG_ANDROID_JAR") or Path.home() / ".cache/danpung/android/android.jar")
 BUILD = "NEEV.KOR.0000.V040.001.261103"
@@ -53,13 +53,16 @@ def popup_test(work):
              "PanelMailbox": STUBS[bridge].replace("DCarPlayBridge", "PanelMailbox")}
     for name, text in texts.items():
         (work / (name + ".java")).write_text(text, encoding="utf-8")
-    compile_java([ROOT / "tests/core/HostVolumePopupTest.java", *(work / (name + ".java") for name in texts)],
+    compile_java([ROOT / "tests/lanes/RuntimeFixture.java", ROOT / "tests/core/HostVolumePopupTest.java", *(work / (name + ".java") for name in texts)],
                  work / "popup", [work / "test", work / "product", SDK])
     return work / "popup"
 
 
 def follow(work, *args, screen=None, popup=False, name="VolumeFollowTest"):
     """제품의 DCL1 작업자, 차량 상태와 채널을 그대로 돌린다. screen은 화면을 확인하는 작업자만 바꾼다."""
+    # Projection width, power and foreground are decided by DWireless even
+    # when this suite runs alone, before another suite has loaded the JNI path.
+    ensure_wireless_host()
     source = list((ROOT / "src/kr-cpclimate/java").rglob("*.java"))
     source += (ROOT / "src/kr-cptheme/java").rglob("*.java")
     source += [ROOT / "src/kr-lanes/NativeFiles.java",
@@ -67,7 +70,7 @@ def follow(work, *args, screen=None, popup=False, name="VolumeFollowTest"):
                ROOT / "tests/lanes/stubs/android/os/Process.java"]
     compile_java(source, work / "product", [SDK])
     stubs = ROOT / "tests/climate/stubs"
-    compile_java([ROOT / "tests/climate/HostCarPlayRunner.java",
+    compile_java([ROOT / "tests/lanes/RuntimeFixture.java", ROOT / "tests/climate/HostCarPlayRunner.java",
                   ROOT / "tests/climate/VolumeFollowTest.java", ROOT / "tests/climate/VolumeLinkTest.java",
                   *stubs.glob("com/hkmc/media/*.java"), *stubs.glob("com/ev6/cpwl/*.java"),
                   *(stubs / "android" / name for name in
@@ -115,8 +118,8 @@ class VolumeGateTest(unittest.TestCase):
     def run_gate(self, build, *args):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            sources = [PANEL, ROOT / "tests/core/HostVolumeGateTest.java"]
-            stubs = {name: text.replace(BUILD, build) for name, text in STUBS.items()}
+            sources = [PANEL, ROOT / "tests/core/HostVolumeGateTest.java", *PANEL_SOURCES]
+            stubs = {name: text.replace(BUILD, build) for name, text in panel_stubs().items()}
             owner = "com/ev6/cpwl/DanpungProjectionOwner.java"
             self.assertIn("{ reads++; return music; }", stubs[owner])
             stubs[owner] = stubs[owner].replace(
@@ -129,7 +132,8 @@ class VolumeGateTest(unittest.TestCase):
                 file.write_text(text, encoding="utf-8")
                 sources.append(file)
             compile_java(sources, root / "classes")
-            run_java([root / "classes"], "kr.danpung.cpc.HostVolumeGateTest", *args)
+            run_java([root / "classes"], PANEL_RUNNER, host_library("d-carplay", "DCarPlay"),
+                     "kr.danpung.cpc.HostVolumeGateTest", *args)
 
     def test_only_while_the_phone_shows_its_gauge(self):
         self.run_gate(BUILD)

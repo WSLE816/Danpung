@@ -18,6 +18,7 @@ import com.google.android.projection.protocol.VendorExtensionBase;
 import kr.danpung.DanpungAaClimateClient;
 import kr.danpung.DanpungCarControl;
 import kr.danpung.DanpungCcProto;
+import kr.danpung.AaCodecProbe;
 import kr.danpung.SmartSeatSessionTest;
 import kr.danpung.dnative.AaClimateBridgeFixture;
 import kr.danpung.dnative.DCarPlayBridge;
@@ -86,10 +87,49 @@ public final class AaClimateRailTest {
         return s;
     }
 
+    /** Independent OEM reads must not leave previous values in the shared row. */
+    public static final class BatteryProbe {
+        static boolean failSoc, failRange;
+        public static BatteryProbe getDefaultAdapter(android.content.Context context) {
+            return new BatteryProbe();
+        }
+        public float remainBatteryPercentage() {
+            if (failSoc) throw new IllegalStateException();
+            return 54f;
+        }
+        public int ableDriveDistance(byte index) {
+            if (failRange || index != 0) throw new IllegalStateException();
+            return 196;
+        }
+    }
+
+    private static void batteryReads() throws Exception {
+        Class<?> worker = Class.forName("kr.danpung.DanpungCarControl$GalEvents");
+        Constructor<?> constructor = worker.getDeclaredConstructor(Object.class, Object.class);
+        constructor.setAccessible(true);
+        Object sample = constructor.newInstance(null, new Object());
+        Field scan = worker.getDeclaredField("scan");
+        scan.setAccessible(true);
+        scan.set(sample, BatteryProbe.class);
+        Method read = worker.getDeclaredMethod("energy", int[].class);
+        read.setAccessible(true);
+        int[] row = new int[38];
+        Arrays.fill(row, 719);
+        for (int flags=0; flags<4; flags++) {
+            BatteryProbe.failSoc=(flags&1)!=0;
+            BatteryProbe.failRange=(flags&2)!=0;
+            read.invoke(sample, (Object)row);
+            check("EV fields "+flags, Float.intBitsToFloat(row[0]) == (BatteryProbe.failSoc?-1f:54f)
+                    && row[1] == (BatteryProbe.failRange?-1:196) && row[2] == -1
+                    && row[27] == 719 && row[28] == 719);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 2 && !"authority".equals(args[0])) {
             System.load(args[0]);
             System.load(args[1]);
+            System.setProperty("test.daa", args[0]);
             System.setProperty("test.dcarplay", args[1]);
         }
         // The rail tests stand in for a bound libCarPlayCore (S1/S2 possible); the S0 case is checked explicitly.
@@ -99,6 +139,7 @@ public final class AaClimateRailTest {
             ClimateOwnerFixture.exercise(args[1]);
             return;
         }
+        batteryReads();
         ClimateOwnerFixture.run();
         DipoBinderPortTest.main(new String[0]);
         int[] expectedFields = {-1,1,1,2,2,3,4,5,6,8,8,9,10,11,12,13,14,15,16,2,1,8,2,
@@ -106,6 +147,7 @@ public final class AaClimateRailTest {
         for (int op=0; op<expectedFields.length; op++)
             check("DCore and CarPlay response word " + op, AaClimateMap.field(op)==expectedFields[op]);
         cpClientFrames();
+        cpLateRead();
         cpMapVectors();
         CpClimateCatalogTest.run();
         final boolean[] published = new boolean[1];
@@ -207,6 +249,8 @@ public final class AaClimateRailTest {
                 && DanpungAaClimateClient.exchange(null,DanpungAaClimateClient.READ,0,why)==null
                 && DanpungAaClimateClient.exchange(null,DanpungAaClimateClient.AUTO_TOGGLE,-1,why)==null
                 && AaClimateBridgeFixture.calls==2);
+            check("short local result array cannot send a write",
+                DanpungAaClimateClient.exchange(null,32,1,new int[1])==null && AaClimateBridgeFixture.calls==2);
             AaClimateBridgeFixture.rail = "off";
             check("sys.danpung.d.climate=off (DiPO closed the rail): null, FAIL_CONNECT, nothing sent",
                 DanpungAaClimateClient.exchange(null,DanpungAaClimateClient.READ,-1,why)==null
@@ -232,11 +276,6 @@ public final class AaClimateRailTest {
         File savedDir = DanpungClimate.dir;
         File savedFlag = DanpungClimate.activeClimateFlag;
         String savedOn = android.os.SystemProperties.get(DanpungClimate.PROP_ON);
-        if (File.separatorChar == '\\') CpClimateCatalog.hostReplace = (from, to) -> {
-            java.nio.file.Files.move(from.toPath(), to.toPath(),
-                    java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            return true;
-        };
         try {
             check("flag file", flag.createNewFile());
             android.os.SystemProperties.set(DanpungClimate.PROP_ON, "1");
@@ -250,7 +289,7 @@ public final class AaClimateRailTest {
             DanpungClimate.activeBootId = boot;
             DanpungClimate.dir = tmp;
             check("ready marker and caps before revocation", DanpungClimate.writeReady(tmp, 4242)
-                && CpClimateCatalog.publish(tmp, 4242, 321) && DanpungClimate.dcoreStillAuthorized());
+                && CpClimateCatalog.publish(tmp, CpClimateCatalog.CAPS, CpClimateCatalog.record(4242, 321)) && DanpungClimate.dcoreStillAuthorized());
             DCoreClimateClient client = new DCoreClimateClient(new VehicleState[1], new DCoreClimateClient.Wire());
             DanpungClimate.dcore = client;
             check("kill switch file", new File(tmp, "DClimate.off").createNewFile());
@@ -341,25 +380,25 @@ public final class AaClimateRailTest {
     static void ccProto() {
         int[] o = new int[3];
         check("AUTO-on-fan property, state and op12 require an actual known value and write permission",
-                DanpungCcProto.ALL == 0x3ffff && Arrays.equals(DanpungCcProto.property(5), AUTO_PROPERTY)
-                && DanpungCcProto.level(5, BASE) == 0 && DanpungCcProto.level(5, with(BASE,10,1)) == 1
-                && DanpungCcProto.target(5, DanpungCcProto.VALUE_BOOL, 1) == 1
-                && DanpungCcProto.target(5, DanpungCcProto.VALUE_BOOL, 2) == DanpungCcProto.T_OUT_OF_RANGE
-                && DanpungCcProto.step(5, 1, BASE, o) == 0 && Arrays.equals(o, new int[]{12,0,1})
-                && DanpungCcProto.step(5, 0, with(BASE,10,1), o) == 0 && Arrays.equals(o, new int[]{12,1,0})
-                && DanpungCcProto.step(5, 1, with(BASE,7,0), o) == DanpungCcProto.NO_POLICY
-                && DanpungCcProto.step(5, 1, with(BASE,10,-1), o) == DanpungCcProto.NO_VALUE
-                && (DanpungCcProto.allowed(1, 0, with(BASE,10,-1)) & 1 << 5) == 0);
+                DanpungCcProto.ALL == 0x3ffff && Arrays.equals(AaCodecProbe.property(5), AUTO_PROPERTY)
+                && AaCodecProbe.level(5, BASE) == 0 && AaCodecProbe.level(5, with(BASE,10,1)) == 1
+                && AaCodecProbe.target(5, DanpungCcProto.VALUE_BOOL, 1) == 1
+                && AaCodecProbe.target(5, DanpungCcProto.VALUE_BOOL, 2) == DanpungCcProto.T_OUT_OF_RANGE
+                && AaCodecProbe.step(5, 1, BASE, o) == 0 && Arrays.equals(o, new int[]{12,0,1})
+                && AaCodecProbe.step(5, 0, with(BASE,10,1), o) == 0 && Arrays.equals(o, new int[]{12,1,0})
+                && AaCodecProbe.step(5, 1, with(BASE,7,0), o) == DanpungCcProto.NO_POLICY
+                && AaCodecProbe.step(5, 1, with(BASE,10,-1), o) == DanpungCcProto.NO_VALUE
+                && (AaCodecProbe.allowed(1, 0, with(BASE,10,-1)) & 1 << 5) == 0);
         presetWireSizes();
         boolean seats = true;
         for (int level = 0; level <= 3; level++) {
             int[] s = with(SEATS4, 3, level, 4, level);
             for (int pair = 10; pair <= 11; pair++) {
-                seats &= kr.danpung.DanpungCcProto.level(pair, s) == level;
+                seats &= kr.danpung.AaCodecProbe.level(pair, s) == level;
                 for (int goal = 0; goal <= 3; goal++) {
                     if (goal == level) continue;
-                    seats &= kr.danpung.DanpungCcProto.step(pair, goal, s, o) == 0
-                        && o[0] == 23 + pair - 10 && o[1] == kr.danpung.DanpungCcProto.packDirect(level, goal) && o[2] == goal;
+                    seats &= kr.danpung.AaCodecProbe.step(pair, goal, s, o) == 0
+                        && o[0] == 23 + pair - 10 && o[1] == kr.danpung.AaCodecProbe.packDirect(level, goal) && o[2] == goal;
                 }
             }
         }
@@ -369,100 +408,100 @@ public final class AaClimateRailTest {
             int curWord = level == 2 ? 3 : level;
             int[] s = with(SEATS4, 5, curWord, 6, curWord);
             for (int pair = 12; pair <= 13; pair++) {
-                seats &= kr.danpung.DanpungCcProto.level(pair, s) == level;
+                seats &= kr.danpung.AaCodecProbe.level(pair, s) == level;
                 for (int goal = 0; goal <= 2; goal++) {
                     if (goal == level) continue;
                     int carGoal = goal == 2 ? 3 : goal;
-                    seats &= kr.danpung.DanpungCcProto.step(pair, goal, s, o) == 0 && o[0] == 25 + pair - 12
-                        && o[1] == kr.danpung.DanpungCcProto.packDirect(curWord, carGoal) && o[2] == goal;
+                    seats &= kr.danpung.AaCodecProbe.step(pair, goal, s, o) == 0 && o[0] == 25 + pair - 12
+                        && o[1] == kr.danpung.AaCodecProbe.packDirect(curWord, carGoal) && o[2] == goal;
                 }
             }
         }
         check("Car Control, rear seats (two levels, DCC4 words 0/1/3): direct ops 25..26 jump to any target", seats);
         check("Car Control, two-stage front seat: op 23 jumps directly to high",
-            kr.danpung.DanpungCcProto.step(10, 3, TWO_STAGE, o) == 0 && o[0] == 23 && o[2] == 3);
+            kr.danpung.AaCodecProbe.step(10, 3, TWO_STAGE, o) == 0 && o[0] == 23 && o[2] == 3);
         int ventMask = 0xf, vent2Mask = 0x5;
         boolean seatVent = VENT4[AaClimateMap.SEAT_CAPS] == 0xafaf
-            && kr.danpung.DanpungCcProto.allowed(1, ventMask) == kr.danpung.DanpungCcProto.ALL
-            && kr.danpung.DanpungCcProto.allowed(2, ventMask) == kr.danpung.DanpungCcProto.ALL
-            && kr.danpung.DanpungCcProto.allowed(0, ventMask) == 0;
+            && kr.danpung.AaCodecProbe.allowed(1, ventMask) == kr.danpung.DanpungCcProto.ALL
+            && kr.danpung.AaCodecProbe.allowed(2, ventMask) == kr.danpung.DanpungCcProto.ALL
+            && kr.danpung.AaCodecProbe.allowed(0, ventMask) == 0;
         for (int lv = 0; lv <= 3; lv++) {
             int lv2 = lv <= 2 ? lv : 2;
             int[] sPark = with(VENT4, 18, lv2, 19, lv, 20, lv2, 21, lv), sMove = with(sPark, 7, 2);
             for (int pair : new int[] {11, 13}) {
-                seatVent &= kr.danpung.DanpungCcProto.raw(pair, kr.danpung.DanpungCcProto.level(pair, sPark, ventMask, vent2Mask)) == -lv;
+                seatVent &= kr.danpung.AaCodecProbe.raw(pair, kr.danpung.AaCodecProbe.level(pair, sPark, ventMask, vent2Mask)) == -lv;
                 for (int goal = 0; goal <= 3; goal++) {
                     if (goal == lv) continue;
-                    int requested = kr.danpung.DanpungCcProto.target(pair, 1, -goal, ventMask, vent2Mask);
-                    seatVent &= kr.danpung.DanpungCcProto.step(pair, requested, sMove, o, ventMask, vent2Mask) == 0
-                        && o[0] == 28 + (pair - 10) && o[1] == kr.danpung.DanpungCcProto.packDirect(lv, goal)
-                        && kr.danpung.DanpungCcProto.raw(pair, o[2]) == -goal;
+                    int requested = kr.danpung.AaCodecProbe.target(pair, 1, -goal, ventMask, vent2Mask);
+                    seatVent &= kr.danpung.AaCodecProbe.step(pair, requested, sMove, o, ventMask, vent2Mask) == 0
+                        && o[0] == 28 + (pair - 10) && o[1] == kr.danpung.AaCodecProbe.packDirect(lv, goal)
+                        && kr.danpung.AaCodecProbe.raw(pair, o[2]) == -goal;
                 }
             }
             for (int pair : new int[] {10, 12}) {
-                seatVent &= kr.danpung.DanpungCcProto.raw(pair, kr.danpung.DanpungCcProto.level(pair, sPark, ventMask, vent2Mask)) == -lv2;
+                seatVent &= kr.danpung.AaCodecProbe.raw(pair, kr.danpung.AaCodecProbe.level(pair, sPark, ventMask, vent2Mask)) == -lv2;
                 for (int goal = 0; goal <= 2; goal++) {
                     if (goal == lv2) continue;
-                    int requested = kr.danpung.DanpungCcProto.target(pair, 1, -goal, ventMask, vent2Mask);
-                    seatVent &= kr.danpung.DanpungCcProto.step(pair, requested, sMove, o, ventMask, vent2Mask) == 0
-                        && o[0] == 28 + (pair - 10) && o[1] == kr.danpung.DanpungCcProto.packDirect(lv2, goal)
-                        && kr.danpung.DanpungCcProto.raw(pair, o[2]) == -goal;
+                    int requested = kr.danpung.AaCodecProbe.target(pair, 1, -goal, ventMask, vent2Mask);
+                    seatVent &= kr.danpung.AaCodecProbe.step(pair, requested, sMove, o, ventMask, vent2Mask) == 0
+                        && o[0] == 28 + (pair - 10) && o[1] == kr.danpung.AaCodecProbe.packDirect(lv2, goal)
+                        && kr.danpung.AaCodecProbe.raw(pair, o[2]) == -goal;
                 }
-                seatVent &= kr.danpung.DanpungCcProto.target(pair, 1, -3, ventMask, vent2Mask) == kr.danpung.DanpungCcProto.T_OUT_OF_RANGE;
+                seatVent &= kr.danpung.AaCodecProbe.target(pair, 1, -3, ventMask, vent2Mask) == kr.danpung.DanpungCcProto.T_OUT_OF_RANGE;
             }
         }
         check("Car Control SEAT_VENT: ops 28..31 (3-step 0..3, 2-step 0..2, level 3 refused on 2-step) including KR motion", seatVent);
         boolean vent = true;
         for (int mode = 1; mode <= 3; mode++) {
             int[] s = with(BASE, AaClimateMap.VENT_MODE, mode);
-            int level = kr.danpung.DanpungCcProto.level(3, s);
+            int level = kr.danpung.AaCodecProbe.level(3, s);
             vent &= level == (mode == 1 ? 1 : mode == 2 ? 3 : 2);
             for (int goal = 1; goal <= 3; goal++) {
                 if (goal == level) continue;
                 int carGoal = goal == 1 ? 1 : goal == 3 ? 2 : 3;
-                vent &= kr.danpung.DanpungCcProto.step(3, goal, s, o) == 0 && o[0] == 27
-                    && o[1] == kr.danpung.DanpungCcProto.packDirect(mode, carGoal) && o[2] == goal;
+                vent &= kr.danpung.AaCodecProbe.step(3, goal, s, o) == 0 && o[0] == 27
+                    && o[1] == kr.danpung.AaCodecProbe.packDirect(mode, carGoal) && o[2] == goal;
             }
         }
         check("Car Control, direct vent op 27 jumps between face/face+feet/feet in one request", vent);
         int[] auto = with(BASE, 10, 1, 13, 3, 17, 1 << 27);
         check("AUTO allows an explicit direction with a live direct permission, no synthetic AUTO toggle",
-                DanpungCcProto.step(3, 3, auto, o) == 0 && o[0] == 27 && o[1] == 0x302 && o[2] == 3
-                && DanpungCcProto.step(3, 1, with(auto, 7, 0), o) == DanpungCcProto.NO_POLICY
-                && DanpungCcProto.step(3, 1, with(auto, 17, 0), o) == DanpungCcProto.NO_POLICY
-                && DanpungCcProto.step(3, 1, with(auto, 17, -1), o) == DanpungCcProto.NO_POLICY
-                && DanpungCcProto.step(3, 1, with(auto, 13, 4), o) == DanpungCcProto.NO_POLICY
-                && DanpungCcProto.step(3, 1, with(auto, 13, 10), o) == DanpungCcProto.NO_POLICY
-                && DanpungCcProto.step(3, 1, with(auto, 13, -1), o) == DanpungCcProto.NO_VALUE);
+                AaCodecProbe.step(3, 3, auto, o) == 0 && o[0] == 27 && o[1] == 0x302 && o[2] == 3
+                && AaCodecProbe.step(3, 1, with(auto, 7, 0), o) == DanpungCcProto.NO_POLICY
+                && AaCodecProbe.step(3, 1, with(auto, 17, 0), o) == DanpungCcProto.NO_POLICY
+                && AaCodecProbe.step(3, 1, with(auto, 17, -1), o) == DanpungCcProto.NO_POLICY
+                && AaCodecProbe.step(3, 1, with(auto, 13, 4), o) == DanpungCcProto.NO_POLICY
+                && AaCodecProbe.step(3, 1, with(auto, 13, 10), o) == DanpungCcProto.NO_POLICY
+                && AaCodecProbe.step(3, 1, with(auto, 13, -1), o) == DanpungCcProto.NO_VALUE);
         boolean steps = true;
         for (int pair = 0; pair <= 1; pair++) for (int dir = -1; dir <= 1; dir += 2) {
-            int level = kr.danpung.DanpungCcProto.level(pair, BASE), goal = level + 3 * dir;
-            steps &= level == BASE[pair == 0 ? 1 : 8] && kr.danpung.DanpungCcProto.step(pair, goal, BASE, o) == 0
-                && o[0] == (pair == 0 ? 20 : 21) && o[1] == kr.danpung.DanpungCcProto.packDirect(level, goal) && o[2] == goal;
+            int level = kr.danpung.AaCodecProbe.level(pair, BASE), goal = level + 3 * dir;
+            steps &= level == BASE[pair == 0 ? 1 : 8] && kr.danpung.AaCodecProbe.step(pair, goal, BASE, o) == 0
+                && o[0] == (pair == 0 ? 20 : 21) && o[1] == kr.danpung.AaCodecProbe.packDirect(level, goal) && o[2] == goal;
         }
         for (int dir = -1; dir <= 1; dir += 2) {
-            int level = kr.danpung.DanpungCcProto.level(2, BASE), goal = level + 2 * dir;
-            steps &= kr.danpung.DanpungCcProto.step(2, goal, BASE, o) == 0
-                && o[0] == 22 && o[1] == kr.danpung.DanpungCcProto.packDirect(level, goal) && o[2] == goal;
+            int level = kr.danpung.AaCodecProbe.level(2, BASE), goal = level + 2 * dir;
+            steps &= kr.danpung.AaCodecProbe.step(2, goal, BASE, o) == 0
+                && o[0] == 22 && o[1] == kr.danpung.AaCodecProbe.packDirect(level, goal) && o[2] == goal;
         }
         check("Car Control, temperatures and fan: direct ops 20..22 jump straight to target", steps);
-        boolean off = kr.danpung.DanpungCcProto.level(2, OFF) == 0 && kr.danpung.DanpungCcProto.step(2, 1, OFF, o) == 0
+        boolean off = kr.danpung.AaCodecProbe.level(2, OFF) == 0 && kr.danpung.AaCodecProbe.step(2, 1, OFF, o) == 0
             && o[0] == 22 && o[1] == 1 && o[2] == 1;
         int[] one = with(BASE, 2, 1);
         check("Car Control, fan 0: blower off reads 0 and steps to 1; from 1 one step down is off (0)",
-            off && kr.danpung.DanpungCcProto.level(2, one) == 1 && kr.danpung.DanpungCcProto.step(2, 0, one, o) == 0
+            off && kr.danpung.AaCodecProbe.level(2, one) == 1 && kr.danpung.AaCodecProbe.step(2, 0, one, o) == 0
             && o[0] == 22 && o[1] == 256 && o[2] == 0);
         int[] krLo = with(KR_HI, 1, 33, 8, 33);
         check("Korean isNewTempRange LO=16.5 C (33) and HI=27.5 C (55) readable and plannable, 28.0 C refused",
             (KR_HI[AaClimateMap.OPERABLE] & AaClimateMap.NEW_TEMP_BIT) != 0
-            && kr.danpung.DanpungCcProto.level(0, krLo) == 33 && kr.danpung.DanpungCcProto.level(1, krLo) == 33
-            && kr.danpung.DanpungCcProto.level(0, KR_HI) == 55 && kr.danpung.DanpungCcProto.step(0, 33, KR_HI, o) == 0
-            && kr.danpung.DanpungCcProto.step(0, 56, KR_HI, o) == kr.danpung.DanpungCcProto.NO_POLICY);
+            && kr.danpung.AaCodecProbe.level(0, krLo) == 33 && kr.danpung.AaCodecProbe.level(1, krLo) == 33
+            && kr.danpung.AaCodecProbe.level(0, KR_HI) == 55 && kr.danpung.AaCodecProbe.step(0, 33, KR_HI, o) == 0
+            && kr.danpung.AaCodecProbe.step(0, 56, KR_HI, o) == kr.danpung.DanpungCcProto.NO_POLICY);
         check("AA POWER unknown stays unavailable and cannot toggle",
             POWER_UNKNOWN[2] < 0 && (POWER_UNKNOWN[AaClimateMap.OPERABLE] >> AaClimateMap.POWER_TOGGLE & 1) == 0
-            && (kr.danpung.DanpungCcProto.allowed(1, 0, POWER_UNKNOWN) & (1 << 14)) == 0
-            && (kr.danpung.DanpungCcProto.allowed(1, 0, with(OFF, 2, 0)) & (1 << 14)) != 0);
-        int allowedAx1 = kr.danpung.DanpungCcProto.allowed(1, 0, AX1);
+            && (kr.danpung.AaCodecProbe.allowed(1, 0, POWER_UNKNOWN) & (1 << 14)) == 0
+            && (kr.danpung.AaCodecProbe.allowed(1, 0, with(OFF, 2, 0)) & (1 << 14)) != 0);
+        int allowedAx1 = kr.danpung.AaCodecProbe.allowed(1, 0, AX1);
         check("AX1 single-zone words (passenger/SYNC/Driver Only -1) keep TEMP_DRV/HEAT and disable TEMP_PASS/DUAL/REAR/STEER",
             (allowedAx1 & (1 << 0)) != 0 && (allowedAx1 & (1 << 1)) == 0 && (allowedAx1 & (1 << 7)) == 0
             && (allowedAx1 & (1 << 10)) != 0 && (allowedAx1 & (1 << 11)) != 0 && (allowedAx1 & (1 << 12)) == 0
@@ -476,30 +515,30 @@ public final class AaClimateRailTest {
         int[] s0Move = with(STEER1, 7, 2);
         check("V039 1-step steer heat off: STEER_MAX=1, STEER_HEAT=0, pair 17 level=0",
             STEER1[AaClimateMap.STEER_MAX] == 1 && STEER1[AaClimateMap.STEER_HEAT] == 0
-            && kr.danpung.DanpungCcProto.level(17, STEER1) == 0);
+            && kr.danpung.AaCodecProbe.level(17, STEER1) == 0);
         check("pair 17 step 0->1 in KR motion produces SET_STEER_HEAT(32) and refuses target 2 on 1-step trim",
-            kr.danpung.DanpungCcProto.step(17, 1, s0Move, o) == 0 && o[0] == 32
-            && o[1] == kr.danpung.DanpungCcProto.packDirect(0, 1) && o[2] == 1
-            && kr.danpung.DanpungCcProto.step(17, 2, STEER1, o) == kr.danpung.DanpungCcProto.NO_POLICY);
+            kr.danpung.AaCodecProbe.step(17, 1, s0Move, o) == 0 && o[0] == 32
+            && o[1] == kr.danpung.AaCodecProbe.packDirect(0, 1) && o[2] == 1
+            && kr.danpung.AaCodecProbe.step(17, 2, STEER1, o) == kr.danpung.DanpungCcProto.NO_POLICY);
         int steer2Mask = 1 << kr.danpung.DanpungCcProto.STEP_STEER2_SHIFT;
         check("2-step steer trim: STEER_MAX=2, step 0->2 succeeds and target 3 refused",
             STEER2[AaClimateMap.STEER_MAX] == 2 && STEER2[AaClimateMap.STEER_HEAT] == 0
-            && kr.danpung.DanpungCcProto.step(17, 2, STEER2, o, 0, steer2Mask) == 0 && o[0] == 32 && o[2] == 2
-            && kr.danpung.DanpungCcProto.step(17, 3, STEER2, o, 0, steer2Mask) == kr.danpung.DanpungCcProto.NO_POLICY);
+            && kr.danpung.AaCodecProbe.step(17, 2, STEER2, o, 0, steer2Mask) == 0 && o[0] == 32 && o[2] == 2
+            && kr.danpung.AaCodecProbe.step(17, 3, STEER2, o, 0, steer2Mask) == kr.danpung.DanpungCcProto.NO_POLICY);
         check("unsupported steer trim: STEER_MAX=0, STEER_HEAT=-1, step returns NO_VALUE",
             STEER0[AaClimateMap.STEER_MAX] == 0 && STEER0[AaClimateMap.STEER_HEAT] == -1
-            && kr.danpung.DanpungCcProto.level(17, STEER0) == -1
-            && kr.danpung.DanpungCcProto.step(17, 1, STEER0, o) == kr.danpung.DanpungCcProto.NO_VALUE);
+            && kr.danpung.AaCodecProbe.level(17, STEER0) == -1
+            && kr.danpung.AaCodecProbe.step(17, 1, STEER0, o) == kr.danpung.DanpungCcProto.NO_VALUE);
         int[] p6Steer = kr.danpung.DanpungCcProto.presetSpec(6);
         int noSteerEnabled = kr.danpung.DanpungCcProto.ALL & ~(1 << 17);
         check("C1-16 unequipped STEER_MAX=0 clears bit 17 in allowed(mode,ventMask,s) and initial SDP descriptor",
-            (kr.danpung.DanpungCcProto.allowed(1, 0, STEER0) & (1 << 17)) == 0
-            && (kr.danpung.DanpungCcProto.allowed(2, 0, STEER0) & (1 << 17)) == 0
-            && (kr.danpung.DanpungCcProto.allowed(1, 0, STEER1) & (1 << 17)) != 0
-            && (kr.danpung.DanpungCcProto.allowed(2, 0, STEER1) & (1 << 17)) != 0
-            && kr.danpung.DanpungCcProto.nameOk(kr.danpung.DanpungCcProto.name(p6Steer, 0, 0, noSteerEnabled))
-            && !Arrays.equals(kr.danpung.DanpungCcProto.entry(p6Steer, 0, 0, noSteerEnabled),
-                kr.danpung.DanpungCcProto.entry(p6Steer, 0, 0, kr.danpung.DanpungCcProto.ALL)));
+            (kr.danpung.AaCodecProbe.allowed(1, 0, STEER0) & (1 << 17)) == 0
+            && (kr.danpung.AaCodecProbe.allowed(2, 0, STEER0) & (1 << 17)) == 0
+            && (kr.danpung.AaCodecProbe.allowed(1, 0, STEER1) & (1 << 17)) != 0
+            && (kr.danpung.AaCodecProbe.allowed(2, 0, STEER1) & (1 << 17)) != 0
+            && kr.danpung.AaCodecProbe.nameOk(kr.danpung.AaCodecProbe.name(p6Steer, 0, 0, noSteerEnabled))
+            && !Arrays.equals(kr.danpung.AaCodecProbe.entry(p6Steer, 0, 0, noSteerEnabled),
+                kr.danpung.AaCodecProbe.entry(p6Steer, 0, 0, kr.danpung.DanpungCcProto.ALL)));
     }
 
     static void customLayouts() {
@@ -510,74 +549,74 @@ public final class AaClimateRailTest {
         int[] p6ExpectedDeclared={0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 17};
         int[] p6Left={0, 10, 17, 2, 6, 8, 9}, p6Right={1, 11, 4, 3, 7};
         boolean p6SidesOk=true;
-        for (int p : p6Left) p6SidesOk&=kr.danpung.DanpungCcProto.side(p6,p)==kr.danpung.DanpungCcProto.SIDE_DRIVER;
-        for (int p : p6Right) p6SidesOk&=kr.danpung.DanpungCcProto.side(p6,p)==kr.danpung.DanpungCcProto.SIDE_PASSENGER;
+        for (int p : p6Left) p6SidesOk&=kr.danpung.AaCodecProbe.side(p6,p)==kr.danpung.DanpungCcProto.SIDE_DRIVER;
+        for (int p : p6Right) p6SidesOk&=kr.danpung.AaCodecProbe.side(p6,p)==kr.danpung.DanpungCcProto.SIDE_PASSENGER;
         check("Preset 3 keeps driver STEER_HEAT; Preset 6 has 12 controls and 14 declared pairs, compact fan, smartSeatMask=0x3, and both rails",
-            kr.danpung.DanpungCcProto.hasPair(p3,17) && kr.danpung.DanpungCcProto.layoutId(p3)==3
-            && kr.danpung.DanpungCcProto.side(p3,17)==kr.danpung.DanpungCcProto.SIDE_DRIVER
-            && kr.danpung.DanpungCcProto.hasPair(p6,17) && kr.danpung.DanpungCcProto.isCompactFan(p6)
-            && kr.danpung.DanpungCcProto.layoutId(p6)==6 && kr.danpung.DanpungCcProto.smartSeatMask(p6)==0x3
-            && !kr.danpung.DanpungCcProto.hasPair(p6,5)
-            && Arrays.equals(kr.danpung.DanpungCcProto.controls(p6),p6ExpectedControls)
-            && Arrays.equals(kr.danpung.DanpungCcProto.declared(p6),p6ExpectedDeclared)
+            kr.danpung.AaCodecProbe.hasPair(p3,17) && kr.danpung.DanpungCcProto.layoutId(p3)==3
+            && kr.danpung.AaCodecProbe.side(p3,17)==kr.danpung.DanpungCcProto.SIDE_DRIVER
+            && kr.danpung.AaCodecProbe.hasPair(p6,17) && kr.danpung.DanpungCcProto.isCompactFan(p6)
+            && kr.danpung.DanpungCcProto.layoutId(p6)==6 && kr.danpung.AaCodecProbe.smartSeatMask(p6)==0x3
+            && !kr.danpung.AaCodecProbe.hasPair(p6,5)
+            && Arrays.equals(kr.danpung.AaCodecProbe.controls(p6),p6ExpectedControls)
+            && Arrays.equals(kr.danpung.AaCodecProbe.declared(p6),p6ExpectedDeclared)
             && p6SidesOk);
         int[] autoDecoded=new int[7];
         check("Preset 6 accepts HVAC_AUTO_ON from compact fan, stepper does not",
-            DanpungCcProto.property(AUTO_PROPERTY,0,AUTO_PROPERTY.length,autoDecoded)
+            AaCodecProbe.property(AUTO_PROPERTY,0,AUTO_PROPERTY.length,autoDecoded)
             && autoDecoded[0] == AUTO_ID
-            && DanpungCcProto.pair(p6,autoDecoded,0)==5 && DanpungCcProto.pairsMask(p6,autoDecoded,0)==(1<<5)
-            && DanpungCcProto.pair(p3,autoDecoded,0)==-1 && DanpungCcProto.pairsMask(p3,autoDecoded,0)==0
-            && kr.danpung.DanpungCcProto.nameOk(kr.danpung.DanpungCcProto.name(p6,0,0)));
+            && AaCodecProbe.pair(p6,autoDecoded,0)==5 && AaCodecProbe.pairsMask(p6,autoDecoded,0)==(1<<5)
+            && AaCodecProbe.pair(p3,autoDecoded,0)==-1 && AaCodecProbe.pairsMask(p3,autoDecoded,0)==0
+            && kr.danpung.AaCodecProbe.nameOk(kr.danpung.AaCodecProbe.name(p6,0,0)));
         int[] steerDecoded=new int[7];
         byte[] steerProp=kr.danpung.DanpungCcProto.property(17,0);
         // Consensus #4: independent literal 0x1140050d (289408269, AREA_GLOBAL), rejecting old 0x1540050d (356517133)
         final int EXPECTED_STEER_ID = 0x1140050d;
         final int OLD_BROKEN_STEER_ID = 0x1540050d;
         int[] oldSteerDecoded = { OLD_BROKEN_STEER_ID, 0, 0, 0, 0, 0, 0 };
-        byte[] p3Entry = kr.danpung.DanpungCcProto.entry(p3, 0, 0);
-        byte[] p6Entry = kr.danpung.DanpungCcProto.entry(p6, 0, 0);
+        byte[] p3Entry = kr.danpung.AaCodecProbe.entry(p3, 0, 0);
+        byte[] p6Entry = kr.danpung.AaCodecProbe.entry(p6, 0, 0);
         // Encoded CarProperty {1: 0x1140050d (289408269), 2: {1: 0}} inside SDP entry descriptor
         byte[] steerIdTag = kr.danpung.DanpungCcProto.property(17, 0);
         check("#4 STEER_HEAT wire property uses independent literal 0x1140050d (289408269, AREA_GLOBAL=0) in Preset 3/6 descriptors, LISTEN/SET, and rejects old 0x1540050d",
             EXPECTED_STEER_ID == 289408269
             && kr.danpung.DanpungCcProto.STEERING_WHEEL_HEAT == EXPECTED_STEER_ID
             && kr.danpung.DanpungCcProto.STEERING_WHEEL_HEAT != OLD_BROKEN_STEER_ID
-            && kr.danpung.DanpungCcProto.property(steerProp,0,steerProp.length,steerDecoded)
+            && kr.danpung.AaCodecProbe.property(steerProp,0,steerProp.length,steerDecoded)
             && steerDecoded[0]==EXPECTED_STEER_ID
             && steerDecoded[1]==0 && steerDecoded[2]==0
-            && kr.danpung.DanpungCcProto.pair(p3,steerDecoded,0)==17
-            && kr.danpung.DanpungCcProto.pairsMask(p3,steerDecoded,0)==(1<<17)
-            && kr.danpung.DanpungCcProto.pair(p6,steerDecoded,0)==17
-            && kr.danpung.DanpungCcProto.pairsMask(p6,steerDecoded,0)==(1<<17)
-            && kr.danpung.DanpungCcProto.pair(p3,oldSteerDecoded,0)<0
-            && kr.danpung.DanpungCcProto.pair(p6,oldSteerDecoded,0)<0
+            && kr.danpung.AaCodecProbe.pair(p3,steerDecoded,0)==17
+            && kr.danpung.AaCodecProbe.pairsMask(p3,steerDecoded,0)==(1<<17)
+            && kr.danpung.AaCodecProbe.pair(p6,steerDecoded,0)==17
+            && kr.danpung.AaCodecProbe.pairsMask(p6,steerDecoded,0)==(1<<17)
+            && kr.danpung.AaCodecProbe.pair(p3,oldSteerDecoded,0)<0
+            && kr.danpung.AaCodecProbe.pair(p6,oldSteerDecoded,0)<0
             && containsBytes(p3Entry, steerIdTag)
             && containsBytes(p6Entry, steerIdTag));
         // Custom v2:... specs
-        int[] coexist=kr.danpung.DanpungCcProto.parseLayout("v2:compact:TEMP_DRV,HEAT_DRV,VENT_DRV,STEER_HEAT:TEMP_PASS,FAN_SPEED,AC");
-        byte[] v2Entry = kr.danpung.DanpungCcProto.entry(coexist, 0, 0);
+        int[] coexist=kr.danpung.AaCodecProbe.parseLayout("v2:compact:TEMP_DRV,HEAT_DRV,VENT_DRV,STEER_HEAT:TEMP_PASS,FAN_SPEED,AC");
+        byte[] v2Entry = kr.danpung.AaCodecProbe.entry(coexist, 0, 0);
         check("custom v2 allows fixed HEAT_DRV + VENT_DRV coexistence, reports layoutId=0, smartSeatMask=0, valid descriptor, and maps 0x1140050d to pair 17",
             coexist!=null && kr.danpung.DanpungCcProto.layoutId(coexist)==0
-            && kr.danpung.DanpungCcProto.smartSeatMask(coexist)==0
+            && kr.danpung.AaCodecProbe.smartSeatMask(coexist)==0
             && kr.danpung.DanpungCcProto.isCompactFan(coexist)
-            && kr.danpung.DanpungCcProto.hasPair(coexist,10)
-            && kr.danpung.DanpungCcProto.hasPair(coexist,15)
-            && kr.danpung.DanpungCcProto.hasPair(coexist,17)
-            && kr.danpung.DanpungCcProto.pair(coexist,steerDecoded,0)==17
-            && kr.danpung.DanpungCcProto.pair(coexist,oldSteerDecoded,0)<0
+            && kr.danpung.AaCodecProbe.hasPair(coexist,10)
+            && kr.danpung.AaCodecProbe.hasPair(coexist,15)
+            && kr.danpung.AaCodecProbe.hasPair(coexist,17)
+            && kr.danpung.AaCodecProbe.pair(coexist,steerDecoded,0)==17
+            && kr.danpung.AaCodecProbe.pair(coexist,oldSteerDecoded,0)<0
             && containsBytes(v2Entry, steerIdTag)
-            && kr.danpung.DanpungCcProto.nameOk(kr.danpung.DanpungCcProto.name(coexist,0,0)));
+            && kr.danpung.AaCodecProbe.nameOk(kr.danpung.AaCodecProbe.name(coexist,0,0)));
         int[] hDec=new int[7], vDec=new int[7];
         byte[] hProp=kr.danpung.DanpungCcProto.property(10,0), vProp=kr.danpung.DanpungCcProto.property(15,0);
         check("coexisting fixed controls route to one signed seat property",
-            kr.danpung.DanpungCcProto.property(hProp,0,hProp.length,hDec)
-            && kr.danpung.DanpungCcProto.property(vProp,0,vProp.length,vDec)
-            && kr.danpung.DanpungCcProto.pair(coexist,hDec,0)==10
-            && kr.danpung.DanpungCcProto.pair(coexist,vDec,0)==10);
-        int[] leftOnly=kr.danpung.DanpungCcProto.parseLayout("v2:stepper:TEMP_DRV,FAN_SPEED:-");
-        int[] rightOnly=kr.danpung.DanpungCcProto.parseLayout("v2:stepper:-:TEMP_PASS,POWER");
+            kr.danpung.AaCodecProbe.property(hProp,0,hProp.length,hDec)
+            && kr.danpung.AaCodecProbe.property(vProp,0,vProp.length,vDec)
+            && kr.danpung.AaCodecProbe.pair(coexist,hDec,0)==10
+            && kr.danpung.AaCodecProbe.pair(coexist,vDec,0)==10);
+        int[] leftOnly=kr.danpung.AaCodecProbe.parseLayout("v2:stepper:TEMP_DRV,FAN_SPEED:-");
+        int[] rightOnly=kr.danpung.AaCodecProbe.parseLayout("v2:stepper:-:TEMP_PASS,POWER");
         check("custom v2 accepts single empty rail '-' and needsSeed is false when no seat/steer present",
-            leftOnly!=null && rightOnly!=null && !kr.danpung.DanpungCcProto.needsSeed(leftOnly));
+            leftOnly!=null && rightOnly!=null && !kr.danpung.AaCodecProbe.needsSeed(leftOnly));
         String[][] migrated = {
             {"v2:compact:STEER_HEAT,AUTO,FAN_SPEED:REAR_DEF", "v2:compact:STEER_HEAT,FAN_SPEED:REAR_DEF"},
             {"v2:stepper:AUTO:RECIRC", "v2:stepper:-:RECIRC"},
@@ -587,33 +626,33 @@ public final class AaClimateRailTest {
             {"v2:compact:POWER,AUTO:-", "v3:compact:POWER:-"}
         };
         for (String[] migration : migrated) {
-            int[] legacy = DanpungCcProto.parseLayout(migration[0]);
-            int[] normal = DanpungCcProto.parseLayout(migration[1]);
+            int[] legacy = AaCodecProbe.parseLayout(migration[0]);
+            int[] normal = AaCodecProbe.parseLayout(migration[1]);
             check("legacy v2 resolves to " + migration[1], legacy != null && Arrays.equals(legacy, normal)
                     && DanpungCcProto.layoutId(legacy) == 0);
         }
         for (int i = 3; i < migrated.length; i++) {
-            int[] empty = DanpungCcProto.resolveLayout(migrated[i][1]);
+            int[] empty = AaCodecProbe.resolveLayout(migrated[i][1]);
             check("empty layout has no slots and no service " + migrated[i][1],
-                    DanpungCcProto.isEmptyLayout(empty) && DanpungCcProto.configs(empty, 0) == 0
-                    && DanpungCcProto.name(empty, 0, 0) == null && DanpungCcProto.entry(empty, 0, 0) == null
+                    DanpungCcProto.isEmptyLayout(empty) && AaCodecProbe.configs(empty, 0) == 0
+                    && AaCodecProbe.name(empty, 0, 0) == null && AaCodecProbe.entry(empty, 0, 0) == null
                     && DanpungCcProto.groupUpdate(empty, DanpungCcProto.ALL, 0) == null
-                    && DanpungCcProto.leftCount(empty) == 0
-                    && DanpungCcProto.rightCount(empty) == 0);
+                    && AaCodecProbe.leftCount(empty) == 0
+                    && AaCodecProbe.rightCount(empty) == 0);
         }
-        int[] powerOnly = DanpungCcProto.parseLayout("v2:compact:POWER:-");
+        int[] powerOnly = AaCodecProbe.parseLayout("v2:compact:POWER:-");
         check("legacy POWER-only normalizes to empty, without implicit companions", powerOnly != null
-                && Arrays.equals(powerOnly, DanpungCcProto.parseLayout("v3:compact:-:-"))
-                && DanpungCcProto.declared(powerOnly).length == 0 && DanpungCcProto.entry(powerOnly, 0, 0) == null);
-        int[] noFan = DanpungCcProto.parseLayout("v2:compact:AC:POWER");
+                && Arrays.equals(powerOnly, AaCodecProbe.parseLayout("v3:compact:-:-"))
+                && AaCodecProbe.declared(powerOnly).length == 0 && AaCodecProbe.entry(powerOnly, 0, 0) == null);
+        int[] noFan = AaCodecProbe.parseLayout("v2:compact:AC:POWER");
         int[] power = {354419984, 3, 5, 0};
         check("POWER listen only outside fan layouts, AUTO absent without fan",
-                Arrays.equals(noFan, DanpungCcProto.parseLayout("v2:compact:AC:-"))
-                && Arrays.equals(DanpungCcProto.declared(noFan), new int[]{4,14})
-                && DanpungCcProto.pairsMask(noFan, power, 0)==(1<<14)
-                && DanpungCcProto.pair(noFan, power, 0)==-1
-                && DanpungCcProto.pairsMask(noFan, autoDecoded, 0)==0
-                && DanpungCcProto.pair(noFan, autoDecoded, 0)==-1);
+                Arrays.equals(noFan, AaCodecProbe.parseLayout("v2:compact:AC:-"))
+                && Arrays.equals(AaCodecProbe.declared(noFan), new int[]{4,14})
+                && AaCodecProbe.pairsMask(noFan, power, 0)==(1<<14)
+                && AaCodecProbe.pair(noFan, power, 0)==-1
+                && AaCodecProbe.pairsMask(noFan, autoDecoded, 0)==0
+                && AaCodecProbe.pair(noFan, autoDecoded, 0)==-1);
         String[] badSpecs={
             "", "0", "8", "v1:stepper:TEMP_DRV:TEMP_PASS", "v2:turbo:TEMP_DRV:TEMP_PASS",
             "v2:stepper:-:-", "v2:stepper:TEMP_DRV,TEMP_DRV:TEMP_PASS",
@@ -629,8 +668,8 @@ public final class AaClimateRailTest {
         };
         boolean allRejected=true;
         for (String bad : badSpecs) {
-            allRejected&=!kr.danpung.DanpungCcProto.isValidLayoutSpec(bad)
-                && kr.danpung.DanpungCcProto.layoutId(kr.danpung.DanpungCcProto.resolveLayout(bad))==1;
+            allRejected&=!kr.danpung.AaCodecProbe.isValidLayoutSpec(bad)
+                && kr.danpung.DanpungCcProto.layoutId(kr.danpung.AaCodecProbe.resolveLayout(bad))==1;
         }
         check("invalid/conflicting v2 specs (including preset 8) are rejected and resolveLayout falls back safely to Preset 1",allRejected);
         preset7AndTempFreeProtocolTests();
@@ -719,12 +758,12 @@ public final class AaClimateRailTest {
     private static void verifyWireLayout(String label, int[] spec, int descLength, int entryLength,
             int updateLength, int configCount, int controlCount, int left, int right) {
         int all = DanpungCcProto.ALL;
-        byte[] desc = DanpungCcProto.descriptor(spec, all, 0, 0);
-        byte[] entry = DanpungCcProto.entry(spec, 0, 0);
+        byte[] desc = AaCodecProbe.descriptor(spec, all, 0, 0);
+        byte[] entry = AaCodecProbe.entry(spec, 0, 0);
         byte[] update = DanpungCcProto.groupUpdate(spec, all, 0);
         List<Object> configs = values(desc, 1);
         int nAuto = 0, nPower = 0, nDirections = 0;
-        boolean fan = DanpungCcProto.hasPair(spec, 2);
+        boolean fan = AaCodecProbe.hasPair(spec, 2);
         for (Object config : configs) {
             byte[] cfg = (byte[]) config;
             int id = intField(cfg, 1);
@@ -744,12 +783,12 @@ public final class AaClimateRailTest {
                 && nAuto == (DanpungCcProto.isCompactFan(spec) && fan ? 1 : 0));
         int[] list = {356582673, 3, 5, 0};
         check(label + " available directions only where FAN_DIR is shown, LISTEN only",
-                nDirections == (DanpungCcProto.hasPair(spec, 3) ? 1 : 0)
-                && DanpungCcProto.pairsMask(spec, list, 0) == (nDirections << 20)
-                && DanpungCcProto.pairsMask(spec, new int[]{356582673, 0, 0, 0}, 0) == (nDirections << 20)
-                && DanpungCcProto.pairsMask(spec, new int[]{356582673, 3, 16, 0}, 0) == 0
-                && DanpungCcProto.pairsMask(spec, new int[]{356582673, 2, 5, 0}, 0) == 0
-                && DanpungCcProto.pair(spec, list, 0) == -1);
+                nDirections == (AaCodecProbe.hasPair(spec, 3) ? 1 : 0)
+                && AaCodecProbe.pairsMask(spec, list, 0) == (nDirections << 20)
+                && AaCodecProbe.pairsMask(spec, new int[]{356582673, 0, 0, 0}, 0) == (nDirections << 20)
+                && AaCodecProbe.pairsMask(spec, new int[]{356582673, 3, 16, 0}, 0) == 0
+                && AaCodecProbe.pairsMask(spec, new int[]{356582673, 2, 5, 0}, 0) == 0
+                && AaCodecProbe.pair(spec, list, 0) == -1);
         byte[] group = messageField(messageField(desc, 2), 3);
         verifyGroup(group, controlCount, DanpungCcProto.isCompactFan(spec));
         byte[] service = messageField(entry, 1);
@@ -758,10 +797,10 @@ public final class AaClimateRailTest {
                 + " B, configs/controls " + configs.size() + "/" + controlCount,
                 desc.length == descLength && entry.length == entryLength && update.length == updateLength
                 && configs.size() == configCount && meta[2] == 1 && meta[3] == 1
-                && DanpungCcProto.configs(spec, 0) == configCount && DanpungCcProto.controls(spec).length == controlCount
+                && AaCodecProbe.configs(spec, 0) == configCount && AaCodecProbe.controls(spec).length == controlCount
                 && intField(service, 1) == 13 && Arrays.equals(messageField(service, 15), desc)
                 && wireType(update) == 0x8007 && Arrays.equals(messageField(payload(update), 1), group)
-                && DanpungCcProto.leftCount(spec) == left && DanpungCcProto.rightCount(spec) == right);
+                && AaCodecProbe.leftCount(spec) == left && AaCodecProbe.rightCount(spec) == right);
     }
 
     private static void presetWireSizes() {
@@ -776,12 +815,12 @@ public final class AaClimateRailTest {
             verifyWireLayout("Preset " + (i + 1), DanpungCcProto.presetSpec(i + 1),
                     e[0], e[1], e[2], e[3], e[4], e[5], e[6]);
         }
-        int[] reference = DanpungCcProto.parseLayout("v2:compact:SMART_SEAT_DRV,STEER_HEAT,FAN_SPEED,RECIRC,FRONT_DEF:"
+        int[] reference = AaCodecProbe.parseLayout("v2:compact:SMART_SEAT_DRV,STEER_HEAT,FAN_SPEED,RECIRC,FRONT_DEF:"
                 + "SMART_SEAT_PASS,FAN_DIR,HEAT_RL,HEAT_RR,REAR_DEF");
         verifyWireLayout("Compact user layout", reference, 661, 669, 251, 11, 10, 5, 5);
         check("compact user layout keeps fingerprint 131616 and has a 246 B PRIMARY group",
-                DanpungCcProto.specFingerprint(reference) == 131616
-                && DanpungCcProto.group(reference, DanpungCcProto.ALL, 0).length == 246);
+                AaCodecProbe.specFingerprint(reference) == 131616
+                && AaCodecProbe.group(reference, DanpungCcProto.ALL, 0).length == 246);
     }
 
     private static int wireType(byte[] packet) {
@@ -858,7 +897,7 @@ public final class AaClimateRailTest {
             VendorExtensionBase service = VendorExtensionBase.registered;
             check("adding a visible FAN_SPEED allows a new AA endpoint", service != null);
             opened.invoke(service);
-            byte[] fan = DanpungCcProto.property(2);
+            byte[] fan = AaCodecProbe.property(2);
             message.invoke(service, smallPacket(0x8003, new int[]{1, 1}, AUTO_PROPERTY, fan));
             List<Object> results = values(awaitPayload(service, 0x8004), 1);
             byte[] autoResult = (byte[]) results.get(0), fanResult = (byte[]) results.get(1);
@@ -869,14 +908,14 @@ public final class AaClimateRailTest {
             check("only FAN_SPEED sends an initial change", Arrays.equals(messageField(initial, 1), fan));
 
             byte[] id = {8, (byte) 0xb4, 2};
-            byte[] setting = DanpungCcProto.value(DanpungCcProto.VALUE_BOOL, 1);
+            byte[] setting = AaCodecProbe.value(DanpungCcProto.VALUE_BOOL, 1);
             message.invoke(service, smallPacket(0x8001, new int[]{1, 2, 3}, AUTO_PROPERTY, setting, id));
             byte[] refusal = awaitPayload(service, 0x8002);
-            Field pending = DanpungCarControl.class.getDeclaredField("setCount");
+            Field pending = DanpungCarControl.class.getDeclaredField("sets");
             pending.setAccessible(true);
             check("stale AUTO SET returns -26 with request ID and property, never entering the write queue",
                     intField(refusal, 2) == -26 && Arrays.equals(messageField(refusal, 3), id)
-                    && Arrays.equals(messageField(refusal, 1), AUTO_PROPERTY) && pending.getInt(service) == 0);
+                    && Arrays.equals(messageField(refusal, 1), AUTO_PROPERTY) && ((int[])pending.get(service))[1] == 0);
             synchronized (service.sent) {
                 for (byte[] frame : service.sent) {
                     if (wireType(frame) == 0x8005 && intField(messageField(payload(frame), 1), 1) == AUTO_ID)
@@ -909,90 +948,90 @@ public final class AaClimateRailTest {
     static void preset7AndTempFreeProtocolTests() {
         // Preset 7: temperature-free seat/fan/defrost preset (12 controls, 14 declared, compact fan)
         int[] p7 = kr.danpung.DanpungCcProto.presetSpec(7);
-        int[] p7Parsed = kr.danpung.DanpungCcProto.parseLayout("7");
-        int[] p7V2 = kr.danpung.DanpungCcProto.parseLayout(
+        int[] p7Parsed = kr.danpung.AaCodecProbe.parseLayout("7");
+        int[] p7V2 = kr.danpung.AaCodecProbe.parseLayout(
                 "v2:compact:SMART_SEAT_DRV,STEER_HEAT,FAN_SPEED,RECIRC,FRONT_DEF,REAR_DEF:SMART_SEAT_PASS,FAN_DIR,AC,DUAL,HEAT_RL,HEAT_RR,POWER");
         int[] p7ExpectedControls = {10, 17, 2, 6, 8, 9, 11, 3, 4, 7, 12, 13};
         int[] p7ExpectedDeclared = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17};
         int[] p7Left = {10, 17, 2, 6, 8, 9}, p7Right = {11, 3, 4, 7, 12, 13};
         boolean p7SidesOk = true;
-        for (int p : p7Left) p7SidesOk &= kr.danpung.DanpungCcProto.side(p7, p) == kr.danpung.DanpungCcProto.SIDE_DRIVER;
-        for (int p : p7Right) p7SidesOk &= kr.danpung.DanpungCcProto.side(p7, p) == kr.danpung.DanpungCcProto.SIDE_PASSENGER;
+        for (int p : p7Left) p7SidesOk &= kr.danpung.AaCodecProbe.side(p7, p) == kr.danpung.DanpungCcProto.SIDE_DRIVER;
+        for (int p : p7Right) p7SidesOk &= kr.danpung.AaCodecProbe.side(p7, p) == kr.danpung.DanpungCcProto.SIDE_PASSENGER;
         check("Preset 7 matches 12 controls (6 left / 6 right), 14 declared, compact fan, smartSeatMask=0x3, and v2 parity",
                 p7Parsed != null && p7V2 != null
                 && Arrays.equals(p7, p7Parsed)
                 && kr.danpung.DanpungCcProto.layoutId(p7) == 7
                 && kr.danpung.DanpungCcProto.isCompactFan(p7)
-                && kr.danpung.DanpungCcProto.smartSeatMask(p7) == 0x3
-                && !kr.danpung.DanpungCcProto.hasTemperature(p7)
-                && kr.danpung.DanpungCcProto.needsSeed(p7)
-                && kr.danpung.DanpungCcProto.leftCount(p7) == 6
-                && kr.danpung.DanpungCcProto.rightCount(p7) == 6
-                && Arrays.equals(kr.danpung.DanpungCcProto.controls(p7), p7ExpectedControls)
-                && Arrays.equals(kr.danpung.DanpungCcProto.declared(p7), p7ExpectedDeclared)
-                && Arrays.equals(kr.danpung.DanpungCcProto.controls(p7V2), p7ExpectedControls)
-                && Arrays.equals(kr.danpung.DanpungCcProto.declared(p7V2), p7ExpectedDeclared)
-                && kr.danpung.DanpungCcProto.smartSeatMask(p7V2) == 0x3
-                && kr.danpung.DanpungCcProto.specFingerprint(p7) == kr.danpung.DanpungCcProto.specFingerprint(p7V2)
+                && kr.danpung.AaCodecProbe.smartSeatMask(p7) == 0x3
+                && !kr.danpung.AaCodecProbe.hasTemperature(p7)
+                && kr.danpung.AaCodecProbe.needsSeed(p7)
+                && kr.danpung.AaCodecProbe.leftCount(p7) == 6
+                && kr.danpung.AaCodecProbe.rightCount(p7) == 6
+                && Arrays.equals(kr.danpung.AaCodecProbe.controls(p7), p7ExpectedControls)
+                && Arrays.equals(kr.danpung.AaCodecProbe.declared(p7), p7ExpectedDeclared)
+                && Arrays.equals(kr.danpung.AaCodecProbe.controls(p7V2), p7ExpectedControls)
+                && Arrays.equals(kr.danpung.AaCodecProbe.declared(p7V2), p7ExpectedDeclared)
+                && kr.danpung.AaCodecProbe.smartSeatMask(p7V2) == 0x3
+                && kr.danpung.AaCodecProbe.specFingerprint(p7) == kr.danpung.AaCodecProbe.specFingerprint(p7V2)
                 && p7SidesOk);
 
         // Descriptor <-> configs() exact parity for Preset 7 with heat and ventilation seat ranges.
-        byte[] d7Heat = kr.danpung.DanpungCcProto.descriptor(p7, kr.danpung.DanpungCcProto.ALL, 0, 0);
-        byte[] d7Vent = kr.danpung.DanpungCcProto.descriptor(p7, kr.danpung.DanpungCcProto.ALL, 0x3, 0);
+        byte[] d7Heat = kr.danpung.AaCodecProbe.descriptor(p7, kr.danpung.DanpungCcProto.ALL, 0, 0);
+        byte[] d7Vent = kr.danpung.AaCodecProbe.descriptor(p7, kr.danpung.DanpungCcProto.ALL, 0x3, 0);
         int[] i7Heat = inspectDescriptorConfigs(d7Heat);
         int[] i7Vent = inspectDescriptorConfigs(d7Vent);
         check("Preset 7 descriptor count is 13 for either signed range, keeps UNITS+IGNITION, and passes nameOk/groupUpdate",
-                i7Heat[0] == kr.danpung.DanpungCcProto.configs(p7, 0) && i7Heat[0] == 13
+                i7Heat[0] == kr.danpung.AaCodecProbe.configs(p7, 0) && i7Heat[0] == 13
                 && i7Heat[1] == 0 && i7Heat[2] == 1 && i7Heat[3] == 1 && i7Heat[4] == 1
-                && i7Vent[0] == kr.danpung.DanpungCcProto.configs(p7, 0x3) && i7Vent[0] == 13
+                && i7Vent[0] == kr.danpung.AaCodecProbe.configs(p7, 0x3) && i7Vent[0] == 13
                 && i7Vent[1] == 0 && i7Vent[2] == 1 && i7Vent[3] == 1 && i7Vent[4] == 1
-                && kr.danpung.DanpungCcProto.nameOk(kr.danpung.DanpungCcProto.name(p7, 0, 0))
-                && kr.danpung.DanpungCcProto.nameOk(kr.danpung.DanpungCcProto.name(p7, 0x3, 0))
-                && kr.danpung.DanpungCcProto.groupUpdate(7, kr.danpung.DanpungCcProto.ALL, 0) != null
+                && kr.danpung.AaCodecProbe.nameOk(kr.danpung.AaCodecProbe.name(p7, 0, 0))
+                && kr.danpung.AaCodecProbe.nameOk(kr.danpung.AaCodecProbe.name(p7, 0x3, 0))
+                && kr.danpung.AaCodecProbe.groupUpdate(7, kr.danpung.DanpungCcProto.ALL, 0) != null
                 && kr.danpung.DanpungCcProto.groupUpdate(p7, kr.danpung.DanpungCcProto.ALL, 0x3) != null);
 
         // LISTEN/SET routing on temperature-free Preset 7: reject TEMP_DRV/TEMP_PASS, keep UNITS/IGNITION listen-only.
         int[] dec = new int[7];
         byte[] tempDrvProp = kr.danpung.DanpungCcProto.property(0, 0);
         byte[] tempPassProp = kr.danpung.DanpungCcProto.property(1, 0);
-        byte[] unitsProp = kr.danpung.DanpungCcProto.unitsProperty();
-        byte[] ignProp = kr.danpung.DanpungCcProto.ignitionProperty();
-        boolean tempRejected = kr.danpung.DanpungCcProto.property(tempDrvProp, 0, tempDrvProp.length, dec)
-                && kr.danpung.DanpungCcProto.pair(p7, dec, 0) < 0
-                && kr.danpung.DanpungCcProto.pairsMask(p7, dec, 0) == 0
-                && kr.danpung.DanpungCcProto.property(tempPassProp, 0, tempPassProp.length, dec)
-                && kr.danpung.DanpungCcProto.pair(p7, dec, 0) < 0
-                && kr.danpung.DanpungCcProto.pairsMask(p7, dec, 0) == 0;
-        boolean metaListenOnly = kr.danpung.DanpungCcProto.property(unitsProp, 0, unitsProp.length, dec)
-                && kr.danpung.DanpungCcProto.pair(p7, dec, 0) < 0
-                && kr.danpung.DanpungCcProto.pairsMask(p7, dec, 0) == (1 << kr.danpung.DanpungCcProto.PAIR_UNITS)
-                && kr.danpung.DanpungCcProto.property(ignProp, 0, ignProp.length, dec)
-                && kr.danpung.DanpungCcProto.pair(p7, dec, 0) < 0
-                && kr.danpung.DanpungCcProto.pairsMask(p7, dec, 0) == (1 << kr.danpung.DanpungCcProto.PAIR_IGNITION);
+        byte[] unitsProp = kr.danpung.AaCodecProbe.unitsProperty();
+        byte[] ignProp = kr.danpung.AaCodecProbe.ignitionProperty();
+        boolean tempRejected = kr.danpung.AaCodecProbe.property(tempDrvProp, 0, tempDrvProp.length, dec)
+                && kr.danpung.AaCodecProbe.pair(p7, dec, 0) < 0
+                && kr.danpung.AaCodecProbe.pairsMask(p7, dec, 0) == 0
+                && kr.danpung.AaCodecProbe.property(tempPassProp, 0, tempPassProp.length, dec)
+                && kr.danpung.AaCodecProbe.pair(p7, dec, 0) < 0
+                && kr.danpung.AaCodecProbe.pairsMask(p7, dec, 0) == 0;
+        boolean metaListenOnly = kr.danpung.AaCodecProbe.property(unitsProp, 0, unitsProp.length, dec)
+                && kr.danpung.AaCodecProbe.pair(p7, dec, 0) < 0
+                && kr.danpung.AaCodecProbe.pairsMask(p7, dec, 0) == (1 << kr.danpung.DanpungCcProto.PAIR_UNITS)
+                && kr.danpung.AaCodecProbe.property(ignProp, 0, ignProp.length, dec)
+                && kr.danpung.AaCodecProbe.pair(p7, dec, 0) < 0
+                && kr.danpung.AaCodecProbe.pairsMask(p7, dec, 0) == (1 << kr.danpung.DanpungCcProto.PAIR_IGNITION);
         int[] sNoTemp = NO_TEMP.clone(); // 온도 단위 미상(-1), 열선 {6,6,1,1}, 1단 핸들 열선
         boolean declaredAllOk = true;
         for (int p : p7ExpectedDeclared) {
             byte[] pb = kr.danpung.DanpungCcProto.property(p, 0);
-            declaredAllOk &= kr.danpung.DanpungCcProto.property(pb, 0, pb.length, dec)
-                    && kr.danpung.DanpungCcProto.pair(p7, dec, 0) == p
-                    && kr.danpung.DanpungCcProto.pairsMask(p7, dec, 0) == (1 << p)
-                    && kr.danpung.DanpungCcProto.displayLevel(p, sNoTemp, -1, 0, 0) >= 0;
+            declaredAllOk &= kr.danpung.AaCodecProbe.property(pb, 0, pb.length, dec)
+                    && kr.danpung.AaCodecProbe.pair(p7, dec, 0) == p
+                    && kr.danpung.AaCodecProbe.pairsMask(p7, dec, 0) == (1 << p)
+                    && kr.danpung.AaCodecProbe.displayLevel(p, sNoTemp, -1, 0, 0) >= 0;
         }
         check("Preset 7 rejects TEMP_DRV/TEMP_PASS listen and set, keeps UNITS/IGNITION listen-only, and displays all 14 declared pairs without temperature readings",
                 tempRejected && metaListenOnly && declaredAllOk
-                && kr.danpung.DanpungCcProto.displayLevel(kr.danpung.DanpungCcProto.PAIR_UNITS, sNoTemp, -1) == kr.danpung.DanpungCcProto.UNIT_CELSIUS
-                && kr.danpung.DanpungCcProto.displayLevel(kr.danpung.DanpungCcProto.PAIR_IGNITION, sNoTemp, -1) == kr.danpung.DanpungCcProto.IGNITION_ON);
+                && kr.danpung.AaCodecProbe.displayLevel(kr.danpung.DanpungCcProto.PAIR_UNITS, sNoTemp, -1) == kr.danpung.DanpungCcProto.UNIT_CELSIUS
+                && kr.danpung.AaCodecProbe.displayLevel(kr.danpung.DanpungCcProto.PAIR_IGNITION, sNoTemp, -1) == kr.danpung.DanpungCcProto.IGNITION_ON);
 
         // Custom temp-free minimal v2 spec (no seats, no temp): configs() == descriptor count, needsSeed == false
-        int[] minNoTemp = kr.danpung.DanpungCcProto.parseLayout("v2:stepper:FAN_SPEED,AC:POWER");
-        byte[] dMin = kr.danpung.DanpungCcProto.descriptor(minNoTemp, kr.danpung.DanpungCcProto.ALL, 0, 0);
+        int[] minNoTemp = kr.danpung.AaCodecProbe.parseLayout("v2:stepper:FAN_SPEED,AC:POWER");
+        byte[] dMin = kr.danpung.AaCodecProbe.descriptor(minNoTemp, kr.danpung.DanpungCcProto.ALL, 0, 0);
         int[] iMin = inspectDescriptorConfigs(dMin);
         check("Custom temp-free v2 layout matches descriptor/configs count (5 = FAN+AC+POWER+UNITS+IGNITION) and needsSeed=false",
-                minNoTemp != null && !kr.danpung.DanpungCcProto.hasTemperature(minNoTemp)
-                && !kr.danpung.DanpungCcProto.needsSeed(minNoTemp)
-                && iMin[0] == kr.danpung.DanpungCcProto.configs(minNoTemp, 0) && iMin[0] == 5
+                minNoTemp != null && !kr.danpung.AaCodecProbe.hasTemperature(minNoTemp)
+                && !kr.danpung.AaCodecProbe.needsSeed(minNoTemp)
+                && iMin[0] == kr.danpung.AaCodecProbe.configs(minNoTemp, 0) && iMin[0] == 5
                 && iMin[1] == 0 && iMin[2] == 1 && iMin[3] == 1
-                && kr.danpung.DanpungCcProto.nameOk(kr.danpung.DanpungCcProto.name(minNoTemp, 0, 0)));
+                && kr.danpung.AaCodecProbe.nameOk(kr.danpung.AaCodecProbe.name(minNoTemp, 0, 0)));
     }
 
     static void reviewClimateFixes() throws Exception {
@@ -1080,12 +1119,16 @@ public final class AaClimateRailTest {
         return false;
     }
 
+    private static int goalExpected(int[] plan,int current) {
+        return DCarPlayBridge.vehicle(7,plan[2],plan[3],current,null,0,0);
+    }
+
     private static void cpGoal(int[] words, int steps, long iid, Object value, int op, int target) {
         Map<Long,Object> write = Collections.singletonMap(iid, value);
-        List<DCoreCpMap.Goal> goals = DCoreCpMap.goals(write, write, steps, words);
+        int[] goals = DCoreCpMap.goals(write, write, steps, words);
         check("CP→DCL1 iid=" + iid + " 값=" + value + " op=" + op,
-                goals.size() == 1 && goals.get(0).op == op && goals.get(0).value == target
-                && goals.get(0).expected(target) == -1 && goals.get(0).expected(-1) == -1);
+                goals[0] == 1 && goals[2] == op && goals[3] == target
+                && goalExpected(goals,target) == -1 && goalExpected(goals,-1) == -1);
     }
 
     private static final class CpAutoWire extends DCoreClimateClient.Wire {
@@ -1093,6 +1136,7 @@ public final class AaClimateRailTest {
         final int[] words;
         byte[] reply;
 
+        Runnable afterRead;
         CpAutoWire(int auto) { words = with(BASE, AaClimateMap.field(DCoreCpMap.AUTO_OP), auto, 1, 46); }
 
         @Override int send(int fd, byte[] frame, int timeoutMs) {
@@ -1114,6 +1158,7 @@ public final class AaClimateRailTest {
 
         @Override int recv(int fd, byte[] destination, int timeoutMs) {
             System.arraycopy(reply, 0, destination, 0, reply.length);
+            if(afterRead!=null) afterRead.run();
             return reply.length;
         }
     }
@@ -1150,6 +1195,29 @@ public final class AaClimateRailTest {
         execute.invoke(client, 1, connection, batch);
         check("Expired CP AUTO: refreshed=" + refreshedAuto + " companion=" + companionIid
                 + " requests=" + wire.requests, wire.requests.equals(Arrays.asList(expectedRequests)));
+    }
+
+    private static void cpLateRead() throws Exception {
+        VehicleState.Clock saved = VehicleState.clock;
+        final long[] now = {4000};
+        try {
+            VehicleState.clock = () -> now[0];
+            CpAutoWire wire = new CpAutoWire(0);
+            wire.afterRead = () -> now[0] += 601;
+            DCoreClimateClient client = new DCoreClimateClient(new VehicleState[1], wire);
+            Method read = DCoreClimateClient.class.getDeclaredMethod("request", int.class, Object.class,
+                    int.class, int.class, long.class);
+            read.setAccessible(true);
+            Field latest = DCoreClimateClient.class.getDeclaredField("latest");
+            latest.setAccessible(true);
+            boolean rejected = false;
+            try { read.invoke(client, 1, new Object(), 0, -1, 4600L); }
+            catch (java.lang.reflect.InvocationTargetException timeout) {
+                if (!(timeout.getCause() instanceof IOException)) throw timeout;
+                rejected = true;
+            }
+            check("CP late READ cannot publish a fresh snapshot", rejected && latest.get(client)==null);
+        } finally { VehicleState.clock = saved; }
     }
 
     private static void cpClientFrames() throws Exception {
@@ -1269,6 +1337,44 @@ public final class AaClimateRailTest {
                 && Double.valueOf(32).equals(data.get(ClimateMap.DRIVER_TARGET)));
     }
 
+    // The old VS handler can finish parsing after a new channel starts. Its
+    // tap must not remove the current session's waiting command. A health
+    // epoch change during planning cannot lend that old tap a new ticket.
+    private static void cpQueueIsolation() throws Exception {
+        VehicleState active = new VehicleState(message -> {});
+        VehicleState retired = new VehicleState(message -> {});
+        DCoreClimateClient client = new DCoreClimateClient(new VehicleState[]{active}, new CpAutoWire(0));
+        active.car=client; retired.car=client;
+        Object connection = new Object();
+        Field latest = DCoreClimateClient.class.getDeclaredField("latest");
+        latest.setAccessible(true);
+        Constructor<?> seed = latest.getType().getDeclaredConstructor(Object.class, int.class, int[].class);
+        seed.setAccessible(true);
+        int[] old = with(BASE, AaClimateMap.field(DCoreCpMap.AUTO_OP), 0);
+        latest.set(client,seed.newInstance(connection,0,old));
+        Map<Long,Object> write=new LinkedHashMap<Long,Object>();
+        write.put(ClimateMap.AUTO_CLIMATE,true);
+        Field f=DCoreClimateClient.class.getDeclaredField("writes");
+        f.setAccessible(true);
+        Queue<?> q=(Queue<?>)f.get(client);
+        client.phoneWrote(active,write,write);
+        Object accepted=q.peek();
+        check("active tap queued",accepted!=null);
+        client.phoneWrote(retired,write,write);
+        boolean kept=q.size()==1 && q.poll()==accepted;
+        int saved=DanpungClimate.healthyTicket;
+        boolean denied;
+        try {
+            Map<Long,Object> changing=new LinkedHashMap<Long,Object>() {
+                @Override public int size() { DanpungClimate.healthyTicket++; return super.size(); }
+            };
+            changing.putAll(write);
+            client.phoneWrote(active,changing,write);
+            denied=DanpungClimate.healthyTicket!=saved && q.isEmpty();
+        } finally { DanpungClimate.healthyTicket=saved; }
+        check("CP queue preserved current="+kept+" rejected rotated ticket="+denied,kept && denied);
+    }
+
     private static void cpAutoExpiredSnapshot() throws Exception {
         File flag = File.createTempFile("danpung-climate-", ".on");
         File previousFlag = DanpungClimate.activeClimateFlag;
@@ -1279,6 +1385,7 @@ public final class AaClimateRailTest {
             DanpungClimate.activeClimateFlag = flag;
             DanpungClimate.rail = ClimateAuthority.DCORE;
             check("CP AUTO rail enabled", DanpungClimate.controlsOn());
+            cpQueueIsolation();
             cpAutoGoal(0, 0, null, "0:-1", "12:0");
             cpAutoGoal(1, 0, null, "0:-1");
             cpAutoGoal(-1, 0, null, "0:-1");
@@ -1333,11 +1440,11 @@ public final class AaClimateRailTest {
                 cpGoal(words, 0, iid, enabled, 12, goal);
                 Map<Long,Object> write = Collections.<Long,Object>singletonMap(iid, enabled);
                 ClimateMap.Command command = ClimateMap.commands(write, write, ClimateMap.CELSIUS, false, 0, false).get(0);
-                DCoreCpMap.Goal mapped = DCoreCpMap.goals(write, write, 0, words).get(0);
+                int[] mapped = DCoreCpMap.goals(write, write, 0, words);
                 check("CP AUTO IID " + iid + " uses VR8 and compares binary word 10 against goal " + goal,
                         command.kind == ClimateMap.VR && command.a == 8 && command.b == goal
-                        && mapped.expected(1 - goal) == 1 - goal && mapped.expected(goal) == -1
-                        && mapped.expected(-1) == -1 && mapped.expected(2) == -1);
+                        && goalExpected(mapped,1 - goal) == 1 - goal && goalExpected(mapped,goal) == -1
+                        && goalExpected(mapped,-1) == -1 && goalExpected(mapped,2) == -1);
             }
         }
         for (int word : new int[] {-1, 0, 1, 2}) {
@@ -1357,13 +1464,19 @@ public final class AaClimateRailTest {
         Map<Long,Object> both = new LinkedHashMap<Long,Object>();
         both.put(549L, true);
         both.put(559L, true);
-        List<DCoreCpMap.Goal> goals = DCoreCpMap.goals(both, both, 0, words);
-        check("상하 동시 송풍은 절대 선택 한 건", goals.size() == 1 && goals.get(0).op == 27
-                && goals.get(0).value == 2 && goals.get(0).expected(1) == 258);
+        int[] goals = DCoreCpMap.goals(both, both, 0, words);
+        check("상하 동시 송풍은 절대 선택 한 건", goals[0] == 1 && goals[2] == 27
+                && goals[3] == 2 && goalExpected(goals,1) == 258);
         Map<Long,Object> maxAc = Collections.<Long,Object>singletonMap(516L, true);
         goals = DCoreCpMap.goals(maxAc, maxAc, 0, words);
-        check("MAX AC 세 요청 순서", goals.size() == 3 && goals.get(0).op == 11
-                && goals.get(1).op == 14 && goals.get(2).op == 22);
+        check("MAX AC 세 요청 순서", goals[0] == 3 && goals[2] == 11
+                && goals[6] == 14 && goals[10] == 22);
+        check("delete only matching unzoned pending actions, preserving MAX order",
+                goals.length == 14 && goals[1] == ((1<<10)|(1<<13)|(1<<21))
+                && DCarPlayBridge.vehicle(133,1<<13,0,0,goals,0,0)==2
+                && goals[0]==2 && goals[2]==11 && goals[6]==22 && goals[10]==0
+                && DCarPlayBridge.vehicle(134,22,0,goals[1],null,0,0)==1
+                && DCarPlayBridge.vehicle(134,22,1,goals[1],null,0,0)==0);
         words[15] = 0; words[17] = -1;
         check("허용 마스크 단독으로 Driver Only 미검출", !DCoreCpMap.driverOnlyOperable(words));
         words[17] = 0;
@@ -1424,19 +1537,13 @@ public final class AaClimateRailTest {
         // Contract 4b: DanpungClimate CrashGuard log-spam dedup (entry=1, repeats=0, reason change & recovery with suppressed=<N>)
         DanpungClimate.LogSink savedSink = DanpungClimate.testLog;
         CrashGuard savedGuard = DanpungClimate.guard;
-        String savedOffWhy = DanpungClimate.lastOffWhy;
-        int savedSup = DanpungClimate.suppressedOffLogs;
-        boolean savedWasCg = DanpungClimate.lastOffWasCrashGuard;
-        boolean savedWasFe = DanpungClimate.lastOffWasFileError;
+        int[] savedBlock = DanpungClimate.block.clone();
         int savedTicket2 = DanpungClimate.healthyTicket;
         File guardFile = File.createTempFile("danpung-cg-", ".guard");
         try {
             final List<String> logs = new ArrayList<String>();
             DanpungClimate.testLog = new DanpungClimate.LogSink() { public void log(String m) { logs.add(m); } };
-            DanpungClimate.lastOffWhy = null;
-            DanpungClimate.suppressedOffLogs = 0;
-            DanpungClimate.lastOffWasCrashGuard = false;
-            DanpungClimate.lastOffWasFileError = false;
+            Arrays.fill(DanpungClimate.block, 0);
             guardFile.delete();
             CrashGuard g = new CrashGuard(guardFile);
             DanpungClimate.guard = g;
@@ -1451,7 +1558,7 @@ public final class AaClimateRailTest {
             String w3 = DanpungClimate.evaluateGate("session end", "1", true, null, t0 + 4000L);
             boolean dedupTripped = w1 != null && w1.equals(w2) && w1.equals(w3)
                     && logs.size() == 1 && logs.get(0).contains("climate off (attach): crash guard")
-                    && DanpungClimate.suppressedOffLogs == 2;
+                    && DanpungClimate.block[1] == 2;
             // Recovery via 60s wireless healthy_session logs 1 recovery with suppressed=2
             DanpungClimate.healthyTicket = 7;
             boolean clearedHealthy = g.watch() && DanpungClimate.completeHealthySession(7, g);
@@ -1468,8 +1575,8 @@ public final class AaClimateRailTest {
             DanpungClimate.evaluateGate("session start", "1", true, null, t0 + 72000L);
             DanpungClimate.evaluateGate("session end", "1", true, null, t0 + 73000L);
             DanpungClimate.evaluateGate("session start", "1", true, null, t0 + 74000L);
-            boolean expiredPrep = logs.size() == 1 && DanpungClimate.suppressedOffLogs == 3;
-            String afterExpire = DanpungClimate.evaluateGate("session start", "1", true, null, t0 + 70000L + CrashGuard.WINDOW_MS + 1000L);
+            boolean expiredPrep = logs.size() == 1 && DanpungClimate.block[1] == 3;
+            String afterExpire = DanpungClimate.evaluateGate("session start", "1", true, null, t0 + 70000L + 600000L + 1000L);
             boolean expiredLogOk = afterExpire == null && logs.size() == 2
                     && logs.get(1).contains("reason=expired") && logs.get(1).contains("suppressed=3");
 
@@ -1482,14 +1589,14 @@ public final class AaClimateRailTest {
             DanpungClimate.evaluateGate("session end", "1", true, null, t0 + 902000L);
             boolean feEntry = fe1 != null && fe1.contains("file_error")
                     && logs.size() == 1 && logs.get(0).contains("file_error")
-                    && DanpungClimate.suppressedOffLogs == 2;
+                    && DanpungClimate.block[1] == 2;
             // Reason change to cp_climate off logs 1 time with suppressed=2
             String rc = DanpungClimate.evaluateGate("session start", "0", true, null, t0 + 903000L);
             boolean reasonChangeOk = "cp_climate off".equals(rc) && logs.size() == 2
                     && logs.get(1).contains("cp_climate off") && logs.get(1).contains("suppressed=2");
             // Re-enter file_error, suppress 1 repeat, then delete corrupt file -> recovery with reason=file_error & suppressed=1
             logs.clear();
-            DanpungClimate.lastOffWhy = null;
+            Arrays.fill(DanpungClimate.block, 0);
             DanpungClimate.evaluateGate("attach", "1", true, null, t0 + 904000L);
             DanpungClimate.evaluateGate("session start", "1", true, null, t0 + 905000L);
             guardFile.delete();
@@ -1503,10 +1610,7 @@ public final class AaClimateRailTest {
         } finally {
             DanpungClimate.testLog = savedSink;
             DanpungClimate.guard = savedGuard;
-            DanpungClimate.lastOffWhy = savedOffWhy;
-            DanpungClimate.suppressedOffLogs = savedSup;
-            DanpungClimate.lastOffWasCrashGuard = savedWasCg;
-            DanpungClimate.lastOffWasFileError = savedWasFe;
+            System.arraycopy(savedBlock, 0, DanpungClimate.block, 0, savedBlock.length);
             DanpungClimate.healthyTicket = savedTicket2;
             guardFile.delete();
             new File(guardFile.getPath() + ".lock").delete();
@@ -1884,19 +1988,19 @@ public final class AaClimateRailTest {
                     && Arrays.equals(orphan, Files.readAllBytes(file.toPath())));
             check("two interrupted starts still block the third until the exact ten-minute boundary",
                     second.admit(now + 400) && !first.admit(now + 599999 + 200)
-                    && first.admit(now + CrashGuard.WINDOW_MS + 200));
+                    && first.admit(now + 600000L + 200));
             check("a stale release cannot change the replacement", !second.release(now + 600300)
                     && first.count(now + 600300) == 2);
-            now += 2 * CrashGuard.WINDOW_MS + 1000;
+            now += 2 * 600000L + 1000;
             check("equal or rolled-back wall stamps never retire a startup",
                     first.admit(now) && second.admit(now) && !second.release(now + 1) && !first.release(now + 1)
                     && first.count(now - 1) == 2);
-            now += CrashGuard.WINDOW_MS;
+            now += 600000L;
             check("clock reversal after admission consumes no history",
                     first.admit(now) && !first.release(now - 1) && !first.release(now) && first.count(now) == 1);
             check("a newer admission invalidates a pending healthy clear",
                     first.watch() && second.admit(now + 1) && !first.clear() && first.count(now + 2) == 2);
-            now += CrashGuard.WINDOW_MS + 100;
+            now += 600000L + 100;
             check("same-byte replacement still invalidates an old receipt",
                     first.admit(now) && second.watch() && second.clear() && second.admit(now)
                     && !first.release(now) && first.count(now) == 1);
@@ -1906,11 +2010,33 @@ public final class AaClimateRailTest {
                         && !third.admit(now + 1) && third.count(now) == 1);
             }
             check("another admission after contention", third.admit(now + 1) && third.watch());
+            byte[] oversized=new byte[2049];
+            Arrays.fill(oversized,(byte)' ');
+            Files.write(file.toPath(),oversized);
+            check("oversized history cannot be accepted then silently truncated",
+                    first.count(now)==-1 && !first.watch() && !first.admit(now)
+                    && Arrays.equals(oversized,Files.readAllBytes(file.toPath())));
             byte[] malformed = "bad-stamp\n".getBytes(StandardCharsets.US_ASCII);
             Files.write(file.toPath(), malformed);
             check("corrupt file is not cleared by a session, release or admission",
                     !third.clear() && !third.release(now + 2) && !first.admit(now + 2)
                     && Arrays.equals(malformed, Files.readAllBytes(file.toPath())));
+
+            // The previous increment produced the one revision the reader always rejects.
+            File ticket = new File(file.getPath() + ".lock");
+            byte[] empty = new byte[0];
+            Files.write(file.toPath(), empty);
+            for (long bad : new long[]{-1, 0, Long.MAX_VALUE, Long.MAX_VALUE-1}) {
+                byte[] revision = java.nio.ByteBuffer.allocate(8).putLong(bad).array();
+                Files.write(ticket.toPath(),revision);
+                check("no invalid guard revision can be issued " + bad, !first.admit(now)
+                        && Arrays.equals(revision,Files.readAllBytes(ticket.toPath()))
+                        && file.length()==0);
+            }
+            Files.write(ticket.toPath(),new byte[]{1,2,3});
+            check("short guard revision cannot take a receipt", !first.admit(now) && !first.watch());
+            Files.write(ticket.toPath(),empty);
+            check("empty guard revision can start and release",first.admit(now) && first.release(now+1));
         } finally {
             for (File f : dir.listFiles()) f.delete();
             dir.delete();

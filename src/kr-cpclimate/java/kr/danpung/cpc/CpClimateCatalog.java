@@ -4,9 +4,8 @@ package kr.danpung.cpc;
 
 import java.io.File;
 import static kr.danpung.dnative.DCarPlayBridge.vehicle;
-import java.io.FileOutputStream;
-import java.util.Iterator;
-import java.util.List;
+import kr.danpung.dnative.NativeFiles;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 
@@ -32,76 +31,54 @@ final class CpClimateCatalog {
     static final String CAPS = "danpung-cpc.caps";
     private CpClimateCatalog() { }
 
-    // Windows 호스트 시험에서 Android rename(2)의 원자적 교체 동작을 제공한다.
-    interface AtomicReplace { boolean move(File from, File to) throws java.io.IOException; }
-    static AtomicReplace hostReplace;
-
-    static boolean publish(File dir, int pid, int maskWithSteps) {
-        if (dir==null) return false;
-        File file = new File(dir,CAPS), tmp = new File(dir,CAPS+".tmp");
-        try {
-            FileOutputStream out = new FileOutputStream(tmp);
-            try { out.write(("1 "+pid+" "+(maskWithSteps & ALL)+" "+((maskWithSteps>>>22)&STEPS_MASK)+"\n").getBytes("US-ASCII")); }
-            finally { out.close(); }
-            if (hostReplace == null ? tmp.renameTo(file) : hostReplace.move(tmp, file)) return true;
-        } catch (java.io.IOException unavailable) { }
-        tmp.delete();
-        return false;
+    static byte[] record(int pid, int mask) {
+        return kr.danpung.usbexisting.WirelessPolicy.packet(733, mask == -1 ? 1 : 0, pid,
+                mask == -1 ? 0 : mask, new byte[0]);
     }
 
-    private static long iid(Map<?,?> node) { return ((Number)node.get("iid")).longValue(); }
+    static boolean matches(File dir, String name, byte[] expected) {
+        if (expected == null) return false;
+        File f = new File(dir, name);
+        try {
+            return f.isFile() && java.util.Arrays.equals(expected, NativeFiles.recordBytes(f, expected.length));
+        } catch (Exception unavailable) { return false; }
+    }
+
+    static boolean publish(File dir, String name, byte[] bytes) {
+        try {
+            File folder = dir.isAbsolute() ? dir : dir.getCanonicalFile();
+            return bytes != null && NativeFiles.Store.publish(folder, name, name + ".tmp", null,
+                    bytes, bytes.length, false);
+        } catch (Exception unavailable) { return false; }
+    }
 
     static int levelMaximum(int steps, long iid) {
         return iid == (int)iid ? kr.danpung.dnative.DCarPlayBridge.vehicle(9, steps, (int)iid, 0, null, 0, 0) : -1;
     }
 
+    // The phone receives only the first region. Keep the local value and
+    // permission tables attached to this Java session, never to the socket.
     @SuppressWarnings("unchecked")
-    static byte[] filter(byte[] opack, int mask, int steps, Set<Long> hidden,
-                         Map<Long,Object> values, Set<Long> writable, Set<Long> shared, Map<Long,String> names) {
-        List<Object> list = (List<Object>)OpackCodec.decode(opack);
-        Iterator<Object> accessories=list.iterator();
-        while (accessories.hasNext()) {
-            Map<?,?> accessory=(Map<?,?>)accessories.next();
-            long aid=iid(accessory);
-            if (aid!=512 && aid!=1024) continue;
-            List<Object> services=(List<Object>)accessory.get("services");
-            Iterator<Object> sit=services.iterator();
-            while (sit.hasNext()) {
-                Map<?,?> service=(Map<?,?>)sit.next();
-                long sid=iid(service);
-                List<Object> chars=(List<Object>)service.get("characteristics");
-                Iterator<Object> cit=chars.iterator();
-                while (cit.hasNext()) {
-                    Map<Object,Object> ch=(Map<Object,Object>)cit.next();
-                    long cid=iid(ch);
-                    if (sid != (int)sid || cid != (int)cid) throw new IllegalArgumentException("invalid IID");
-                    int rule = vehicle(45, mask, (int)sid, (int)cid, null, 0, 0);
-                    if (rule < 0) throw new IllegalStateException("climate catalogue");
-                    if ((rule & 1) == 0) {
-                        hidden.add(cid);
-                        cit.remove();
-                    } else {
-                        int max=levelMaximum(steps,cid);
-                        if(max>=0) ch.put("maximumValue",Long.valueOf(max));
-                        int tempRange = (steps >>> 7) & 3;
-                        if (tempRange != 0 && (rule & 4) != 0) {
-                            ch.put("minimumValue", Double.valueOf(minHalf(tempRange) / 2.0));
-                            ch.put("maximumValue", Double.valueOf(maxHalf(tempRange) / 2.0));
-                        }
-                        if ((rule & 2) != 0) {
-                            values.put(cid,ch.get("initialValue"));
-                            names.put(cid,"climate "+cid);
-                            if(Boolean.TRUE.equals(ch.get("writable"))) {
-                                writable.add(cid);
-                                shared.add(cid);
-                            }
-                        }
-                    }
-                }
-                if (chars.isEmpty()) sit.remove();
+    static byte[] filter(int plan, String model, int mask, int steps, Set<Long> hidden,
+            Map<Long,Object> values, Set<Long> writable, Set<Long> shared, Map<Long,String> names) {
+        byte[] text=model==null ? new byte[0] : model.getBytes(java.nio.charset.Charset.forName("UTF-8"));
+        if (text.length>1024) throw new IllegalArgumentException("vehicle model");
+        byte[] data=Arrays.copyOf(text, (plan>=4 ? 1024 : plan==3 ? 36864 : 27648) + 6*text.length);
+        int[] index=new int[80];
+        index[0]=mask; index[1]=steps; index[2]=plan;
+        int size=kr.danpung.dnative.DCarPlayBridge.vehicleFrame(12,data,0,data.length,index,text.length);
+        if (size<=0 || index[0]<=0 || index[0]>data.length-size || index[1]<2 || index[1]>index.length)
+            throw new IllegalStateException("vehicle catalogue");
+        values.putAll((Map<Long,Object>)OpackCodec.decode(Arrays.copyOfRange(data,size,size+index[0])));
+        for(int i=2;i<index[1];i++) {
+            int item=index[i];
+            if (item<0) hidden.add(-(long)item);
+            else {
+                long id=item&65535;
+                names.put(id,"climate "+id);
+                if ((item&65536)!=0) { writable.add(id); shared.add(id); }
             }
-            if (services.isEmpty()) accessories.remove();
         }
-        return OpackCodec.encode(list);
+        return Arrays.copyOf(data,size);
     }
 }

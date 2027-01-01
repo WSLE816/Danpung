@@ -19,11 +19,24 @@ import java.util.Locale;
 public final class DanpungProjectionDelete extends IWLDeviceListener.Stub {
     static final String TAG="DanpungPPDelete";
      
-    static final long AA_END_TIMEOUT_MS=10000L;
-    static final long CP_END_TIMEOUT_MS=15000L;
-    static final long RECOVER_DELAY_MS=250L;
-    static final long RECOVER_MAX_TRIES=8L;
-     
+    private static native int nativeDelete(int op,int a,int b,int c,int d,long x,long y);
+    private static volatile boolean verified;
+
+    private static synchronized boolean loadPolicy() {
+        if(verified)return true;
+        try {
+            if("Dalvik".equals(System.getProperty("java.vm.name")))
+                System.load("/system/lib/libDWireless.so");
+            else System.loadLibrary("DWireless");
+            verified=nativeDelete(0,ADMISSION[0],ADMISSION[1],ADMISSION[2],ADMISSION[3],ADMISSION[4],0)==1;
+        } catch(LinkageError unavailable) { return false; }
+        catch(SecurityException denied) { return false; }
+        return verified;
+    }
+    private static int policy(int op,int a,int b,int c,int d) {
+        return (verified||loadPolicy()) ? nativeDelete(op,a,b,c,d,0,0) : -1;
+    }
+
     static final String AA_GATE_KEY="persist.danpung.delete.aa";
     static volatile int gateLogged=-1;
     static volatile DanpungProjectionDelete instance;
@@ -32,7 +45,6 @@ public final class DanpungProjectionDelete extends IWLDeviceListener.Stub {
     static final int BIND_IN_FLIGHT=1;
     static final int BIND_CONFIRMED=2;
     static final int BIND_UNKNOWN=3;
-    static final long BIND_WAIT_MS=2000L;
     final Context context;
     final Handler worker;
     final UserProfileManager profile;
@@ -44,7 +56,6 @@ public final class DanpungProjectionDelete extends IWLDeviceListener.Stub {
     Thread inFlightThread;
     BinderDeath deathRecipient;
     boolean attempted,registered;
-    long sequence;
 
     static final class BinderDeath implements IBinder.DeathRecipient {
         final DanpungProjectionDelete owner;
@@ -59,13 +70,13 @@ public final class DanpungProjectionDelete extends IWLDeviceListener.Stub {
     static final class Pending {
         final String address,serial,mac;
         final int user,type;
-        final long id;
-        boolean ended,cancelled,queued,disconnectInitiated;
-        Pending(WLDeviceInfo info,long id) {
+        final String key;
+        int state;
+        Pending(WLDeviceInfo info) {
             address=normal(info.getWLDevBtAddr());serial=info.getWLDevSerialNum();
-            mac=info.getWLDevMacAddr();user=info.getWLDevUserType();type=info.getWLDType();this.id=id;
+            mac=info.getWLDevMacAddr();user=info.getWLDevUserType();type=info.getWLDType();
+            key=user+":"+address;
         }
-        String key() { return user+":"+address; }
     }
     DanpungProjectionDelete(Context ctx) {
         Context app=ctx.getApplicationContext();context=app==null?ctx:app;
@@ -104,24 +115,19 @@ public final class DanpungProjectionDelete extends IWLDeviceListener.Stub {
         DanpungProjectionDelete value=instance;
         if(value==null||!present(address))return;
         try {
-            int user=value.user();
-            String key=user+":"+normal(address);
-            synchronized(value) {
-                Pending existing=value.pending.get(key);
-                if(existing!=null) {
-                    existing.cancelled=true;
-                    value.pending.remove(key);
-                }
-            }
+            String key=value.user()+":"+normal(address);
+            synchronized(value) { value.pending.remove(key); }
         } catch(Throwable ignored) { }
     }
 
     public static boolean maybeDelete(Context context,aW owner,String address) {
         if(context==null||owner==null||!BluetoothAdapter.checkBluetoothAddress(address))return false;
+        if(!loadPolicy())return true;
         boolean held=false;
         try {
             DiPOManager dipo=(DiPOManager)context.getSystemService("dipo");
             boolean cp=dipo!=null&&dipo.isDiPOActivated();
+            held=cp; // A service failure during CP identification cannot authorize stock deletion.
             if(!cp&&!aaEnabled()) { clearStalePending(address);return false; }
             IBinder binder=ServiceManager.getService("phoneprojection");
             IPPManager manager=IPPManager.Stub.asInterface(binder);
@@ -133,20 +139,19 @@ public final class DanpungProjectionDelete extends IWLDeviceListener.Stub {
                 // phone (this is why same-type case CP-12 stays design-dependent).
                 log("delete held: owner service unavailable");return true;
             }
-            int type;
+            // Keep the OEM query order: CP resolves the current address first.
+            int transfer;
+            boolean samePhone;
             if(cp) {
-                if(!same(address,manager.getCPConnectedBTAddress())) { clearStalePending(address);return false; }
-                // Confirmed only after both checks: a throw in either one is a
-                // failure before confirmation and takes the stock delete (F8).
-                if(manager.getWLDeviceTransferType(address,null)!=1) { clearStalePending(address);return false; }
-                type=1;held=true;
+                samePhone=same(address,manager.getCPConnectedBTAddress());
+                transfer=samePhone?manager.getWLDeviceTransferType(address,null):-1;
             } else {
-                
-                if(manager.getWLDeviceTransferType(address,null)!=1) { clearStalePending(address);return false; }
-                String aa=manager.getAAConnectedBTAddress();
-                if(!present(aa)||!same(address,aa)) { clearStalePending(address);return false; }
-                type=2;
+                transfer=manager.getWLDeviceTransferType(address,null);
+                samePhone=transfer==1&&same(address,manager.getAAConnectedBTAddress());
             }
+            int type=policy(10,cp?1:0,samePhone?1:0,transfer,0);
+            if(type<=0) { clearStalePending(address);return false; }
+            held=type==1;
             DanpungProjectionDelete value=instance;
             if(value==null) {
                 boolean create=false;
@@ -170,9 +175,9 @@ public final class DanpungProjectionDelete extends IWLDeviceListener.Stub {
             synchronized(value) {
                 String key=user+":"+normal(address);
                 request=value.pending.get(key);
-                if(request==null||request.cancelled||request.ended||request.type!=type) {
-                    if(request!=null)request.cancelled=true;
-                    request=new Pending(info,++value.sequence);value.pending.put(key,request);created=true;
+                if(request==null||policy(9,request.state,
+                        request.type,type,value.match(info,request)?1:0)!=1) {
+                    request=new Pending(info);value.pending.put(key,request);created=true;
                 }
             }
             try {
@@ -184,19 +189,21 @@ public final class DanpungProjectionDelete extends IWLDeviceListener.Stub {
             }
             // One Timeout per Pending: AA falls back to stock delete after 10s; CP fails closed after 15s.
             if(created) {
-                long delayMs=type==2?AA_END_TIMEOUT_MS:CP_END_TIMEOUT_MS;
-                if(!value.worker.postDelayed(new Timeout(value,request),delayMs)) {
+                int delayMs=policy(2,type,0,0,0);
+                if(delayMs<=0||!value.worker.postDelayed(new Timeout(value,request),delayMs)) {
                     value.forget(request);log(held?"delete held: CP timeout worker rejected":"delete stock: AA timeout worker rejected");return held;
                 }
             }
             // Listening and pending identity exist before a fast native end.
             // An explicit repeated delete retries a failed/no-op disconnect;
             // it reuses the one Pending and does not add another listener.
+            if(!value.claim(request,manager,REQUEST)) { value.forget(request);return true; }
             try { owner.ch(); }
             catch(Exception error) {
                 value.forget(request);log(held?"delete held: disconnect request failed":"delete stock: disconnect request failed");return held;
             }
-            synchronized(value) { request.disconnectInitiated=true; }
+            if(!value.advance(request,RETURNED,0))return true;
+            value.scheduleEnd(request);
             log(type==1?"active wireless CP deletion waits for matching end":"active wireless AA deletion waits for matching end");
             return true;
         } catch(Exception error) {
@@ -237,10 +244,8 @@ public final class DanpungProjectionDelete extends IWLDeviceListener.Stub {
         boolean empty=true;
         synchronized(this) {
             if(boundBinder!=deadBinder||bindGen!=gen)return;
-            boundBinder=null;manager=null;deathRecipient=null;
-            bindState=BIND_NONE;attempted=false;registered=false;inFlightThread=null;
+            clearBoundLocked();
             empty=pending.isEmpty();
-            notifyAll();
         }
         if(!empty)worker.post(new Recover(this,1L));
     }
@@ -261,94 +266,77 @@ public final class DanpungProjectionDelete extends IWLDeviceListener.Stub {
             try { bound=register(fresh,mgr); } catch(Exception ignored) { bound=false; }
         }
         if(!bound) {
-            if(attempt<RECOVER_MAX_TRIES)worker.postDelayed(new Recover(this,attempt+1L),RECOVER_DELAY_MS);
+            int delay=nativeDelete(3,0,0,0,0,attempt,0);
+            if(delay>0)worker.postDelayed(new Recover(this,attempt+1L),delay);
             return;
         }
         for(int i=0;i<snapshot.size();i++) {
             Pending p=snapshot.get(i);
-            boolean activePending=false;
-            synchronized(this) {
-                if(pending.get(p.key())==p&&!p.cancelled&&!p.queued&&p.disconnectInitiated)activePending=true;
-            }
-            if(!activePending)continue;
+            if(!advance(p,RECOVER,0))continue;
             int state=-1;
             try { state=busy(p); } catch(Exception ignored) { state=-1; }
-            if(state==0) {
-                boolean runNow=false;
-                synchronized(this) {
-                    if(pending.get(p.key())==p&&!p.cancelled&&!p.queued&&p.disconnectInitiated) {
-                        p.ended=true;p.queued=true;runNow=true;
-                    }
-                }
-                if(runNow) {
-                    if(!worker.post(new Finish(this,p)))forget(p);
-                }
-            }
+            if(state==0 && advance(p,RECOVERED,0))scheduleEnd(p);
         }
     }
+    private void clearBoundLocked() {
+        boundBinder=null;manager=null;deathRecipient=null;inFlightThread=null;
+        bindState=BIND_NONE;attempted=false;registered=false;
+        notifyAll();
+    }
+
+    private synchronized boolean completeBind(IBinder raw,IPPManager value,long gen,boolean success) {
+        boolean alive=raw==null||binderAlive(raw);
+        boolean owns=(raw!=null?boundBinder==raw:manager==value)&&bindState==BIND_IN_FLIGHT;
+        int result=nativeDelete(5,owns?1:0,success?1:0,alive?1:0,0,gen,bindGen);
+        if(result<0)return false;
+        if(result==BIND_NONE) { clearBoundLocked();return false; }
+        inFlightThread=null;bindState=result;registered=result==BIND_CONFIRMED;
+        notifyAll();
+        return registered;
+    }
+
     boolean register(IPPManager value) throws Exception {
         return register(resolveBinder(value),value);
     }
     boolean register(IBinder raw,IPPManager value) throws Exception {
-        if(value==null)return false;
+        if(value==null||!loadPolicy())return false;
         if(raw!=null&&!binderAlive(raw)) {
-            synchronized(this) {
-                if(boundBinder==raw) {
-                    boundBinder=null;manager=null;deathRecipient=null;
-                    bindState=BIND_NONE;attempted=false;registered=false;inFlightThread=null;
-                    notifyAll();
-                }
-            }
+            synchronized(this) { if(boundBinder==raw)clearBoundLocked(); }
             return false;
         }
         long gen;IBinder oldBinder=null;BinderDeath oldDeath=null;BinderDeath newDeath=null;
         long waits=0L;
         synchronized(this) {
             while(true) {
-                boolean activeSlot=manager!=null&&(attempted||registered||bindState==BIND_IN_FLIGHT);
-                boolean sameTarget=activeSlot&&(raw!=null?(boundBinder==raw):(boundBinder==null&&manager==value));
-                if(sameTarget) {
-                    if(bindState==BIND_CONFIRMED) {
-                        manager=value;
-                        return true;
-                    }
-                    if(bindState==BIND_UNKNOWN)return false;
-                    if(bindState==BIND_IN_FLIGHT) {
-                        if(inFlightThread==Thread.currentThread())return false;
-                        if(waits>=10L)return false;
-                        long startGen=bindGen;
-                        waits+=1L;
-                        try { wait(200L); } catch(InterruptedException interrupted) { Thread.currentThread().interrupt();return false; }
-                        if(bindGen!=startGen||(raw!=null&&boundBinder!=raw)) {
-                            IBinder latest=null;
-                            try { latest=ServiceManager.getService("phoneprojection"); } catch(Throwable ignored) { }
-                            if(latest!=null&&binderAlive(latest)) {
-                                if(boundBinder==latest&&bindState==BIND_CONFIRMED)return true;
-                                IPPManager freshMgr=null;
-                                try { freshMgr=IPPManager.Stub.asInterface(latest); } catch(Throwable ignored) { }
-                                if(freshMgr!=null) {
-                                    raw=latest;value=freshMgr;
-                                    continue;
-                                }
-                            }
-                            return false;
-                        }
+                boolean sameTarget=raw!=null?boundBinder==raw:boundBinder==null&&manager==value;
+                int flags=(manager!=null?1:0)|(attempted?2:0)|(registered?4:0)|(sameTarget?8:0)
+                        |(inFlightThread==Thread.currentThread()?16:0)
+                        |(raw!=null&&boundBinder!=null&&boundBinder!=raw?32:0);
+                int next=nativeDelete(4,bindState,flags,0,0,waits,0);
+                if(next<=0)return false;
+                if(next==2) { manager=value;return true; }
+                boolean wake=next>3;
+                if(wake) {
+                    long startGen=bindGen;
+                    waits+=1L;
+                    try { wait(next); } catch(InterruptedException interrupted) { Thread.currentThread().interrupt();return false; }
+                    if(bindGen==startGen&&(raw==null||boundBinder==raw)) {
                         if(raw!=null&&!binderAlive(raw))return false;
                         continue;
                     }
                 }
-                if(raw!=null&&boundBinder!=null&&boundBinder!=raw&&binderAlive(boundBinder)) {
+                if(wake||binderAlive(boundBinder)) {
                     IBinder latest=null;
                     try { latest=ServiceManager.getService("phoneprojection"); } catch(Throwable ignored) { }
-                    if(latest!=null&&latest==boundBinder&&latest!=raw) {
-                        if(bindState==BIND_CONFIRMED)return true;
-                        IPPManager freshMgr=null;
-                        try { freshMgr=IPPManager.Stub.asInterface(latest); } catch(Throwable ignored) { }
-                        if(freshMgr!=null&&waits<10L) {
-                            raw=latest;value=freshMgr;
-                            continue;
-                        }
-                        return false;
+                    int observed=binderAlive(latest)?(latest==boundBinder?1:2):0;
+                    int refresh=nativeDelete(14,wake?1:0,observed,bindState,0,waits,0);
+                    if(refresh<=0)return false;
+                    if(refresh==2)return true;
+                    if(refresh==3) {
+                        value=IPPManager.Stub.asInterface(latest);
+                        if(value==null)return false;
+                        raw=latest;
+                        continue;
                     }
                 }
                 oldBinder=boundBinder;oldDeath=deathRecipient;
@@ -365,9 +353,7 @@ public final class DanpungProjectionDelete extends IWLDeviceListener.Stub {
         if(raw!=null&&!linkDeath(raw,newDeath)) {
             synchronized(this) {
                 if(bindGen==gen&&boundBinder==raw&&bindState==BIND_IN_FLIGHT) {
-                    boundBinder=null;manager=null;deathRecipient=null;
-                    bindState=BIND_NONE;attempted=false;registered=false;inFlightThread=null;
-                    notifyAll();
+                    clearBoundLocked();
                 }
             }
             return false;
@@ -375,31 +361,10 @@ public final class DanpungProjectionDelete extends IWLDeviceListener.Stub {
         try {
             value.addWLDeviceInfoListener(this);
         } catch(Exception error) {
-            boolean stillAlive=true;
-            if(raw!=null&&!binderAlive(raw))stillAlive=false;
-            synchronized(this) {
-                if(bindGen==gen&&(raw!=null?boundBinder==raw:manager==value)&&bindState==BIND_IN_FLIGHT) {
-                    inFlightThread=null;
-                    if(stillAlive) {
-                        bindState=BIND_UNKNOWN;registered=false;
-                    } else {
-                        boundBinder=null;manager=null;deathRecipient=null;
-                        bindState=BIND_NONE;attempted=false;registered=false;
-                    }
-                    notifyAll();
-                }
-            }
+            completeBind(raw,value,gen,false);
             throw error;
         }
-        synchronized(this) {
-            if(bindGen==gen&&(raw!=null?boundBinder==raw:manager==value)&&bindState==BIND_IN_FLIGHT) {
-                bindState=BIND_CONFIRMED;registered=true;inFlightThread=null;
-                notifyAll();
-                return true;
-            }
-            if(inFlightThread==Thread.currentThread()) { inFlightThread=null;notifyAll(); }
-            return false;
-        }
+        return completeBind(raw,value,gen,true);
     }
     IPPManager liveManager() {
         IPPManager cur;IBinder b;
@@ -416,109 +381,116 @@ public final class DanpungProjectionDelete extends IWLDeviceListener.Stub {
     }
     int user() { return profile==null?0:profile.getUserType(); }
     boolean match(WLDeviceInfo info,String address,int user,int type) {
-        return info!=null&&info.getWLDType()==type&&info.getWLTransferType()==1
-            &&info.getWLDevUserType()==user&&same(info.getWLDevBtAddr(),address);
+        if(info==null)return false;
+        int identity=(info.getWLDevUserType()==user?1:0)|(same(info.getWLDevBtAddr(),address)?2:0);
+        return policy(6,type,info.getWLDType(),info.getWLTransferType(),identity)==1;
     }
-    boolean match(WLDeviceInfo info,Pending p) {
-        return match(info,p.address,p.user,p.type)&&same(info.getWLDevSerialNum(),p.serial)
-            &&same(info.getWLDevMacAddr(),p.mac);
+    private boolean checkedRecord(WLDeviceInfo info,Pending p,boolean event) {
+        if(!match(info,p.address,p.user,p.type))return false;
+        String serial=info.getWLDevSerialNum();
+        int flags=1|(present(p.serial)?2:0)|(present(serial)?4:0)|(same(serial,p.serial)?8:0)
+                |(!event&&same(info.getWLDevMacAddr(),p.mac)?16:0);
+        return policy(7,flags,event?1:0,0,0)==1;
     }
-    boolean eventMatch(WLDeviceInfo info,Pending p) {
-        // An older registered row may have no serial. The adapter's end
-        // event carries the fresh native ID; exact BT/profile/type still bind
-        // it to this pending deletion. Conflicting nonempty serials are refused.
-        return match(info,p.address,p.user,p.type)&&(!present(p.serial)
-            ||!present(info.getWLDevSerialNum())||same(info.getWLDevSerialNum(),p.serial));
+    boolean match(WLDeviceInfo info,Pending p) { return checkedRecord(info,p,false); }
+    boolean eventMatch(WLDeviceInfo info,Pending p) { return checkedRecord(info,p,true); }
+
+    // Compile-time IDs used only by the native ABI handshake.
+    private static final int[] ADMISSION = {0x6361, 0x1f05, 0x1f0d, 0x7f7d, 0xe7e5};
+    private static final int REQUEST=0, RECOVER=1, ENQUEUE=2, COMPLETE=3, AA_TIMEOUT=4;
+    private static final int RETURNED=5, RECOVERED=6, STATUS=7;
+    // Compare and update under the same lock. A dropped/replaced reference
+    // cannot finish, even if the callback for a different ticket is delayed.
+    private synchronized boolean advance(Pending p,int event,int facts) {
+        if(pending.get(p.key)!=p)return false;
+        int next=policy(16,p.state,event,facts,p.type);
+        if(next<0)return false;
+        if(next==0)pending.remove(p.key);
+        else p.state=next;
+        return true;
     }
-    boolean valid(Pending p) {
-        synchronized(this) { return pending.get(p.key())==p&&!p.cancelled&&p.ended; }
-    }
-    void forget(Pending p) {
+
+    private boolean claim(Pending p,IPPManager expected,int action) {
+        IBinder observed;long gen;
+        synchronized(this) { observed=boundBinder;gen=bindGen; }
+        boolean live=binderAlive(observed);
+        int profileNow=user();
+        IBinder service=ServiceManager.getService("phoneprojection");
         synchronized(this) {
-            p.cancelled=true;
-            if(pending.get(p.key())==p)pending.remove(p.key());
+            int identity=(live?1:0)|(service==observed?2:0)|(manager==expected?4:0)
+                    |(registered?8:0)|(observed==boundBinder?16:0);
+            return advance(p,action,nativeDelete(11,identity,bindState,profileNow>=0?1:0,
+                    profileNow==p.user?1:0,gen,bindGen));
         }
     }
-     
+    private void scheduleEnd(Pending p) {
+        if(!advance(p,ENQUEUE,0))return;
+        if(!worker.post(new Finish(this,p))) {
+            forget(p);log("delete worker rejected operation");
+        }
+    }
+    synchronized void forget(Pending p) {
+        if(pending.get(p.key)==p)pending.remove(p.key);
+    }
+
     int busy(Pending p) throws Exception {
         IPPManager mgr=liveManager();
         if(mgr==null)return -1;
-        if(p.type==2)return same(p.address,mgr.getAAConnectedBTAddress())?1:0;
-        DiPOManager dipo=(DiPOManager)context.getSystemService("dipo");
-        if(dipo==null)return -1;
-        if(!dipo.isDiPOActivated())return 0;
-        String active=mgr.getCPConnectedBTAddress();
-        if(!present(active))return -1;
-        return same(active,p.address)?1:0;
+        int active=1;
+        String address=null;
+        if(p.type==2)address=mgr.getAAConnectedBTAddress();
+        else {
+            DiPOManager dipo=(DiPOManager)context.getSystemService("dipo");
+            active=dipo==null?-1:dipo.isDiPOActivated()?1:0;
+            if(active==1)address=mgr.getCPConnectedBTAddress();
+        }
+        return policy(12,p.type,active,present(address)?1:0,same(address,p.address)?1:0);
     }
      
-    void finish(Pending p) {
-        boolean keep=false,aa=p.type==2;
-        try {
-            if(!valid(p))return;
-            IPPManager mgr=liveManager();
-            if(mgr==null) {
-                keep=aa;log(aa?"deferred AA deletion unavailable; stock fallback pending":"deferred deletion unavailable; no forced deletion");return;
-            }
-            // Authentic PPService executes this read-only query under the same
-            // mWLDeviceListeners monitor as the entire status fanout. Returning
-            // on this separate worker therefore orders us after all listeners,
-            // including the owner if it was registered later than this helper.
-            // Its return value is not a connectivity predicate and is ignored.
-            mgr.isCPAutoConnectionAvailableDevice("");
-            if(!valid(p)) { log("deferred delete dropped: peer reconnected");return; }
-            if(user()!=p.user) {
-                keep=aa;log(aa?"deferred AA delete: profile changed; stock fallback pending":"deferred CP delete dropped: profile changed");return;
-            }
-            int busy=busy(p);
-            if(busy>0) {
-                keep=aa;log(aa?"deferred AA delete: peer still marked active; stock fallback pending":"deferred CP delete dropped: same peer active again");return;
-            }
-            if(busy<0) { log("deferred CP delete dropped: active CP peer unknown");return; }
-            WLDeviceInfo record=mgr.getWLDeviceInfo(p.address,p.serial,p.user);
-            if(record==null) { log("delete already completed");return; }
-            if(!match(record,p)) {
-                keep=aa;log(aa?"deferred AA delete: record changed; stock fallback pending":"deferred CP delete dropped: record changed");return;
-            }
-            if(!valid(p)) { log("deferred delete dropped: peer reconnected before deletion");return; }
-            if(user()!=p.user||busy(p)!=0) {
-                keep=aa;log(aa?"deferred AA delete: state changed before deletion; stock fallback pending":"deferred CP delete dropped: state changed before deletion");return;
-            }
-            boolean result=mgr.onWLDeviceDeleteDB(p.address,p.serial,p.user);
-            log(p.type==1?(result?"deferred CP database deletion completed":"deferred CP deletion not confirmed"):(result?"deferred AA database deletion completed":"deferred AA deletion not confirmed"));
-        } catch(Exception error) {
-            keep=aa;log(aa?"deferred AA deletion unavailable; stock fallback pending":"deferred deletion unavailable; no forced deletion");
-        }
-        finally { if(!keep)forget(p); }
+    private static final int BARRIER=1, CHECK_LINK=2, READ_ROW=3, RECHECK=4, CLAIM=5;
+    private static final int WAIT_AA=6, FAILED=7, TIMEOUT=8;
+    private synchronized int next(Pending p,int stage,int result) {
+        return policy(13,pending.get(p.key)==p?p.state:-1,p.type,stage,result);
     }
-    /** AA falls back to stock aW.l deletion after 10s; CP fails closed after 15s with no forced delete. */
-    void timeout(Pending p) {
-        synchronized(this) {
-            // Not gated on ended: a kept AA request (see finish) ends here. The
-            // worker is one thread, so this never overlaps a Finish.
-            if(pending.get(p.key())!=p||p.cancelled)return;
-            p.cancelled=true;pending.remove(p.key());
-        }
-        if(p.type!=2) {
-            log("CP end not seen in time; pending deletion cleared without forced delete");
-            return;
-        }
+    private void complete(Pending p,int mode) {
+        int step=next(p,mode,0);
         try {
+            if(step<=0)return;
             IPPManager mgr=liveManager();
-            if(mgr==null) { log("AA end not seen in time; stock deletion unavailable");return; }
-            boolean result=mgr.onWLDeviceDeleteDB(p.address,null,p.user);
-            log(result?"AA end not seen in time; stock deletion completed":"AA end not seen in time; stock deletion not confirmed");
-        } catch(Exception error) { log("AA end not seen in time; stock deletion unavailable"); }
+            if(mgr==null) { step=next(p,mode|FAILED,-1);return; }
+            while(step>0&&step<CLAIM) {
+                int value;
+                if(step==BARRIER) {
+                    mgr.isCPAutoConnectionAvailableDevice("");
+                    value=0;
+                } else if(step==READ_ROW) {
+                    WLDeviceInfo row=mgr.getWLDeviceInfo(p.address,p.serial,p.user);
+                    value=row==null?0:match(row,p)?1:-1;
+                } else if(step==CHECK_LINK||step==RECHECK) {
+                    value=user()==p.user?busy(p):-1;
+                } else return;
+                step=next(p,mode|step,value);
+            }
+            if(step==CLAIM&&claim(p,mgr,mode==TIMEOUT?AA_TIMEOUT:COMPLETE)) {
+                boolean result=mgr.onWLDeviceDeleteDB(p.address,p.serial,p.user);
+                log(result?"deferred database deletion completed":"deferred deletion not confirmed");
+            }
+        } catch(Exception error) {
+            step=next(p,mode|FAILED,-1);
+        } finally {
+            if(step!=WAIT_AA)forget(p);
+            if(step!=CLAIM&&logOn())Log.i(TAG,"delete end source="+p.type+" mode="+mode+" step="+step);
+        }
     }
     static final class Finish implements Runnable {
         final DanpungProjectionDelete owner;final Pending pending;
         Finish(DanpungProjectionDelete owner,Pending pending) { this.owner=owner;this.pending=pending; }
-        public void run() { owner.finish(pending); }
+        public void run() { owner.complete(pending,0); }
     }
     static final class Timeout implements Runnable {
         final DanpungProjectionDelete owner;final Pending pending;
         Timeout(DanpungProjectionDelete owner,Pending pending) { this.owner=owner;this.pending=pending; }
-        public void run() { owner.timeout(pending); }
+        public void run() { owner.complete(pending,TIMEOUT); }
     }
     static final class Recover implements Runnable {
         final DanpungProjectionDelete owner;final long attempt;
@@ -526,24 +498,15 @@ public final class DanpungProjectionDelete extends IWLDeviceListener.Stub {
         public void run() { owner.recover(attempt); }
     }
     @Override public void requestWLDeviceConnectStatusUpdate(WLDeviceInfo info,int state) {
-        if(info==null||info.getWLTransferType()!=1)return;
-        int type=info.getWLDType();
-        if(type!=1&&type!=2)return;
+        if(info==null)return; // eventMatch verifies transport and type in Rust.
         Pending request=null;
         synchronized(this) {
             String key=info.getWLDevUserType()+":"+normal(info.getWLDevBtAddr());
             Pending p=pending.get(key);
-            if(p==null||p.type!=type||!eventMatch(info,p)||p.cancelled)return;
-            if(state==2||state==3) {
-                if(p.ended||p.disconnectInitiated) { p.cancelled=true;pending.remove(key); }
-                return;
-            }
-            if(state!=4||p.queued)return;
-            p.ended=true;p.queued=true;request=p;
+            if(p==null||!eventMatch(info,p)||!advance(p,STATUS,state)||pending.get(key)!=p)return;
+            request=p;
         }
-        if(!worker.post(new Finish(this,request))) {
-            forget(request);log("delete worker rejected operation");
-        }
+        scheduleEnd(request);
     }
     @Override public boolean isCPAutoConnectionAvailableDevice(String address) { return false; }
     @Override public void onCarPlaySupportOOB(boolean enabled) { }

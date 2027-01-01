@@ -1,13 +1,16 @@
 # 단풍 관리 앱 사용 설명서
 
-**1.0.4-r6 정식판** · [첫 실행](#첫-실행과-새-기능) · [기록](#기록) · [공통 설정](#공통-설정) · [CarPlay](#carplay) · [Android Auto](#android-auto) · [진단](#진단) · [설정 관리](#설정-관리) · [정보](#정보)
+**1.0.5-r9 정식판** · [첫 실행](#첫-실행과-새-기능) · [기록](#기록) · [공통 설정](#공통-설정) · [CarPlay](#carplay) · [Android Auto](#android-auto) · [진단](#진단) · [설정 관리](#설정-관리) · [정보](#정보)
 
-[1.0.4 변경 기록](CHANGELOG_KO.md#release-104r6) · [이전 1.0.3-r4 사용 설명서](https://github.com/WSLE816/Danpung/blob/v1.0.3-r4/docs/USER_GUIDE_KO.md) · [지원 차량](../README.md#지원-차량) · [설치와 복구](INSTALL_AND_SAFEMODE_KO.md) · [오류 제보](ISSUE_REPORT_KO.md)
+[1.0.5 변경 기록](CHANGELOG_KO.md#release-105r9) · [이전 1.0.4-r6 사용 설명서](https://github.com/WSLE816/Danpung/blob/v1.0.4-r6/docs/USER_GUIDE_KO.md) · [지원 차량](../README.md#지원-차량) · [설치와 복구](INSTALL_AND_SAFEMODE_KO.md) · [오류 제보](ISSUE_REPORT_KO.md)
 
-정차 후 P단에서 **단풍 → 정보**를 열고 앱 버전을 확인하세요. 이 안내서는 `danpung-1.0.4-r6`, 관리 앱 `v87`, 패키지 `1.0.4.6` 기준입니다. 같은 버전의 시험본과 정식판은 [설치 ZIP 이름과 SHA-256](PUBLIC_RELEASE_KO.md)으로 구분합니다.
+정차 후 P단에서 **단풍 → 정보**를 열고 앱 버전을 확인하세요. 이 안내서는 `danpung-1.0.5-r9`, 관리 앱 `v99`, 패키지 `1.0.5.9` 기준입니다. 같은 버전의 시험본과 정식판은 [설치 ZIP 이름과 SHA-256](PUBLIC_RELEASE_KO.md)으로 구분합니다.
 
 | 하고 싶은 일 | 관리 앱에서 찾을 곳 | 적용 대상 |
 |---|---|---|
+| 안내나 경보의 첫 소리가 잘릴 때 | [공통 설정 → 안내·경보 첫 소리 보정](#prompt-audio) | Android Auto와 CarPlay · 자동 |
+| 지도 조작부로 항목 이동과 선택 | [공통 설정 → 지도 노브](#map-knob) | Android Auto와 무선 CarPlay · 기본 꺼짐 |
+| 주차 중 영상과 소리의 시차 줄이기 | [Android Auto → 주차 중 영상 싱크](#parked-sync) | 정차·P단에서 휴대전화가 요청할 때 |
 | 공조를 켜거나 끄기 | [공통 설정 → 공조](#shared-climate) | AA 공조와 CarPlay 공조·테마 |
 | 순정 분할에서 AA 공조를 표시하기 | [Android Auto → 분할 화면 공조 강제 요청](#factory-split) | 와이드 차량 |
 | 영상 크기와 공조 연결 확인하기 | [진단 → 이번 연결의 적용 결과](#session-features) | Android Auto와 CarPlay |
@@ -27,15 +30,17 @@
 
 ## 첫 실행과 새 기능
 
-![1.0.3에서 1.0.4의 변경점과 아래쪽의 다시 열지 않기, 닫기 버튼](images/new.png)
+![1.0.4에서 1.0.5의 변경점과 아래쪽의 다시 열지 않기, 닫기 버튼](images/new.png)
 
-**1.0.3 → 1.0.4**에서 달라진 내용을 안내합니다. 시험판의 빌드 번호가 바뀌어도 비교 범위는 두 정식 버전 사이입니다. 같은 번호의 시험판에서 확인했던 내용도 정식판으로 확인되면 다시 표시됩니다.
+**1.0.4 → 1.0.5**에서 달라진 내용을 안내합니다. 시험판의 빌드 번호가 바뀌어도 비교 범위는 두 정식 버전 사이입니다. 같은 번호의 시험판에서 확인했던 내용도 정식판으로 확인되면 다시 표시됩니다.
 
 - **닫기**는 오른쪽에 색으로 강조한 버튼입니다. 이번만 닫고 다음에 앱을 열면 다시 표시합니다.
 - **다시 열지 않기**는 왼쪽 버튼입니다. 이 버튼을 눌러야 현재 버전을 저장합니다. 다음 시험판이나 새 릴리스를 설치하면 다시 표시합니다.
-- **정보 → 새 기능 다시 보기**에서 언제든 다시 읽을 수 있습니다. 이미 확인한 버전은 **닫기**만 보입니다. 확인 여부는 **정보**의 **새 기능 확인 버전**에서 확인합니다.
+- **정보 → 새 기능과 수정 사항**에서 언제든 다시 읽을 수 있습니다. 이미 확인한 버전은 **닫기**만 보입니다. 확인 여부는 **정보**의 **새 기능 확인 버전**에서 확인합니다.
 
-첫 화면은 [업데이트 전에 기록을 옮기는 방법](images/new.png)을 안내합니다. 위로 밀면 [CarPlay 음악 음량](images/new-volume.png), [회전 안내 거리](images/new-changes.png), [추천 차선](images/new-diagnostics.png), [오류 기록과 알림](images/new-logs.png) 순서로 읽을 수 있습니다.
+첫 화면에서 [설치 전 확인](images/new.png)을 읽은 뒤 위로 밀면 [영상 싱크와 안내음](images/new-volume.png), [메뉴 표시와 테마](images/new-changes.png), [공조와 차선](images/new-diagnostics.png), [기기 전환과 설치 파일 확인](images/new-logs.png)이 차례로 보입니다. [새 기능 5개와 수정 사항 7개](CHANGELOG_KO.md#release-105r9)를 한꺼번에 볼 수도 있습니다.
+
+메뉴에서 **빨간 N 또는 NEW**는 새 기능, **파란 M 또는 MOD**는 수정된 기능입니다. 한 탭에 두 종류가 함께 있으면 새 기능을 먼저 표시합니다.
 
 [언어 선택](images/language.png) · **KO** 또는 **EN**을 눌러 표시 언어를 바꿉니다. 처음에는 차량 언어가 한국어이면 한국어, 그 밖에는 영어로 열립니다. 언어 선택은 저장되며 공조 배치·안내 방향·진단 코드는 그대로 유지됩니다.
 
@@ -45,7 +50,7 @@
 
 ### Native 설치 후 확인할 사항
 
-상단에서 **정식판 · 1.0.4-r6**와 **일반 모드**를 구분해 확인하세요. **진단 → LivePatch**에서 버전 줄을 누르면 [설치 상세 정보](images/install-detail.png)를 볼 수 있습니다. [무선 연결 확인표](CONNECTION_CHECK_KO.md)
+상단에서 **정식판 · 1.0.5-r9**와 **일반 모드**를 구분해 확인하세요. **진단 → LivePatch**에서 버전 줄을 누르면 [설치 상세 정보](images/install-detail.png)를 볼 수 있습니다. [무선 연결 확인표](CONNECTION_CHECK_KO.md)
 
 | 설치 또는 설정 변경 | 도착·터널 보정 | AA 길안내 필터와 차선 |
 |---|---|---|
@@ -56,8 +61,8 @@
 
 **공통 공조는 처음에 켜져 있습니다.** 일반·개발 모드에서 [같은 스위치](#shared-climate)로 AA 공조와 CarPlay 공조·테마를 조절합니다. 이전에 저장한 공통 공조 선택이 있으면 업데이트 후에도 유지됩니다. AA 6.1 요청, 무선 CarPlay 연결 안정화, 블루투스 관리 방식은 그대로입니다. 공조를 꺼도 버튼 배치와 내 프리셋은 보존합니다.
 
-- **정식판 첫 설치**에서 순정 경고 막대 우선은 켜집니다. 시동 안내 자동 확인, 상시 기록, AA 분할 공조, 길안내 집중 모드, 차량 앱 데모는 꺼져 있습니다. [자동 오류 기록](#기록)은 계속 동작합니다.
-- **시험판에서 업데이트**하면 기존 도착·터널 보정이 켜져 있을 수 있습니다. 같은 `1.0.4.6` 시험판에서 전환했다면 [패치 다시 빌드](INSTALL_AND_SAFEMODE_KO.md#72-패치-다시-빌드-복구)도 확인하세요.
+- **정식판 첫 설치**에서 순정 경고 막대 우선은 켜집니다. 시동 안내 자동 확인, 상시 기록, AA 분할 공조, 지도 노브, 길안내 집중 모드, 차량 앱 데모는 꺼져 있습니다. [자동 오류 기록](#기록)은 계속 동작합니다.
+- **시험판에서 업데이트**하면 기존 도착·터널 보정이 켜져 있을 수 있습니다. 같은 `1.0.5.9` 시험판에서 전환했다면 [패치 다시 빌드](INSTALL_AND_SAFEMODE_KO.md#72-패치-다시-빌드-복구)도 확인하세요.
 - [**일반 모드로 전환**](images/mode-switch.png)하면 CarPlay 독 위치는 자동, 프레임은 60 FPS로 돌아갑니다. 공조와 테마가 함께 적용된 S2에서는 좌측 독을 요청합니다.
 
 앱 화면은 정식판 APK 리소스와 같은 버전의 코드에 예시 상태를 넣어 PC에서 그렸습니다. 차선 추정, 도착·터널 보정이 켜진 예시도 있습니다. 차량 상태, 여유 공간, 오류 건수, 커밋 표시는 설명용입니다. 실제 공조 사진은 이전 실차 화면입니다.
@@ -115,7 +120,7 @@
 | 왼쪽 메뉴 | 위에서 아래로 찾을 항목 |
 |---|---|
 | [기록](#기록) · Logs | 기록 상태, AA 차선, 미저장, 여유 공간, 시작과 종료, USB 저장, 미저장 삭제, 증상 표시 |
-| [공통 설정](#공통-설정) · General | 공조, 미디어 · 오디오, 스마트 공조, 화면 테마, 순정 경고와 근접 안내, 안내 보정, 시동 시 안내, 근접 안내 전환 거리, 거리 표시 |
+| [공통 설정](#공통-설정) · General | 공조, 지도 노브, 미디어 · 오디오, 안내·경보 첫 소리 보정, 스마트 공조, 화면 테마, 순정 경고와 근접 안내, 안내 보정, 시동 시 안내, 근접 안내 전환 거리, 거리 표시 |
 | [CarPlay](#carplay) | 연결 상태, 차량 앱 데모, 화면 배율, 내비 안내음, CarPlay 공조 요소 편집 |
 | [Android Auto](#android-auto) | 순정 분할 화면, 무선 오디오, 화면 밀도, 계기판·HUD 차선 안내, 회전교차로 진행 방향, 공조 레일 |
 | [진단](#진단) · Diagnostics | 이번 연결의 적용 결과, 연결 복귀, 좌석·공조 버튼, 동글과 드라이버, 무결성, LivePatch 상세 정보와 복구 |
@@ -176,7 +181,7 @@
 
 ### 공통 설정
 
-![공통 설정의 공조 스위치와 스마트 버튼 외기 전환 기준](images/guide-media.png)
+![공통 설정의 공조 스위치와 지도 노브](images/guide-general.png)
 
 <a id="shared-climate"></a>
 
@@ -202,7 +207,27 @@
 
 [AA의 내 프리셋](images/auto-presets.png)과 [CarPlay의 내 프리셋](images/carplay-climate.png)은 각각 세 칸씩 있습니다. 오른쪽 **저장**으로 현재 편집값을 보관하고, 왼쪽 **내 프리셋 1~3**을 눌러 불러옵니다. 저장한 배치를 실제로 쓰려면 AA는 **배치 적용**, CarPlay는 **다음 연결에 적용**을 누른 뒤 다시 연결하세요.
 
+<a id="map-knob"></a>
+
+#### 지도 노브로 포커스 이동·선택
+
+1. 순정 설정에서 지도 확대·축소에 배정된 조작부를 확인하세요. 전원·음량과 튠의 역할을 바꾼 차량에서도 **지도에 배정된 쪽**을 씁니다.
+2. 정차 후 **공통 설정 → 지도 노브 · AA / 무선 CarPlay → 포커스 이동·선택**을 [켭니다](images/guide-knob-on.png). [처음에는 꺼져 있습니다](images/guide-knob.png). 휴대전화를 다시 연결하세요.
+3. Android Auto 또는 무선 CarPlay에서 돌리거나 위아래로 움직여 항목을 옮기고 짧게 눌러 선택합니다. 전원과 음량은 그대로입니다. 무선 CarPlay에서 반응이 없으면 다음 시동 후 확인하세요.
+
+<a id="prompt-audio"></a>
+
+#### 안내·경보 첫 소리 보정
+
+![공통 설정에 표시되는 안내·경보 첫 소리 보정](images/guide-prompt.png)
+
+Android Auto와 CarPlay에서 안내나 경보의 첫 소리가 잘리는 현상을 줄이기 위해 짧은 버퍼를 자동으로 적용합니다. 이어지는 안내와 음악에 섞인 소리에는 적용하지 않습니다. 별도로 켜거나 길이를 조절할 필요가 없습니다.
+
+안내 사이에 소리가 끊겼다가 새 경보가 시작되면 다시 보정합니다. 첫 음절이 여전히 들리지 않으면 정차 후 연결 방식, 지도 앱, 시각, 단독 안내인지 음악과 함께 들렸는지 적고 [기록을 저장](#기록)하세요. Android Auto의 **무선 오디오 → 오디오 버퍼**는 무선 음악 끊김을 조절하는 별도 설정입니다.
+
 #### 미디어와 화면 테마
+
+[공통 설정 → 미디어 · 오디오](images/guide-media.png)에서 자동 재생과 팝업을 설정합니다.
 
 - **연결 시 음악 자동 재생**은 기본으로 켜집니다. 무선 연결이나 전환을 마쳤을 때 음악이 재생 중이 아니면 재생을 요청합니다.
 - **자동 곡 전환 시 계기판/HUD 팝업**을 켜면 곡이 끝나 다음 곡으로 넘어갈 때도 곡명을 표시합니다. 직접 바꾼 곡은 별도로 처리합니다.
@@ -356,6 +381,8 @@ Android Auto의 다음 안내가 목적지이면 이 스위치와 관계없이 H
 
 #### CarPlay 내비 앱의 안내 음량
 
+무선 CarPlay 전체 화면의 차량 앱에서 안내 음량을 조절하면 마지막 값이 이 차량에 저장됩니다. 휴대전화를 바꾸거나 재시동해도 단풍의 안내음 상한 안에서 복원합니다. 음악과 섞여 들어오는 안내음에는 따로 적용할 수 없습니다. 이 값과 관리 앱의 **내비 안내음** 감쇠 설정은 별개입니다.
+
 단풍은 유선·무선 CarPlay의 내비 안내음을 자동으로 보정합니다. 안내가 나올 때 차량 음량 노브를 돌려 화면에서 선택된 음량 종류와 실제로 바뀌는 소리를 함께 확인하세요. 문제가 남으면 정차 중 아래 순서로 비교합니다.
 
 1. 정차한 상태에서 단풍 앱의 **기록 → 시작**을 누릅니다. iPhone 내비 앱의 음성 안내가 켜져 있는지 확인합니다.
@@ -388,6 +415,12 @@ Android Auto의 다음 안내가 목적지이면 이 스위치와 관계없이 H
 - 휴대전화가 실제 추천 차선을 보내면 AA의 추천이 우선합니다. 순정 내비에서 유효한 차선 정보를 받지 못한 구간에는 순정 차선이 보이지 않을 수 있습니다. 길안내가 없을 때는 기존 나침반 화면을 유지합니다.
 - 같은 그림과 거리는 반복 전송을 줄입니다. 목적지를 바꾼 뒤에도 같은 구간의 순정 거리 갱신이 이어지면 새 경로에 맞춰 다시 추천합니다. [정차·재출발과 안내 전환 조건](technical/guidance-rendering.md#stock-lanes)
 - **회전교차로 진행 방향**을 **자동**으로 두면 AA에서 받은 방향을 먼저 사용합니다. 방향이 없을 때 호주 지역 차량은 시계 방향, 나머지는 반시계 방향입니다. **반시계** 또는 **시계**로 고정할 수 있습니다. 앱 언어와는 무관합니다.
+
+<a id="parked-sync"></a>
+
+#### 주차 중 영상 싱크
+
+[Android Auto → 주차 중 영상 싱크](images/auto-sync.png)에서 적용 조건을 확인하세요. 정차·P단에서 휴대전화가 동기화를 요청하면 소리보다 앞선 영상을 자동으로 늦춥니다. 요청이 없으면 기존 방식으로 재생합니다. 앱과 휴대전화가 허용한 범위를 벗어난 시차는 남을 수 있습니다. 영상 재생 지원 여부도 앱과 휴대전화에 따라 다릅니다.
 
 #### 연결과 공조 레일
 
@@ -490,6 +523,8 @@ Android Auto의 다음 안내가 목적지이면 이 스위치와 관계없이 H
 
 #### 패치 적용 수와 파일 상태가 다를 때
 
+NEMESIS 1.18이 변경 없는 CarPlayUtils를 건너뛰면 원본과 대조합니다. 일치할 때만 ‘순정 유지’로 표시합니다. 다른 파일에서 미확인이나 차이가 보이면 아래 절차를 따르세요.
+
 ![적용 확인 13개, 미확인 8개와 그 안의 9개 파일 내용이 일치하는 예시](images/diag-integrity-gap.png)
 
 **진단 → 무결성**에서 **적용 확인**과 **파일별 결과**를 함께 봅니다. 예를 들어 `13/21`은 8개 대상에서 적용을 확인하지 못했다는 뜻입니다. 차량 설정 한 묶음에 파일 두 개가 있어 비교한 파일은 9개일 수 있습니다.
@@ -507,6 +542,7 @@ Android Auto의 다음 안내가 목적지이면 이 스위치와 관계없이 H
     - `wifi.backend` 값으로 연결 방식을 구분합니다. `builtin`은 내장 Wi-Fi, `usb-wlan0`은 순정 무선 기능을 사용하는 USB, `grt`는 GRT, `external-usb`는 그 밖의 외장 AP입니다.
     - `wifi.wlan0_drv`와 `wifi.ap_drv`는 드라이버 이름, `wifi.ap_if`는 무선 접속점의 인터페이스 이름입니다.
     - `wifi.eth_clash`가 1이면 유선과 무선 인터페이스가 같은 대역을 사용합니다. 0이면 충돌 없음, −1이면 판정 보류입니다.
+- **진단 → LivePatch**에서 JMK Wi-Fi 설치 또는 HMG-API 제거 시의 순서와 안전 모드 확인 방법을 읽을 수 있습니다.
 - **무결성**의 상세 결과에서 같은 파일을 사용하는 다른 패키지와 NEMESIS의 설치 이력도 확인할 수 있습니다.
   - **LivePatch**는 NEMESIS LivePatch 래퍼, 안전 모드 여부, 마운트·권한 적용 개수를 출력합니다.
 - **LivePatch**의 적용 수와 점검 상태를 함께 확인하세요. [설치 상세 정보](images/install-detail.png)의 버전, 정식판·시험판과 제품 커밋으로 설치본을 구별합니다.
@@ -521,7 +557,7 @@ Android Auto의 다음 안내가 목적지이면 이 스위치와 관계없이 H
 
 - **상시 기록**(`log=off`, 기본 꺼짐)을 켜면 부팅할 때마다 자동으로 기본·상세 진단과 `climprobe v=1`을 함께 기록합니다. 머리글에 “상시 기록 중”으로 표시됩니다.
 - **기본값 복원**을 누르면 공통 공조는 켜지고 AA 분할 공조는 꺼집니다. AA 화면 밀도는 전체 화면 216, 분할 화면 자동, 오디오 버퍼는 기본, 스마트 버튼 외기 전환 온도는 18°C로 돌아갑니다. 내 프리셋은 보존됩니다.
-- **기본값 복원** 후 도착·터널 보정과 AA 차선은 꺼지고, 순정 경고 막대 우선은 켜집니다. 길안내 필터는 **기본 프리셋 2**로 돌아갑니다. 사용자 프리셋 파일은 유지됩니다.
+- **기본값 복원** 후 지도 노브, 도착·터널 보정과 AA 차선은 꺼지고, 순정 경고 막대 우선은 켜집니다. 길안내 필터는 **기본 프리셋 2**로 돌아갑니다. 사용자 프리셋 파일은 유지됩니다.
 - **미저장 기록 삭제**는 일반 기록과 오류 기록을 함께 지웁니다. 필요한 기록은 먼저 **USB 저장**으로 보관하세요.
 - **USB에서 개발 모드 켜기**는 개발 진단용입니다. 일반 사용에는 필요하지 않습니다.
 
@@ -537,9 +573,9 @@ Android Auto의 다음 안내가 목적지이면 이 스위치와 관계없이 H
 
 ### 정보
 
-![새 기능 확인 버전 1.0.4-r6와 새 기능 다시 보기 버튼](images/about-seen.png)
+![새 기능 확인 버전 1.0.5-r9와 새 기능과 수정 사항 버튼](images/about-seen.png)
 
-**관리 앱 1.0.4-r6 (v87)** 아래에 확인한 버전이 표시됩니다. **다시 열지 않기**를 누르기 전에는 [확인 기록 없음](images/about.png) 또는 이전 버전이 보입니다. **새 기능 다시 보기**를 누르면 [1.0.3과 1.0.4의 비교](#첫-실행과-새-기능)가 다시 열립니다.
+**관리 앱 1.0.5-r9 (v99)** 아래에 확인한 버전이 표시됩니다. **다시 열지 않기**를 누르기 전에는 [확인 기록 없음](images/about.png) 또는 이전 버전이 보입니다. **새 기능과 수정 사항**를 누르면 [1.0.4와 1.0.5의 비교](#첫-실행과-새-기능)가 다시 열립니다.
 
 <a id="app-update"></a>
 
@@ -576,7 +612,12 @@ Android Auto의 다음 안내가 목적지이면 이 스위치와 관계없이 H
 | 새 기능 | [1920×720](images/new.png) | [1280×720](images/mid-new.png) | [800×480](images/compact-new.png) |
 | 기록 | [1920×720](images/record.png) | [1280×720](images/mid-record.png) | [800×480](images/compact-record.png) |
 | 미저장 오류 | [1920×720](images/record-errors.png) | [1280×720](images/mid-record-errors.png) | [800×480](images/compact-record-errors.png) |
-| 공통 공조·스마트 버튼 | [1920×720](images/guide-media.png) | [1280×720](images/mid-guide-media.png) | [800×480](images/compact-guide-media.png) |
+| 공통 공조 | [1920×720](images/guide-general.png) | [1280×720](images/mid-guide-general.png) | [800×480](images/compact-guide-general.png) |
+| 지도 노브 꺼짐 | [1920×720](images/guide-knob.png) | [1280×720](images/mid-guide-knob.png) | [800×480](images/compact-guide-knob.png) |
+| 지도 노브 켜짐 | [1920×720](images/guide-knob-on.png) | [1280×720](images/mid-guide-knob-on.png) | [800×480](images/compact-guide-knob-on.png) |
+| 안내·경보 첫 소리 보정과 스마트 공조 | [1920×720](images/guide-prompt.png) | [1280×720](images/mid-guide-prompt.png) | [800×480](images/compact-guide-prompt.png) |
+| 미디어와 길안내 집중 모드 | [1920×720](images/guide-media.png) | [1280×720](images/mid-guide-media.png) | [800×480](images/compact-guide-media.png) |
+| 주차 중 영상 싱크 | [1920×720](images/auto-sync.png) | [1280×720](images/mid-auto-sync.png) | [800×480](images/compact-auto-sync.png) |
 | 도착·터널 보정 | [1920×720](images/guide-adjust.png) | [1280×720](images/mid-guide-adjust.png) | [800×480](images/compact-guide-adjust.png) |
 | 주간의 Android Auto 설정 | [1920×720](images/day-auto.png) | [1280×720](images/day-mid-auto.png) | [800×480](images/day-compact-auto.png) |
 | 필터·시동 안내 | [1920×720](images/guide-filters.png) | [1280×720](images/mid-guide-filters.png) | [800×480](images/compact-guide-filters.png) |
@@ -596,8 +637,11 @@ Android Auto의 다음 안내가 목적지이면 이 스위치와 관계없이 H
 
 | 한국어 | 영어 메뉴 |
 |---|---|
-| 새 기능 → 다시 열지 않기 / 닫기 | [What’s new → Don’t show again / Close](images/en-mid-new.png) |
-| 공통 설정 → 공조 | General → Climate |
+| 새 기능과 수정 사항 → 다시 열지 않기 / 닫기 | [What’s new and fixed → Don’t show again / Close](images/en-mid-new.png) |
+| 공통 설정 → 공조 | [General → Climate](images/en-mid-guide-general.png) |
+| 지도 노브 · 꺼짐과 켜짐 | [Map knob](images/en-mid-guide-knob.png) → [Move focus and select](images/en-mid-guide-knob-on.png) |
+| 안내·경보 첫 소리 보정 | [Navigation prompts and alerts](images/en-mid-guide-prompt.png) |
+| 주차 중 영상 싱크 | [Parked video sync](images/en-mid-auto-sync.png) |
 | 공통 설정 → 스마트 공조 | General → Smart climate · Android Auto / CarPlay |
 | Android Auto → 분할 화면 공조 강제 요청 | Android Auto → Force split-screen climate request |
 | CarPlay → 차량 앱 · 아이오닉 5 테크 데모 | CarPlay → Vehicle app · IONIQ 5 tech demo |

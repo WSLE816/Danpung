@@ -133,12 +133,12 @@
       "target": "/system/lib/libautoreceiver_infobank.so",
       "stop": "com.google.android.projection.sink,com.daudio.app.dipo",
       "stock_md5": "dbfe7bd2e36152a50f97fed612cf6326",
-      "out_md5": "0db5695964ff465632d7695e53395d3d",
+      "out_md5": "0cd7352012f44f32e7863c8274a90678",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
       "native_recipe": "aa-receiver",
-      "output_sha256": "39919fbf4efe68dad26e2641ad7393e2d4c50d3d553777f6dda7c0ea7d81a1ca"
+      "output_sha256": "9c56071384d4c7adff4e439a8c9848fad2162f71a6ec7daf9ced7b6db3576231"
     },
     {
       "index": 2,
@@ -193,11 +193,11 @@
       "target": "/system/app/HKMC_GPM.odex",
       "stop": "com.google.android.projection.sink",
       "stock_md5": "24889def8c0cd3a081140ca44b0eec73",
-      "out_md5": "23296c9dbc0c1c5677481e352d67653b",
+      "out_md5": "7d288ebc277f9736b1315b80f8c2b617",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "f39b2e27d61df1280f30035a995957569ab3532845c9b3f0febdfe0a04c63110"
+      "output_sha256": "b1d1058d4f69aa0331453411750d50b0987c350ef1340808b3065bb2ae08ac45"
     },
     {
       "index": 6,
@@ -207,11 +207,11 @@
       "target": "/system/app/HKMC_DiPO.odex",
       "stop": "com.daudio.app.dipo",
       "stock_md5": "4f7cd19e3be8889edd58c047374748c2",
-      "out_md5": "ac72999fc0ad75a306cd3412df04dd33",
+      "out_md5": "c3c4381180a7ef815a84728c6d4099fe",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "6bcc8dc2532b8fe9dc11f347a88ecc8a523710012f0c9ac5dd98af31444b6787"
+      "output_sha256": "6da1f34d4f105102406e7497e10908eff05cd168107a483efbb4162bd16efe64"
     },
     {
       "index": 7,
@@ -221,11 +221,11 @@
       "target": "/system/app/HKMC_Navi_ExSL.odex",
       "stop": "com.mnsoft.navi",
       "stock_md5": "8b0ec52f5cc5914f4aba53d1d7800c32",
-      "out_md5": "59923790e3e3e046d06bb9ed3bc17990",
+      "out_md5": "b0cd57e573f38d59b3a24e56cb4005d0",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "55d647025d98e7b900a87840bb26409ab7ce527642b7d2496101b31685faca2a"
+      "output_sha256": "5e39caec81784e5ab7c9a9968eb906666ccd68ac7c9b1e81ec3872252ce4d5c9"
     },
     {
       "index": 8,
@@ -235,11 +235,11 @@
       "target": "/system/app/Iap2ServerApp.odex",
       "stop": "com.tcc.iap2server",
       "stock_md5": "a672fd0e0070414f2eb70a2807117a6f",
-      "out_md5": "ae593c8e405336d43f45e1d633b382bc",
+      "out_md5": "0fd2ff908a9c521a6f02f648cebee41c",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "3d50d7acf0abbd6d86de7d37cc73f3b8feba6404584c3cadb5ba9a2907eb70b7"
+      "output_sha256": "c1d86f5f994154c8764825d3709e8d3f895057835190d3b50bcfe709a2e0a06f"
     },
     {
       "index": 9,
@@ -249,11 +249,11 @@
       "target": "/system/app/PhoneProjection.odex",
       "stop": "com.daudio.app.phoneprojection",
       "stock_md5": "05894855ed1d75c1d9886bb96a494db6",
-      "out_md5": "30d1650cc1c72f391fc4ddad1cf5d8c9",
+      "out_md5": "b43b3930ff17198cb5950a572b38241c",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "398d019c1198afdb24cd3a18244966c13d597afe0232e1401bb8140c1f0086ef"
+      "output_sha256": "01a80008167db0e6f88548f4eb27e9173e31b91a5de65246768e4b770efc528e"
     },
     {
       "index": 10,
@@ -277,11 +277,11 @@
       "target": "/system/app/HKMC_BtSettings.odex",
       "stop": "com.android.btsettings",
       "stock_md5": "8f8ab17a340a151f27449de50f218764",
-      "out_md5": "f4e4b7f721b7c6f4cc75fa739092626b",
+      "out_md5": "4f47c11b889b376f9b4a616f72c55a94",
       "pkg_delta": null,
       "delta_sha256": null,
       "optional": false,
-      "output_sha256": "c7e69f45593525c88737d5140e7fe845394f1c49a74d7016a2aed4e2231f6513"
+      "output_sha256": "2a698389a660d5070df6026c26bbb26ecf0a89d71af66acce38d65272f55bc57"
     },
     {
       "index": 12,

@@ -130,7 +130,7 @@ pub unsafe extern "C" fn dispatch(
 }
 
 pub extern "C" fn nav_result(kind: i32, original: i32, high: i32) -> i32 {
-    if kind == 0x8008 && original == -253 && high != 0 {
+    if matches!(kind,0x8008|0x8009) && original == -253 && high != 0 {
         0
     } else {
         original
@@ -435,11 +435,11 @@ mod tests {
     #[test]
     fn navigation_and_sink_results_are_distinct() {
         for high in [0, 1, -1] {
-            for kind in [0x8006, 0x8008, 0x8014, 0x8015, 0xffff] {
+            for kind in [0x8006, 0x8008, 0x8009, 0x800a, 0x8014, 0x8015, 0xffff] {
                 assert_eq!(nav_result(kind, 17, high), 17);
                 assert_eq!(
                     nav_result(kind, -253, high),
-                    if kind == 0x8008 && high != 0 { 0 } else { -253 }
+                    if matches!(kind,0x8008|0x8009) && high != 0 { 0 } else { -253 }
                 );
             }
             assert_eq!(sink_result(0x8008, high), -253);

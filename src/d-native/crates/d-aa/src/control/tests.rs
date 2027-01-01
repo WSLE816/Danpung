@@ -44,6 +44,49 @@ fn layout_slots_and_combined_seats() {
     assert!(Layout::new(&[0, 0, 0, 2, 0]).is_none());
 }
 
+// Decode the actual field on the wire. The editor side mask cannot tell us
+// whether the encoder requested a fixed passenger rail or left it unaligned.
+#[test]
+#[allow(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+fn fixed_rails_are_not_balanced_by_the_phone() {
+    let caps = Session {
+        enabled: 0x3ffff,
+        limits: Limits { steps: 0x1fff, vent: 0 },
+    };
+    for (raw, sides) in [
+        ("v2:compact:SMART_SEAT_DRV,STEER_HEAT:SMART_SEAT_PASS,DUAL,AC", &[2, 2, 3, 3, 3][..]),
+        ("v2:compact:SMART_SEAT_DRV,STEER_HEAT:AC,DUAL,SMART_SEAT_PASS", &[2, 2, 3, 3, 3]),
+        ("v2:stepper:-:HEAT_PASS,VENT_PASS,AC,DUAL,HEAT_RR", &[3, 3, 3, 3]),
+        ("v2:compact:HEAT_DRV,VENT_DRV:VENT_PASS,HEAT_PASS", &[2, 3]),
+        ("v2:compact:AC:-", &[2]),
+        ("v2:stepper:-:TEMP_PASS", &[3]),
+    ] {
+        let spec = d_climate_wire::aa_layout::Spec::parse(raw).unwrap();
+        let layout = Layout::new(spec.words()).unwrap();
+        let mut buf = [0u8; discovery::MAX_ENTRY];
+        let mut w = Writer::new(&mut buf);
+        discovery::write(&mut w, 1, &layout, caps).unwrap();
+        let group = w.finish().unwrap();
+        assert_eq!(group[..2], [8, 1]);
+        let mut rest = &group[2..];
+        for expected in sides {
+            assert_eq!(rest[0], 0x12);
+            let n = usize::from(rest[1]);
+            assert!((2..128).contains(&n));
+            let (control, next) = rest[2..].split_at(n);
+            assert_eq!(&control[n-2..], &[0x30, *expected], "{raw}");
+            rest = next;
+        }
+        assert!(rest.is_empty());
+        for op in [13, 0x8007] {
+            let mut packet = [0u8; discovery::MAX_ENTRY];
+            let mut w = Writer::new(&mut packet);
+            discovery::write(&mut w, op, &layout, caps).unwrap();
+            assert!(w.finish().unwrap().windows(group.len()).any(|v| v == group));
+        }
+    }
+}
+
 #[test]
 fn descriptors_fit_and_fail_closed_on_short_buffers() {
     let mut spec = std::vec![0, 0, 15, 1];

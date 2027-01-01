@@ -8,7 +8,6 @@ import java.lang.reflect.Method;
 /** Match DCore's NEMESIS storage check. Never launch a program via the alias. */
 final class NemesisApps {
     private static final String APPS = "/data/nemesis/apps";
-    private static final String MOVED = "/data/nemesis/storage/apps";
     static final String HELPER = APPS + "/danpung/bin/DCore";
 
     private NemesisApps() { }
@@ -26,12 +25,7 @@ final class NemesisApps {
     }
 
     static String physical(String path, String root, String link, String canonical) {
-        if (!path.startsWith(APPS + "/") || path.contains("/../") || path.contains("/./")
-                || path.endsWith("/..") || path.endsWith("/.")) return null;
-        if (APPS.equals(root) && link == null) return path.equals(canonical) ? path : null;
-        if (!MOVED.equals(root) || !MOVED.equals(link)) return null;
-        String target = MOVED + path.substring(APPS.length());
-        return target.equals(canonical) ? target : null;
+        return ProviderCore.query(421,0,0,0,path,root,link,canonical) ? canonical : null;
     }
 
     static File resolve(File path) throws IOException {

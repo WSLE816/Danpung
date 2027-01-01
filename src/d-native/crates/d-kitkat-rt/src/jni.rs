@@ -145,6 +145,7 @@ pub unsafe fn static_boolean(
 }
 
 pub type ByteArray<'call> = PrimitiveArray<'call, u8>;
+pub type CharArray<'call> = PrimitiveArray<'call, u16>;
 pub type IntArray<'call> = PrimitiveArray<'call, i32>;
 
 /// Borrow one incoming argument. Region calls copy the requested elements.
@@ -169,6 +170,17 @@ impl<'call> ByteArray<'call> {
     }
 }
 
+impl<'call> CharArray<'call> {
+    /// # Safety
+    /// env is this thread's JNIEnv. array must be a live char[] argument of
+    /// this JNI entry for the entire borrow, not a temporary of a nested frame.
+    pub unsafe fn open(env: &'call JniEnv, array: *mut c_void) -> Result<Self, JniError> {
+        // SAFETY: this entry owns the char[] and the supplied environment.
+        let table = unsafe { EnvTable::open(*env) }?;
+        Self::from_argument(env, array, table, table.get_char()?, table.set_char()?)
+    }
+}
+
 impl<'call> IntArray<'call> {
     /// # Safety
     /// env is this thread's JNIEnv. array must be a live int[] argument of
@@ -181,7 +193,9 @@ impl<'call> IntArray<'call> {
 }
 
 impl<'call, T> PrimitiveArray<'call, T> {
-    // Only the two typed constructors above pair the argument with its own accessors.
+    // Only the typed constructors above pair the argument with its own accessors.
+    // Share argument setup across ARM callers of the same array type.
+    #[inline(never)]
     fn from_argument(
         env: &'call JniEnv,
         array: *mut c_void,
@@ -358,6 +372,35 @@ impl JniLocalFrameGuard<'_> {
             pop,
             _thread: PhantomData,
         })
+    }
+
+    /// Copy one bounded string without modified UTF-8 conversion or pinning.
+    /// Reject oversized input before requesting any code units.
+    ///
+    /// # Safety
+    /// The current JNI call must own `text` as a live jstring argument.
+    pub unsafe fn string_units<'a>(
+        &self,
+        text: *mut c_void,
+        target: &'a mut [u16],
+    ) -> Result<&'a [u16], JniError> {
+        if text.is_null() {
+            return Err(JniError);
+        }
+        self.state.ready()?;
+        let length = self.table.string_len()?;
+        // SAFETY: caller supplies a live string in this thread's JNI frame.
+        let n = unsafe { length(self.state.env, text) };
+        self.state.complete()?;
+        let dst = target.get_mut(..n as usize).ok_or(JniError)?;
+        if n > 0 {
+            let get = self.table.string_region()?;
+            // SAFETY: the immutable source has exactly n UTF-16 code units.
+            // GetStringRegion does not append a terminator.
+            unsafe { get(self.state.env, text, 0, n, dst.as_mut_ptr()) };
+            self.state.complete()?;
+        }
+        Ok(dst)
     }
 
     /// Keep any exception from the original receiver for its owner.

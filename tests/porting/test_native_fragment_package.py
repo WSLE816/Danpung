@@ -162,7 +162,7 @@ class AaReceiverV2Test(unittest.TestCase):
                         self.assertEqual(apply_lpd(before, delta), data)
                         self.assertEqual(stock.read_bytes(), before)
                         footer = struct.unpack_from("<8sII8sii", data, len(data) - 32)
-                        self.assertEqual(footer[:4], (b"DPTRMP02", 2, 3, b"DAA097r3"))
+                        self.assertEqual(footer[:4], (b"DPTRMP02", 2, 3, b"DAA105i9"))
                         bad = work / "damaged"
                         bad.write_bytes(data[:-32] + bytes(32))
                         apply(bad, retry, ok=False)

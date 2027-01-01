@@ -52,12 +52,24 @@ def sentences() -> list[str]:
         close()
         found.extend(choices)
     found.extend(re.findall(r'(?:why=|return )"((?:details|publish) silent \d+)"', OWNER))
+    # cp_peer.rs now selects these reason numbers at runtime. Keep all
+    # pre-migration numbers in the USB compatibility check as well.
+    found.append("wireless end unavailable; retry scheduled")
+    found.append("run silent register")  # the native diagnostic also suppresses repeats
+    for kind, limit in (("details", 13), ("publish", 24), ("connect", 6)):
+        found.extend(f"{kind} silent {reason}" for reason in range(1, limit + 1))
+    # The reporter uses a numeric Rust schema. Run the product and include its
+    # output in the same uniqueness, privacy and actual USB recorder checks.
+    with tempfile.TemporaryDirectory() as work:
+        stop_rows(Path(work), reports=found)
     return sorted(set(found))
 
 
-def stop_rows(work: Path) -> list[str]:
+def stop_rows(work: Path, *, reports: list[str] | None = None) -> list[str]:
     """제품 소유자로 종료 상황을 재생하고 실제로 남긴 cpstop 줄을 돌려준다."""
     from tests.core import test_dipo_owner as owner
+    from tools.build import ensure_wireless_host
+    ensure_wireless_host()
     sources = [ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java", owner.OWNER_SRC,
                owner.DELETE_SRC, Path(__file__).with_name("StopReasonTest.java")]
     for name, text in {**owner.STUBS, "com/ev6/cpwl/OwnerRegressionSuite.java": owner.TEST_MAIN_JAVA}.items():
@@ -66,10 +78,15 @@ def stop_rows(work: Path) -> list[str]:
         path.write_text(text, encoding="utf-8", newline="\n")
         sources.append(path)
     subprocess.run(["javac", "-nowarn", "-encoding", "UTF-8", "-d", work / "classes", *sources], check=True, timeout=120)
-    run = subprocess.run(["java", "-cp", work / "classes", "com.ev6.cpwl.StopReasonTest"],
+    run = subprocess.run(["java", "-Xcheck:jni", "-cp", work / "classes", "com.ev6.cpwl.StopReasonTest"],
                          capture_output=True, text=True, timeout=60)
-    if run.returncode:
+    if run.returncode or "WARNING in native method" in run.stdout + run.stderr:
         raise AssertionError(run.stdout[-1000:] + run.stderr[-3000:])
+    if reports is not None:
+        emitted = [line[5:] for line in run.stdout.splitlines() if line.startswith("AUTO ")]
+        if len(set(emitted)) != 19:
+            raise AssertionError(emitted)
+        reports.extend(emitted)
     return [line[4:] for line in run.stdout.splitlines() if line.startswith("ROW ")]
 
 
@@ -133,7 +150,8 @@ class StopReasonRecord(unittest.TestCase):
         # 번호는 저장된 기록의 뜻이므로 바꾸거나 다시 쓰지 않는다.
         for number, row in {43: "details unavailable", 95: "cp blocked peer reconnected unsolicited; ending native session",
                             98: "wired cp disconnect requested for switch", 99: "details silent 13",
-                            100: "publish silent 24"}.items():
+                            100: "publish silent 24", 125: "wireless end unavailable; retry scheduled",
+                            142: "wireless end unavailable"}.items():
             self.assertEqual(numbers[row], f"ppowner v=1 event={number}")
 
 

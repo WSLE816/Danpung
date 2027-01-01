@@ -356,6 +356,8 @@ fn safe_state() -> Option<bool> {
 }
 fn apply_settings(line: Option<&str>) -> io::Result<()> {
     crate::ctl::clear_light_test()?;
+    crate::ctl::dirs()?;
+    let _lab_guard = crate::ctl::lab::reset()?;
     if let Some(line) = line.filter(|line| fast_test_build(line)) {
         let label = line.split_ascii_whitespace().next().ok_or_else(invalid)?;
         return crate::ctl::install_fast_test_settings(label).map_err(|_| io::Error::other("fast_settings"));
@@ -368,6 +370,29 @@ fn apply_settings(line: Option<&str>) -> io::Result<()> {
         diagnostic!("단풍 설치 후 사용자 설정 적용이 보류되었습니다.");
     }
     Ok(())
+}
+
+// An external adapter checks that its consumer exists before publishing.
+// Never chmod an existing directory or touch the adapter's offer, even on
+// uninstall. Only a directory created here, and still empty, may go away.
+pub(super) fn adapter_mailbox(nem: &Dir, install: bool) -> io::Result<()> {
+    const MARK: &str = ".danpung-reader";
+    let dir = nem.child("epp");
+    if install {
+        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => nem.walk_child("epp")?.atomic(MARK, b"1\n", 0o600),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(e),
+        }
+    } else {
+        let marker_dir = nem.walk_child("epp")?;
+        let mark = marker_dir.child(MARK);
+        if regular(&mark) && read_file(&mark, 2)? == b"1\n" {
+            unlink(&mark)?;
+            let _ = fs::remove_dir(dir);
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn run() -> io::Result<()> {
@@ -397,6 +422,8 @@ pub(super) fn run() -> io::Result<()> {
     }
     recover_kept(&control, &nem)?;
     apply_settings(line)?;
+    let _ = adapter_mailbox(&nem, true);
+    crate::ctl::ev::announce();
     let layout = control.child("cc.layout");
     if layout.is_symlink() {
         unlink(&layout)?;
@@ -444,6 +471,38 @@ pub(super) fn start_climate() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_new_empty_adapter_directory_is_owned() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("dp-offer-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let parent = Dir::open(&root).unwrap();
+        let dir = root.join("epp");
+        let offer = dir.join("external-ap");
+        let sentinel = b"synthetic opaque fixture";
+        adapter_mailbox(&parent, true).unwrap();
+        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+        adapter_mailbox(&parent, false).unwrap();
+        assert!(!dir.exists());
+        adapter_mailbox(&parent, true).unwrap();
+        fs::write(&offer, sentinel).unwrap();
+        adapter_mailbox(&parent, true).unwrap();
+        adapter_mailbox(&parent, false).unwrap();
+        assert_eq!(fs::read(&offer).unwrap(), sentinel);
+        fs::remove_file(offer).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        adapter_mailbox(&parent, true).unwrap();
+        adapter_mailbox(&parent, false).unwrap();
+        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o755);
+        fs::remove_dir(&dir).unwrap();
+        symlink(&root, &dir).unwrap();
+        adapter_mailbox(&parent, true).unwrap();
+        assert!(adapter_mailbox(&parent, false).is_err());
+        assert!(!root.join(".danpung-reader").exists());
+        fs::remove_file(&dir).unwrap();
+        fs::remove_dir(&root).unwrap();
+    }
+
     #[test]
     fn build_and_wave_together_identify_reinstall() {
         assert_eq!(
@@ -584,7 +643,9 @@ mod tests {
         let settings = control.join("settings.conf");
         let check_fixed = || {
             let conf=fs::read_to_string(&settings).unwrap();
-            assert_eq!(conf.lines().count(),30);
+            assert_eq!(conf.lines().count(),31);
+            assert!(conf.lines().any(|line| line == "knob_focus=off"));
+            assert_eq!(prop::get("persist.danpung.knob.focus").unwrap(), "0");
             assert!(conf.lines().any(|line| line == "projection_climate=on"));
             assert_eq!(prop::get("persist.danpung.proj.climate").unwrap(), "1");
             for flag in d_common::contract_generated::settings::INTERNAL {

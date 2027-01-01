@@ -9,57 +9,106 @@ import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.util.Log;
 import kr.danpung.dnative.DLanesBridge;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /** Use the mode reported to the stock map engine. The broadcast can also
  * arrive with no visible map window. VideoSetup covers missing observations. */
-public final class DanpungProjectionNight extends BroadcastReceiver {
+public final class DanpungProjectionNight {
     private static final String VIDEO = "com.hkmc.setup.IVideoSetupService";
     private static final String VIDEO_SERVICE = "com.hkmc.micom.videosetup";
     private static final int DAY = 16, NIGHT = 32;
     static final String MAP = "com.mnsoft.navi.action.DAYNIGHT_CHANGED";
     static final String STATUS = "daynight_status";
     static final int MAP_DAY = 5, MAP_NIGHT = 6;
-    static final DanpungProjectionNight AA = new DanpungProjectionNight();
-    static final DanpungProjectionNight CP = new DanpungProjectionNight();
-    private volatile Reading cached;
-    private long issued, applied, lastAt;
-    private String scope;
-    private String opening;
-    private int openingMode = -1;
-    private boolean listening;
-    private static volatile int cpGeneration;
-    // Native palette history and the current observation belong to this receiver.
-    private final int[] palette = {-1,-1,0,0,0,0,0,0,-1};
-    private Runnable aaRefresh;
-    private static long loggedAt;
-    private static String lastRow;
-
     private DanpungProjectionNight() {}
 
-    // AA may receive no further events until the next tunnel. Reset on receiver
-    // lifecycle edges, not on an arbitrary timeout between sensor callbacks.
-    static void resetAa(Runnable refresh) {
-        synchronized (AA) {
-            AA.applied = ++AA.issued;
-            AA.palette[0] = -1;
-            AA.scope = null;
-            AA.opening = null;
-            AA.aaRefresh = refresh;
+    // Only the two projection apps subscribe. The navigation publisher
+    // shares the screen and sensor accessors without allocating a palette.
+    static final class Session extends BroadcastReceiver {
+        static final Session AA = new Session();
+        static final Session CP = new Session();
+        volatile Reading cached;
+        String scope;
+        String opening;
+        private boolean listening;
+        // Native palette history and the current observation belong to this receiver.
+        final int[] palette = java.util.Arrays.copyOf(new int[]{
+            -1,-1,0,0,0,0,0,0,-1, 0,0,0,0,0,0,0,-1,-1, 0,0,0,0,0
+        }, 128);
+        private Runnable aaRefresh;
+        static final int[] diagnostic = new int[128];
+
+        private Session() {}
+
+        // All changes to palette, sample order and CP generation belong to night.rs.
+        // The Java monitor owns the framework objects and string identities.
+        int sample(int step, String key, long now, long order) {
+            palette[18] = step;
+            palette[19] = (this == CP ? 1 : 0) | (key == null ? 0 : 8
+                    | (key.equals(scope) ? 2 : 0) | (key.equals(opening) ? 4 : 0));
+            return DLanesBridge.guidance(213, palette, now, order);
+        }
+
+        synchronized void reset(Runnable refresh) {
+            if (sample(0, null, 0, 0) == 1 && this == CP) cpGeneration = palette[15];
+            scope = opening = null;
+            cached = null;
+            aaRefresh = refresh;
+        }
+
+        synchronized long begin() {
+            if (sample(1, null, 0, 0) != 1) return -1;
+            return ((long)palette[10] << 32) | (palette[9] & 0xffffffffL);
+        }
+
+        // Listen once per process, with the Application as owner. Both generations
+        // of the stock navigation APK request this privileged sender permission.
+        void listen() {
+            synchronized (this) {
+                if (listening) return;
+                listening = true;
+            }
+            try {
+                Context app = application();
+                app.registerReceiver(this, new IntentFilter(MAP), "android.permission.WRITE_SECURE_SETTINGS", null);
+            } catch (Throwable unavailable) {
+                synchronized (this) { listening = false; }
+            }
+        }
+
+        @Override public void onReceive(Context context, Intent intent) {
+            try {
+                int value = DanpungMapTheme.value(intent);
+                if (value < 0 || !enabled()) return;
+                String key = scope(this == AA ? 1 : 2);
+                Runnable refresh;
+                synchronized (this) {
+                    if (key == null) return;
+                    palette[20] = value;
+                    if (sample(5, key, 0, 0) != 2) return;
+                    refresh = aaRefresh;
+                }
+                // DiPO already watches for changes. AA may receive no further
+                // callback, so re-evaluate through the live sensor outside the lock.
+                if (refresh != null) refresh.run();
+            } catch (Throwable unavailable) { }
+        }
+
+        synchronized int accept(long order, long now, String key, int ui, int dim, int illum, int why) {
+            palette[4] = dim; palette[5] = illum; palette[6] = ui; palette[7] = why;
+            palette[8] = palette[21] = palette[22] = -1;
+            int result = sample(4, key, now, order);
+            if (result >= 0) { scope = key; opening = null; }
+            return result;
         }
     }
 
-    /** The session diagnostics property can be absent or published asynchronously. */
-    public static void newCpSession() {
-        synchronized (CP) {
-            int next = cpGeneration + 1;
-            cpGeneration = next > 0 ? next : 1;
-            CP.applied = ++CP.issued;
-            CP.palette[0] = -1;
-            CP.scope = null;
-            CP.opening = null;
-            CP.cached = null;
-        }
-    }
+    private static volatile int cpGeneration;
+    static void resetAa(Runnable refresh) { Session.AA.reset(refresh); }
+    public static void newCpSession() { Session.CP.reset(null); }
+    static long beginAa() { return Session.AA.begin(); }
 
     static String scope(int side) {
         if ("1".equals(SystemProperties.get("sys.danpung.accstop",""))) return null;
@@ -72,73 +121,6 @@ public final class DanpungProjectionNight extends BroadcastReceiver {
         String row = SystemProperties.get("sys.danpung.cpsess","");
         int end = row.indexOf(';',3);
         return cycle + "/" + (row.startsWith("v1;") && end > 3 ? row.substring(3,end) : "");
-    }
-
-    synchronized long begin() { return ++issued; }
-
-    // Listen once per process, with the Application as owner. Both generations
-    // of the stock navigation APK request this privileged sender permission.
-    private void listen() {
-        synchronized (this) {
-            if (listening) return;
-            listening = true;
-        }
-        try {
-            Context app = (Context) Class.forName("android.app.ActivityThread")
-                    .getMethod("currentApplication").invoke(null);
-            app.registerReceiver(this, new IntentFilter(MAP), "android.permission.WRITE_SECURE_SETTINGS", null);
-        } catch (Throwable unavailable) {
-            synchronized (this) { listening = false; }
-        }
-    }
-
-    @Override public void onReceive(Context context, Intent intent) {
-        try {
-            int value = DanpungMapTheme.value(intent);
-            if (value < 0 || !enabled()) return;
-            String key = scope(this == AA ? 1 : 2);
-            Runnable refresh;
-            synchronized (this) {
-                if (key == null) return;
-                if (key.equals(opening)) {
-                    openingMode = value;
-                    return;
-                }
-                if (!key.equals(scope)) return;
-                if (palette[0] == value) return;
-                palette[0] = value;
-                palette[1] = -1;
-                refresh = aaRefresh;
-            }
-            // DiPO already watches for changes. AA may receive no further
-            // callback, so re-evaluate through the live sensor outside the lock.
-            if (refresh != null) refresh.run();
-        } catch (Throwable unavailable) { }
-    }
-
-    private boolean changed(long now,String key) {
-        return key == null || !key.equals(scope) || now < lastAt
-                || (this == CP && cpGeneration == 0 && now - lastAt > 60000L);
-    }
-
-    synchronized int accept(long order, long now, String key, int ui, int dim, int illum, int why) {
-        return accept(order,now,key,ui,dim,illum,why,null);
-    }
-
-    private int accept(long order,long now,String key,int ui,int dim,int illum,int why,
-                       DanpungMapTheme.Initial initial) {
-        int update = order > applied ? (changed(now,key) ? 2 : 1) : 0;
-        if (update != 0) {
-            applied = order;
-            scope = key;
-            lastAt = now;
-        }
-        palette[4] = dim;
-        palette[5] = illum;
-        palette[6] = ui;
-        palette[7] = why;
-        palette[8] = initial == null ? -1 : initial.mode;
-        return DLanesBridge.guidance(83,palette,update,key != null && key.equals(scope) ? 1 : 0);
     }
 
     public static boolean enabled() { return display() > 0; }
@@ -157,31 +139,52 @@ public final class DanpungProjectionNight extends BroadcastReceiver {
         } catch (Throwable unavailable) { return 0; }
     }
 
+    // Fixed KitKat signatures. Cache only the accessor, not the Application,
+    // Configuration, service binder, sensor reading or a failed lookup.
+    private static final AtomicReferenceArray<Method> METHODS = new AtomicReferenceArray<Method>(16);
+    private static final Object[] NO_ARGS = new Object[0];
+    private static volatile Field modeField;
+
+    private static Method method(int slot, String api, String name) throws Exception {
+        Method m = METHODS.get(slot);
+        if (m == null) {
+            if (slot == 3) m = Class.forName(api).getMethod(name, String.class);
+            else if (slot >= 4 && slot < 8)
+                m = Class.forName(api + "$Stub").getMethod(name, Class.forName("android.os.IBinder"));
+            else m = Class.forName(api).getMethod(name);
+            METHODS.set(slot, m);
+        }
+        return m;
+    }
+
+    private static Context application() throws Exception {
+        return (Context)method(0,"android.app.ActivityThread","currentApplication").invoke(null,NO_ARGS);
+    }
+
     /** Preserve UI_MODE_NIGHT_UNDEFINED. A false isNightMode() alone is ambiguous. */
     public static int uiMode() {
         try {
-            Object app = Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null);
-            Object resources = Class.forName("android.content.Context").getMethod("getResources").invoke(app);
-            Object config = Class.forName("android.content.res.Resources").getMethod("getConfiguration").invoke(resources);
-            int value = Class.forName("android.content.res.Configuration").getField("uiMode").getInt(config) & 48;
+            Object resources = method(1,"android.content.Context","getResources").invoke(application(),NO_ARGS);
+            Object config = method(2,"android.content.res.Resources","getConfiguration").invoke(resources,NO_ARGS);
+            Field f = modeField;
+            if (f == null) modeField = f = Class.forName("android.content.res.Configuration").getField("uiMode");
+            int value = f.getInt(config) & 48;
             if (value == DAY || value == NIGHT) return value;
         } catch (Throwable unavailable) { }
         return 0;
     }
 
-    private static Object service(String name, String api) {
+    private static Object service(int slot, String name, String api) {
         try {
-            Object binder = Class.forName("android.os.ServiceManager").getMethod("getService",String.class)
-                    .invoke(null, name);
-            if (binder != null) return Class.forName(api + "$Stub")
-                    .getMethod("asInterface",Class.forName("android.os.IBinder")).invoke(null,binder);
+            Object binder = method(3,"android.os.ServiceManager","getService").invoke(null,name);
+            if (binder != null) return method(slot,api,"asInterface").invoke(null,binder);
         } catch (Throwable unavailable) { }
         return null;
     }
 
-    private static int read(Object binder, String api, String method, int max) {
+    private static int read(int slot, Object binder, String api, String name, int max) {
         if (binder != null) try {
-            Object result = Class.forName(api).getMethod(method).invoke(binder);
+            Object result = method(slot,api,name).invoke(binder,NO_ARGS);
             if (result instanceof Boolean) return Boolean.TRUE.equals(result) ? 1 : 0;
             if (result instanceof Integer) {
                 int n = ((Integer) result).intValue();
@@ -194,7 +197,7 @@ public final class DanpungProjectionNight extends BroadcastReceiver {
     public static int vehicleNight() {
         if (!enabled()) return -1;
         Object video = liveVideo();
-        int dim = read(video,VIDEO,"getDim",3);
+        int dim = read(8,video,VIDEO,"getDim",3);
         return mapVideo(dim, illumination(video,dim));
     }
 
@@ -205,14 +208,14 @@ public final class DanpungProjectionNight extends BroadcastReceiver {
             if ("1".equals(SystemProperties.get("sys.danpung.accstop",""))) return null;
             String ready = SystemProperties.get("sys.micom_ready","");
             if ("false".equals(ready) || "0".equals(ready)) return null;
-            return service(VIDEO_SERVICE, VIDEO);
+            return service(4,VIDEO_SERVICE,VIDEO);
         } catch (Throwable unavailable) { return null; }
     }
 
-    static int dim(Object video) { return read(video,VIDEO,"getDim",3); }
+    static int dim(Object video) { return read(8,video,VIDEO,"getDim",3); }
 
     static int illumination(Object video,int dim) {
-        return dim == 0 || dim == 3 ? read(video,VIDEO,"getIlluminateStatus",1) : -1;
+        return dim == 0 || dim == 3 ? read(9,video,VIDEO,"getIlluminateStatus",1) : -1;
     }
 
     static int mapVideo(int dim,int light) {
@@ -226,136 +229,110 @@ public final class DanpungProjectionNight extends BroadcastReceiver {
 
     private static final class Reading {
         final long at;
-        final int raw;
         final String key;
-        final int ui, dim, illum, theme, clock, newSensor, sensor;
-        Reading(long now,int display,int input,String session,Object video,int mode,int light) {
+        final int[] values;
+
+        Reading(long now, String session, Object video, int[] fields) {
             at = now;
-            raw = input;
             key = session;
-            ui = display;
-            dim = mode;
-            illum = light;
-            newSensor = read(video,VIDEO,"isNewLightSensorOn",1);
-            String scheduler = "com.hkmc.theme.IThemeScheduleService";
-            theme = read(service("com.hkmc.theme",scheduler),scheduler,"getMode",3);
+            values = fields;
+            fields[6] = read(10,video,VIDEO,"isNewLightSensorOn",1);
+            String theme = "com.hkmc.theme.IThemeScheduleService";
+            fields[4] = read(11,service(5,"com.hkmc.theme",theme),theme,"getMode",3);
             String time = "com.hkmc.time.ITimePolicyService";
-            clock = read(service("com.hkmc.micom.time",time),time,"isRealTimeSet",1);
+            fields[5] = read(12,service(6,"com.hkmc.micom.time",time),time,"isRealTimeSet",1);
             String cluster = "com.hkmc.cluster.IClusterService";
-            sensor = read(service("com.hkmc.micom.cluster",cluster),cluster,"getBrightnessSensorSingalValue",65535);
+            fields[7] = read(13,service(7,"com.hkmc.micom.cluster",cluster),cluster,"getBrightnessSensorSingalValue",65535);
         }
     }
 
     public static boolean forAa(boolean night) {
-        return resolve(1,night ? 1 : 0,aaSelection()) == 1;
+        return resolve(1,night ? 1 : 0,aaSelection(),0) == 1;
     }
 
-    static final long TEST_INTERVAL_MS = 10000L;
-
-    /** DCore supplies a nonpersistent CLOCK_BOOTTIME start. Reject malformed or future timestamps. */
-    static long testAge() {
+    private static int pulse(int choice) {
         try {
-            String value = SystemProperties.get("sys.danpung.lighttest", "");
-            if (value.length() == 0 || value.length() > 19 || !enabled()
+            String value=SystemProperties.get("sys.danpung.lighttest","");
+            if (value.length()==0 || !enabled()
                     || "1".equals(SystemProperties.get("sys.danpung.accstop",""))) return -1;
-            for (int i = 0; i < value.length(); i++)
-                if (value.charAt(i) < '0' || value.charAt(i) > '9') return -1;
-            long start = Long.parseLong(value);
-            long now = SystemClock.elapsedRealtime();
-            if (start > 0 && start <= now) return now - start;
-        } catch (Throwable unavailable) { }
-        return -1;
+            return DLanesBridge.guidance(182,DLanesBridge.property(value,0),SystemClock.elapsedRealtime(),choice);
+        } catch (Throwable unavailable) { return -1; }
     }
 
-    /** Both projections derive the same phase after a pause, reconnection or delayed callback. */
-    public static int testNight() {
-        long age = testAge();
-        return age < 0 ? -1 : (int) ((age / TEST_INTERVAL_MS) & 1);
-    }
+    public static int testNight() { return pulse(-1); }
+    static int testDelay(int choice) { return pulse(choice); }
 
-    /** -1 auto, 0/1 fixed day/night, 2/3 alternating day/night. DiPO handles its own fixed modes. */
     static int aaSelection() {
         int test = testNight();
         if (test >= 0) return 2 + test;
         try {
             String value = SystemProperties.get("persist.danpung.cp.appearance", "auto").trim();
-            if ("light".equals(value)) return 0;
-            if ("dark".equals(value)) return 1;
-        } catch (Throwable unavailable) { }
-        return -1;
+            return DLanesBridge.guidance(183,DLanesBridge.property(value,0),0,0);
+        } catch (Throwable unavailable) { return -1; }
     }
 
-    /** Called by name from the separately compiled DiPO helpers. */
     public static int forCp(int raw) {
-        return resolve(2,raw,-1);
+        return resolve(2,raw,-1,0);
     }
 
     /** A timed AA refresh may lack an OEM reading. Only a fixed or test choice can fill that gap. */
-    static int replayAa(int raw, int selection) {
-        return resolve(1, raw, selection);
+    static int replayAa(int raw, int selection, long order) {
+        return resolve(1, raw, selection, order);
     }
 
-    private static int resolve(int side,int raw,int selection) {
+    private static int resolve(int side,int raw,int selection,long order) {
         if (raw < -1 || raw > 1 || !enabled()) return raw;
         int selected = selection < 0 ? -1 : selection & 1;
         try {
-            DanpungProjectionNight state = side == 1 ? AA : CP;
-            long order = state.begin();
+            Session state = side == 1 ? Session.AA : Session.CP;
+            if (order == 0) order = state.begin();
             String key = scope(side);
             long now = SystemClock.elapsedRealtime();
             if (key == null) return selected >= 0 ? selected : raw;
             synchronized (state) {
-                if (order > state.applied && state.changed(now,key) && !key.equals(state.opening)) {
-                    // Registration and VideoSetup reads can overlap a direct broadcast.
-                    state.opening = key;
-                    state.openingMode = -1;
-                }
+                if (state.sample(2, key, now, order) == 1) state.opening = key;
             }
             if (selection < 0) state.listen();
             Object video = liveVideo();
             int dim = dim(video);
-            int light = illumination(video,dim);
-            int vehicle = mapVideo(dim,light);
-            int source = vehicle >= 0 ? vehicle : raw;
-            int ui = uiMode();
+            int light = illumination(video,dim), ui = uiMode();
             Reading r = state.cached;
-            // Only the auxiliary inputs may be cached. A dim/illumination
-            // transition need not coincide with a UI or projection callback change.
-            if (side == 1 || r == null || r.ui != ui || r.raw != raw || r.dim != dim || r.illum != light
-                    || !key.equals(r.key) || now < r.at || now - r.at >= 500L) {
-                r = new Reading(now,ui,raw,key,video,dim,light);
-            }
+            // Four signed bytes, live from this Android callback. Only a
+            // matching session may present its unmodified previous sample.
+            int inputs = (dim & 255) | ((light & 255) << 8) | (ui << 16) | (raw << 24);
+            if (r == null || !key.equals(r.key) || DLanesBridge.guidance(184,r.values,now-r.at,inputs)!=0)
+                r = new Reading(now,key,video,new int[]{side,dim,light,ui,0,0,0,0,raw});
             if (!key.equals(scope(side))) return selected >= 0 ? selected : raw;
-            int why = selection >= 2 ? 4 : selected >= 0 ? 3
-                    : reason(source,r.dim,r.illum,r.ui,r.theme,r.clock,r.newSensor,r.sensor);
-            if (why < 0) return raw;
-            DanpungMapTheme.Initial initial = null;
+            int out, why;
+            int[] initial = null;
             synchronized (state) {
-                if (order > state.applied && state.changed(now,key)) {
-                    initial = new DanpungMapTheme.Initial(side,key,now,r.dim,r.illum,r.ui,why);
-                    if (key.equals(state.opening) && state.openingMode >= 0 && why < 3
-                            && (r.dim == 0 || r.dim == 3)) {
-                        initial.mode = state.openingMode;
-                        initial.seq = 0;
-                        initial.age = 0;
-                        initial.rc = 1;
-                    }
+                int[] p = state.palette;
+                System.arraycopy(r.values, 0, p, 23, 9);
+                p[21] = selection;
+                int plan = state.sample(6, key, now, order);
+                if (plan > 0) {
+                    DanpungMapTheme.fetch(p, side, key);
+                    plan = state.sample(7, key, now, order);
                 }
-                if (order > state.applied) state.opening = null;
-                if (side == 2 && order > state.applied) state.cached = r;
-                why = state.accept(order,now,key,r.ui,r.dim,r.illum,why,initial);
+                if (plan == -2) return p[17];
+                if (plan != 0) return selected >= 0 ? selected : raw;
+                state.scope = key;
+                state.opening = null;
+                if (side == 2) state.cached = r;
+                out = p[17];
+                why = p[7];
+                if (p[32] >= 0) initial = java.util.Arrays.copyOfRange(p, 32, 37);
             }
-            if (why < 0) return raw;
-            int out = selected >= 0 ? selected : why == 0 ? source : why == MAP_NIGHT ? 1 : 0;
-            if (initial != null && key.equals(scope(side))) initial.record(side,out,now);
-            String row = "projlight v=1 side=" + side + " dim=" + r.dim + " illum=" + r.illum
-                    + " ui=" + r.ui + " theme=" + r.theme + " clock=" + r.clock + " new=" + r.newSensor
-                    + " sensor=" + r.sensor + " raw=" + raw + " out=" + out + " why=" + why;
-            synchronized (DanpungProjectionNight.class) {
-                if (side == 2 && row.equals(lastRow) && now >= loggedAt && now-loggedAt < 10000L) return out;
-                lastRow = row;
-                loggedAt = now;
+            if (out < 0) return selected >= 0 ? selected : raw;
+            if (initial != null && key.equals(scope(side))) DanpungMapTheme.record(initial,side,out,now);
+            String row;
+            int[] diagnostic = Session.diagnostic;
+            synchronized (diagnostic) {
+                System.arraycopy(r.values, 0, diagnostic, 0, 9);
+                diagnostic[9]=out; diagnostic[10]=why;
+                row=DLanesBridge.line(185,diagnostic,now,0);
             }
+            if (row==null) return out;
             try { Log.i("DanpungTheme",row); } catch (Throwable ignored) { }
             return out;
         } catch (Throwable unavailable) { return selected >= 0 ? selected : raw; }

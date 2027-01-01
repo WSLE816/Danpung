@@ -138,6 +138,12 @@ const NAVFILTER: &[u8] = b"v:1:1 seq:1:99999999 rev:0:16777215 step:0:99999999 t
 const NAVHOLD: &[u8] = b"v:1:1 act:1:2 kmh:-1:510 quiet:0:600";
 const AAVERSION: &[u8] = b"v:1:1 major:1:6 minor:0:9 file:0:2";
 const AARAW: &[u8] = b"v:2:2 on:0:1 slot:0:1 recs:0:2147483647 bytes:0:2147483647 lost:0:2147483647 err:0:4095 rot:0:2147483647 masked:0:2147483647 tx:0:2147483647 ctrl:0:2147483647 txlost:0:2147483647 ctrllost:0:2147483647 txother:0:2147483647 epoch:0:2147483647";
+const AA_BUF: &[u8] = b"v:1:1 link:0:2147483647 lead_ms:0:120 primed:0:2147483647 warm:0:2147483647 fail:0:2147483647 queued:-1:500 over:0:2147483647 badlag:0:2147483647 reset:0:2147483647 gap:0:2147483647 skew:-1500:1500 holds:0:2147483647 done:0:2147483647 abort:0:2147483647 ahead:-1500:1500 spent:0:2147483647 peak:0:2147483647";
+const AA_PARK: &[u8] = b"v:1:1 link:0:2147483647 moving:-1:1 p:-1:1 brake:-1:1 epb:-1:1 reg:-1:1";
+const AA_GAL: &[u8] = b"v:1:1 link:0:2147483647 offer:0:3 sub:0:3 tx:0:2147483647 soc:-1:100000 range:-1:1999000 cap:-1:200000 wh:-1:200000 forecasts:0:2147483647 invalid:0:2147483647 q:-1:2 m:-1:50000000 left:-1:200000 eta:-1:31536000 pct:-1:100 dte:-1:50000000 sec:-1:31536000 min:-1:200000 watt:-1:2000000 dwell:-1:31536000 stops:0:128 charge:0:128 routes:0:2147483647 bad:0:2147483647 legs:0:256 steps:0:4096 dest:0:256 nack:0:2147483647 retry:0:2147483647 radv:0:1 ropen:0:1 rrx:0:2147483647 rdo:0:2147483647 rok:0:2147483647 rbad:0:2147483647";
+const AA_GAL2: &[u8] = b"v:2:2 link:0:2147483647 offer:0:3 sub:0:3 tx:0:2147483647 soc:-1:100000 range:-1:1999000 cap:-1:200000 wh:-1:200000 forecasts:0:2147483647 invalid:0:2147483647 q:-1:2 m:-1:50000000 left:-1:200000 eta:-1:31536000 pct:-1:100 dte:-1:50000000 sec:-1:31536000 min:-1:200000 watt:-1:2000000 dwell:-1:31536000 stops:0:128 charge:0:128 routes:0:2147483647 bad:0:2147483647 legs:0:256 steps:0:4096 dest:0:256 nack:0:2147483647 retry:0:2147483647 radv:0:1 ropen:0:1 rrx:0:2147483647 rdo:0:2147483647 rok:0:2147483647 rbad:0:2147483647 seed:0:3 seen:0:3 txsoc:-1:100000";
+const AA_AV: &[u8] = b"v:1:1 link:0:2147483647 high:0:1 ch:0:20 sync:0:1 limit:0:5000 vtc:0:1 min:0:61000 max:0:61000 on:0:1 gate:-1:4 start:0:2147483647 opt:0:2147483647 bad:0:2147483647 audio:0:2147483647 video:0:2147483647 pair:0:2147483647 paced:0:2147483647 miss:0:2147483647 skew:-500:500 lag:0:500 wait:0:100 focus:0:2 hints:0:2147483647 clock:0:1";
+const AA_AV2: &[u8] = b"v:2:2 link:0:2147483647 high:0:1 ch:0:20 sync:0:1 limit:0:5000 vtc:0:1 min:0:61000 max:0:61000 on:0:1 gate:-1:5 start:0:2147483647 opt:0:2147483647 bad:0:2147483647 audio:0:2147483647 video:0:2147483647 pair:0:2147483647 paced:0:2147483647 miss:0:2147483647 skew:-500:500 lag:0:500 wait:0:100 focus:0:2 hints:0:2147483647 clock:0:1 elapsed:-1:500 done:0:2147483647 abort:0:2147483647 samples:0:2147483647 pre:0:2147483647 post:0:2147483647 late:0:2147483647 bound:0:2147483647";
 const AASINK: &[u8] = b"v:1:1 ev:1:2 kind:32789:32789 ok:0:2147483647 fail:0:2147483647";
 const AAKIND: &[u8] = b"v:1:1 src:1:2 kind:0:65535 n:1:2147483647 first:0:2147483647";
 const AASDP: &[u8] = b"v:1:1 r:0:3 in:0:65533 out:0:65533 id:0:127";
@@ -284,11 +290,20 @@ fn module_path(s: &[u8]) -> bool {
         || gm(s, b"/vendor/lib/lib*.so")
         || gm(s, b"/system/lib/hw/*.so")
         || gm(s, b"/vendor/lib/hw/*.so")
-        || matches!(s, b"/system/bin/app_process" | b"/system/bin/app_process.real" | b"/system/bin/linker")
+        || crate::is_one_of(s, &[b"/system/bin/app_process", b"/system/bin/app_process.real", b"/system/bin/linker"])
 }
 
 fn signal_name(s: &[u8]) -> bool {
-    matches!(s, b"SIGSEGV" | b"SIGABRT" | b"SIGBUS" | b"SIGILL" | b"SIGFPE" | b"SIGTRAP" | b"SIGKILL" | b"SIGSYS")
+    crate::is_one_of(s, &[
+        b"SIGSEGV",
+        b"SIGABRT",
+        b"SIGBUS",
+        b"SIGILL",
+        b"SIGFPE",
+        b"SIGTRAP",
+        b"SIGKILL",
+        b"SIGSYS",
+    ])
 }
 
 fn display_uint(n: &[u8], limit: &[u8]) -> bool {
@@ -439,6 +454,10 @@ fn keyed<'a, 'b>(
 }
 
 fn nav_diag_ok(body: &[u8]) -> bool {
+    let body = match body.split_last_chunk::<9>() {
+        Some((row, b" evnext=0" | b" evnext=1" | b" evnext=2")) => row,
+        _ => body,
+    };
     const KEYS: [&[u8]; 25] = [
         b"v", b"seq", b"kind", b"bytes", b"scan", b"parse", b"level", b"fields", b"steps", b"lanes", b"dirs", b"shapes", b"recfields", b"unknown",
         b"overflow", b"tagcap", b"tags", b"psteps", b"planes", b"pdirs", b"prec", b"selected", b"frame", b"gate", b"output",
@@ -452,14 +471,14 @@ fn nav_diag_ok(body: &[u8]) -> bool {
         b"parse" => matches!(v, b"-1" | b"0" | b"2" | b"3"),
         b"level" => diag_int(v, -1, 3),
         b"lanes" => diag_list(v, 64, 65535),
-        b"planes" => diag_list(v, 64, 16),
+        part if part == b"planes" => diag_list(v, 64, 16),
         b"tags" => diag_tags(v),
-        b"overflow" | b"tagcap" => diag_int(v, 0, 1),
-        b"psteps" => diag_int(v, 0, 64),
-        b"selected" => diag_int(v, -1, 63),
+        part if part == b"overflow" || part == b"tagcap" => diag_int(v, 0, 1),
+        part if part == b"psteps" => diag_int(v, 0, 64),
+        part if part == b"selected" => diag_int(v, -1, 63),
         b"frame" => diag_int(v, 0, 4),
         b"gate" => diag_int(v, 0, 2),
-        b"output" => diag_int(v, 0, 3),
+        part if part == b"output" => diag_int(v, 0, 3),
         b"dirs" | b"pdirs" | b"prec" => diag_int(v, 0, 16384),
         _ => diag_int(v, 0, 8192),
     })
@@ -476,11 +495,11 @@ fn nav_legacy_ok(body: &[u8]) -> bool {
     keyed(tokens(body), KEYS.iter().copied(), |k, v| match k {
         b"v" => v == b"2",
         b"seq" => diag_int(v, 0, 99999999),
-        b"status" => diag_int(v, 0, 2),
-        b"reason" => diag_int(v, 0, 9),
+        part if part == b"status" => diag_int(v, 0, 2),
+        part if part == b"reason" => diag_int(v, 0, 9),
         b"dirs" => diag_int(v, 0, 24),
-        b"selected" => diag_int(v, 0, 1),
-        b"output" => diag_int(v, 0, 3),
+        part if part == b"selected" => diag_int(v, 0, 1),
+        part if part == b"output" => diag_int(v, 0, 3),
         _ => diag_int(v, 0, 8),
     })
 }
@@ -492,11 +511,11 @@ fn nav_main_ok(body: &[u8]) -> bool {
         b"seq" => diag_int(v, 0, 99999999),
         b"kind" => diag_int(v, 0, 65535),
         b"type" => diag_int(v, 0, 65536),
-        b"primary" => diag_int(v, -1, 63),
+        part if part == b"primary" => diag_int(v, -1, 63),
         b"event" => diag_int(v, -1, 255),
         b"side" => diag_int(v, 0, 255),
         b"scope" => diag_int(v, 0, 1),
-        b"decision" => diag_int(v, 0, 12),
+        part if part == b"decision" => diag_int(v, 0, 12),
         _ => diag_int(v, -1, 10000000),
     })
 }
@@ -524,38 +543,38 @@ fn cpd(stage: &[u8], k: &[u8], v: &[u8]) -> bool {
         (6, _) => d(0, 48),
         (7 | 8, b"msgs") => d(1, 99999999),
         (7, b"items") | (8, b"linked") | (9, b"of") => d(0, 65535),
-        (7, b"fresh" | b"failed") => d(0, 31),
+        (7, part) if crate::is_one_of(part, &[b"fresh", b"failed"]) => d(0, 31),
         (8, b"failed") => d(0, 3),
         (7, b"state") => d(-1, 255),
-        (7, b"visible" | b"shown") => d(-1, 1),
+        (7, part) if crate::is_one_of(part, &[b"visible", b"shown"]) => d(-1, 1),
         (7, b"index" | b"total") | (8, b"item1" | b"first") | (9, b"id") => d(-1, 65535),
         (9, b"idx") => d(0, 15),
         (9, b"kind") => d(-1, 1),
         (10, b"recv") => d(-1, 65536),
-        (10, b"bound" | b"cur" | b"uid" | b"ulen") => d(-1, 65535),
-        (10, b"stored" | b"lanes") => d(0, 8),
+        (10, part) if crate::is_one_of(part, &[b"bound", b"cur", b"uid", b"ulen"]) => d(-1, 65535),
+        (10, part) if crate::is_one_of(part, &[b"stored", b"lanes"]) => d(0, 8),
         (10, b"act") => d(0, 10),
         (10, b"why") => d(0, 15),
         (10, b"unk") => d(0, 65535),
         (10, b"wid") => d(0, 7),
         (11, b"index") => d(0, 15),
-        (11, b"st" | b"pos") => d(-1, 65535),
-        (11, b"na" | b"nh") => d(0, 3),
+        (11, part) if crate::is_one_of(part, &[b"st", b"pos"]) => d(-1, 65535),
+        (11, part) if crate::is_one_of(part, &[b"na", b"nh"]) => d(0, 3),
         (11, [b'a' | b'h', _]) => r(-32768, 32767),
         (11, b"ok") | (13, b"vok") => d(0, 1),
         (12 | 13, b"msg") => d(1, 4) && v != b"3",
-        (12, b"n" | b"hi") => d(0, 256),
-        (12, b"ids" | b"tint" | b"tstr" | b"tbyt" | b"toth") => r(0, 2147483647),
+        (12, part) if crate::is_one_of(part, &[b"n", b"hi"]) => d(0, 256),
+        (12, part) if crate::is_one_of(part, &[b"ids", b"tint", b"tstr", b"tbyt", b"toth"]) => r(0, 2147483647),
         (12, b"hid") | (13, b"id" | b"cnt" | b"len") => d(-1, 65535),
         (12, b"rep") => d(1, 99999999),
         (12, b"chg") => d(0, 65535),
         (13, b"type") => d(-1, 255),
         (13, b"v0") => r(-99999999, 99999999),
-        (14, b"comp" | b"index" | b"count") => d(-1, 65535),
+        (14, part) if crate::is_one_of(part, &[b"comp", b"index", b"count"]) => d(-1, 65535),
         (14, b"state") => d(-1, 255),
-        (14, b"rem" | b"m") => d(-1, 99999999),
+        (14, part) if crate::is_one_of(part, &[b"rem", b"m"]) => d(-1, 99999999),
         (14, b"derived") => d(0, 1),
-        (15, b"comp" | b"index" | b"in") => d(-1, 65535),
+        (15, part) if crate::is_one_of(part, &[b"comp", b"index", b"in"]) => d(-1, 65535),
         (15, b"out") => d(0, 65535),
         (15, b"kind") => d(0, 5),
         (15, b"why") => d(0, 4),
@@ -610,11 +629,11 @@ fn switch_diag_ok(body: &[u8]) -> bool {
         b"seq" => diag_int(v, 1, 99999999),
         b"event" => diag_int(v, 1, 8),
         b"gen" => diag_int(v, 0, 99999999),
-        b"target" => diag_int(v, 0, 2),
+        part if part == b"target" => diag_int(v, 0, 2),
         b"phase" => diag_int(v, 0, 6),
-        b"status" => diag_int(v, -1, 4),
-        b"attempt" => diag_int(v, 0, 20),
-        b"confirmed" | b"queued" => diag_int(v, 0, 1),
+        part if part == b"status" => diag_int(v, -1, 4),
+        part if part == b"attempt" => diag_int(v, 0, 20),
+        part if part == b"confirmed" || part == b"queued" => diag_int(v, 0, 1),
         _ => diag_int(v, 0, 15),
     })
 }
@@ -694,7 +713,7 @@ const SRC_VALUES: &[u8] = b"aa cp stocknavi phone stock both auto none unknown A
 const OWN_WORDS: &[u8] = b"session turn dist replay flip tick turnstat anchor arm disarm epoch resend same-frame rich snapshot short-reuse guide lost:";
 const INT_KEYS: &[u8] = b"pid uid m mode len n n_L n_N side ang num seq arm armed_s ad ah d dfar dnear k unit ls lc ld flips drops replays attr_cont attr_none attr_pair repeat ev lanes step primary generation epoch age";
 const OWN_REJECT: &[u8] = b"navdiag navlane navlegacy navmain navhold navfilter cpdiag switchdiag ppstate ppowner systemevent";
-const OWN_REJECT2: &[u8] = b"tbtout arwin cplabel hudtrap trapbar barresult hudturn hudpe hudsub2c hudremain hudint hudjv btdev navproto aaversion aaraw aakind aasink aasdp navinit navstart navsession connmask connstatus connselect conncancel conntable switchother cpstop callsub callkey callstock nowsub sppin sppstate sppcheck ppdev connfront connhold connend connattach aaver aarail aaclim cptheme cpsess cplayout cpreq themegate aaside aactl aaaudio stockrestore";
+const OWN_REJECT2: &[u8] = b"tbtout arwin cplabel hudtrap trapbar barresult hudturn hudpe hudsub2c hudremain hudint hudjv btdev navproto aaversion aaraw aakind aasink aaav aabuf aapark aagal aasdp navinit navstart navsession connmask connstatus connselect conncancel conntable switchother cpstop callsub callkey callstock nowsub sppin sppstate sppcheck ppdev connfront connhold connend connattach aaver aarail aaclim cptheme cpsess cplayout cpreq themegate aaside aactl aaaudio stockrestore";
 
 fn in_list(list: &[u8], w: &[u8]) -> bool {
     list_pos(list, b' ', w).is_some()
@@ -857,6 +876,16 @@ fn none() -> B {
     b"none".to_vec()
 }
 
+// A classified line never borrows the previous output. Keep its capacity
+// across rows, including the fast stream of numeric projection diagnostics.
+fn fill_parts(out: &mut B, parts: &[&[u8]]) {
+    out.clear();
+    out.reserve(parts.iter().map(|part| part.len()).sum());
+    for part in parts {
+        out.extend_from_slice(part);
+    }
+}
+
 impl BasicFilter {
     pub fn open(dir: &Path, start: &Start) -> Result<Self, i32> {
         use std::os::unix::ffi::OsStrExt;
@@ -912,6 +941,10 @@ impl BasicFilter {
         let mut f = Self::state(Path::new(""));
         f.memory = Some(Box::default());
         f
+    }
+
+    pub(super) fn append_pre_stop(&self, text: &mut String) {
+        self.aa_timing.append_pre_stop(text);
     }
 
     pub(super) fn into_rows(self) -> Option<Box<super::recent::Primary>> {
@@ -1197,22 +1230,23 @@ impl BasicFilter {
         if !fixed_fields(table, body) || marker == b"aactl" && !current_control_fields(body) {
             return false;
         }
-        self.out = cat(&[front, marker, b" ", body]);
+        fill_parts(&mut self.out, &[front, marker, b" ", body]);
         true
     }
 
     fn se(&mut self, d: i32, e: i32, a: i32, b: i32, c: i32) -> bool {
-        let mut o = b"systemevent v=1 domain=".to_vec();
-        put(&mut o, d);
+        let o = &mut self.out;
+        o.clear();
+        o.extend_from_slice(b"systemevent v=1 domain=");
+        put(o, d);
         o.extend_from_slice(b" event=");
-        put(&mut o, e);
+        put(o, e);
         o.extend_from_slice(b" a=");
-        put(&mut o, a);
+        put(o, a);
         o.extend_from_slice(b" b=");
-        put(&mut o, b);
+        put(o, b);
         o.extend_from_slice(b" c=");
-        put(&mut o, c);
-        self.out = o;
+        put(o, c);
         true
     }
 
@@ -1229,7 +1263,7 @@ impl BasicFilter {
                 return false;
             }
             let p = known_process(chop_end(w[1], b","));
-            self.out = cat(&[b"Process: ", &p, b", PID: ", w[3]]);
+            fill_parts(&mut self.out, &[b"Process: ", &p, b", PID: ", w[3]]);
             return true;
         } else if sw(m, b"at ") || sw(m, b"\tat ") {
             let r = after(m, b"at ");
@@ -1240,8 +1274,8 @@ impl BasicFilter {
             let frame: &[u8] = if safe_symbol(frame) { frame } else { b"<symbol-redacted>" };
             let loc = before(after(r, b"("), b")");
             self.out = match loc {
-                b"Native Method" => cat(&[b"at ", frame, b" (Native Method)"]),
-                b"Unknown Source" => cat(&[b"at ", frame, b" (Unknown Source)"]),
+                part if part == b"Native Method" => cat(&[b"at ", frame, b" (Native Method)"]),
+                part if part == b"Unknown Source" => cat(&[b"at ", frame, b" (Unknown Source)"]),
                 _ if has(loc, b":") => {
                     let n = after_last(loc, b":");
                     if !number(n) {
@@ -1263,7 +1297,7 @@ impl BasicFilter {
             if !(w.len() == 3 && number(w[1]) && w[2] == b"more") {
                 return false;
             }
-            self.out = cat(&[b"... ", w[1], b" more"]);
+            fill_parts(&mut self.out, &[b"... ", w[1], b" more"]);
             return true;
         } else {
             rest = m;
@@ -1273,11 +1307,14 @@ impl BasicFilter {
             return false;
         }
         let class: &[u8] = if safe_symbol(class) { class } else { b"<exception-class-redacted>" };
-        let linkage = matches!(
-            class,
-            b"java.lang.NoSuchMethodError" | b"java.lang.NoSuchFieldError" | b"java.lang.NoClassDefFoundError" | b"java.lang.VerifyError"
-                | b"java.lang.IllegalAccessError" | b"java.lang.UnsatisfiedLinkError"
-        );
+        let linkage = crate::is_one_of(class, &[
+            b"java.lang.NoSuchMethodError",
+            b"java.lang.NoSuchFieldError",
+            b"java.lang.NoClassDefFoundError",
+            b"java.lang.VerifyError",
+            b"java.lang.IllegalAccessError",
+            b"java.lang.UnsatisfiedLinkError",
+        ]);
         let mut out = cat(&[kind, b": ", class, b" <message-redacted>"]);
         let mut refs = 0;
         for w in tokens(rest) {
@@ -1357,7 +1394,7 @@ impl BasicFilter {
                 return false;
             }
             let p = known_process(before(after(m, b">>> "), b" <<<"));
-            self.out = cat(&[b"pid: ", pid, b", tid: ", tid, b", process: ", &p]);
+            fill_parts(&mut self.out, &[b"pid: ", pid, b", tid: ", tid, b", process: ", &p]);
         } else if sw(m, b"signal ") {
             if !(w.len() >= 5 && number(w[1]) && w[1].len() <= 2 && w[3] == b"code") {
                 return false;
@@ -1390,7 +1427,7 @@ impl BasicFilter {
             if !(number(idx) && idx.len() <= 4 && hex32(w[2]) && module_path(w[3])) {
                 return false;
             }
-            self.out = cat(&[b"#", idx, b" pc ", w[2], b" ", w[3]]);
+            fill_parts(&mut self.out, &[b"#", idx, b" pc ", w[2], b" ", w[3]]);
         } else {
             return false;
         }
@@ -1484,6 +1521,25 @@ fn act_service(c: &[u8]) -> Option<(B, B)> {
     let full = if sw(cls, b".") { cat(&[pkg, cls]) } else { cls.to_vec() };
     let svc = if safe_symbol(&full) { cls.to_vec() } else { b"<service-redacted>".to_vec() };
     Some((proc_, svc))
+}
+
+// A current state snapshot, not the number of delayed frames. Accept only
+// the closed v2 schema, with the live timestamp prefix or filtered form.
+pub(crate) fn aa_sync_signal(msg: &[u8]) -> Option<&'static str> {
+    let row = match msg.strip_prefix(b"src=aa aaav ") {
+        Some(row) => row,
+        None if has_src(msg, b"aa", b"aaav") => after_word(msg, b"aaav"),
+        None => return None,
+    };
+    if !fixed_fields(AA_AV2, row) {
+        return None;
+    }
+    match (tokens(row).nth(4)?, tokens(row).nth(9)?) {
+        (b"sync=0", b"on=0") => Some("aa_sync_idle"),
+        (b"sync=1", b"on=0") => Some("aa_sync_requested"),
+        (b"sync=1", b"on=1") => Some("aa_sync_on"),
+        _ => None,
+    }
 }
 
 /// `*' src=S K '*`(할당 없이).
@@ -1622,7 +1678,7 @@ impl BasicFilter {
             if !switch_diag_ok(b) {
                 return false;
             }
-            self.out = cat(&[b"switchdiag ", b]);
+            fill_parts(&mut self.out, &[b"switchdiag ", b]);
             return true;
         }
         const T: [(&[u8], &[u8]); 17] = [
@@ -1670,32 +1726,33 @@ impl BasicFilter {
         false
     }
 
-    fn hud_line(&mut self, l: &Ln, src: &[u8], marker: &[u8]) -> bool {
-        let body = after_word(l.msg, marker).to_vec();
-        let path = before(after(&body, b"path="), b" ");
-        let key = cat(&[marker, b":", src, b":", path]);
-        let table = if matches!(key.as_slice(), b"hudtrap:aa:1" | b"hudtrap:cp:2") || gm(&key, b"hudtrap:stocknavi:[3456]") {
-            HUDTRAP
-        } else if matches!(key.as_slice(), b"hudturn:aa:1" | b"hudturn:cp:2" | b"hudturn:stocknavi:3" | b"hudturn:stocknavi:8") {
-            HUDTURN
-        } else if matches!(key.as_slice(), b"hudpe:stocknavi:3" | b"hudpe:stocknavi:8") {
-            if !matches!(before(after(&body, b" id="), b" "), b"3" | b"12") {
-                return false;
-            }
-            HUDPE
-        } else if matches!(key.as_slice(), b"hudsub2c:aa:1" | b"hudsub2c:cp:2" | b"hudsub2c:stocknavi:4") {
-            HUDSUB2C
-        } else if key == b"hudremain:stocknavi:4" {
-            HUDREMAIN
-        } else if key == b"hudint:stocknavi:4" {
-            if !matches!(before(after(&body, b" type="), b" "), b"6116" | b"6117" | b"6121" | b"6124") {
-                return false;
-            }
-            HUDINT
-        } else {
-            return false;
+    fn projected_line(&mut self, src: &[u8], marker: &[u8], table: &[u8], body: &[u8]) -> bool {
+        let front: &[u8] = match src {
+            b"aa" => b"src=aa ",
+            b"cp" => b"src=cp ",
+            b"stocknavi" => b"src=stocknavi ",
+            _ => return false,
         };
-        if !self.fixed_line(marker, table, &body, &cat(&[b"src=", src, b" "])) {
+        self.fixed_line(marker, table, body, front)
+    }
+
+    fn hud_line(&mut self, l: &Ln, src: &[u8], marker: &[u8]) -> bool {
+        let body = after_word(l.msg, marker);
+        let path = before(after(body, b"path="), b" ");
+        let phone = matches!((src, path), (b"aa", b"1") | (b"cp", b"2"));
+        let stock = src == b"stocknavi";
+        let display = stock && matches!(path, b"3" | b"8");
+        let table = match marker {
+            b"hudtrap" if phone || stock && matches!(path, b"3" | b"4" | b"5" | b"6") => HUDTRAP,
+            b"hudturn" if phone || display => HUDTURN,
+            b"hudpe" if display && matches!(before(after(body, b" id="), b" "), b"3" | b"12") => HUDPE,
+            b"hudsub2c" if phone || stock && path == b"4" => HUDSUB2C,
+            b"hudremain" if stock && path == b"4" => HUDREMAIN,
+            b"hudint" if stock && path == b"4"
+                && matches!(before(after(body, b" type="), b" "), b"6116" | b"6117" | b"6121" | b"6124") => HUDINT,
+            _ => return false,
+        };
+        if !self.projected_line(src, marker, table, body) {
             return false;
         }
         let minute = cat(&[l.date, b" ", before_last(l.clock, b":")]);
@@ -1899,46 +1956,38 @@ impl BasicFilter {
     }
 
     fn trap_bar_line(&mut self, l: &Ln, src: &[u8]) -> bool {
-        let body = after(l.msg, b" trapbar ").to_vec();
-        let ev = before(after(&body, b" ev="), b" ");
-        let path = before(after(&body, b" path="), b" ");
-        let key = cat(&[src, b":", ev, b":", path]);
-        let front = cat(&[b"src=", src, b" "]);
-        if gm(&key, b"stocknavi:18:[12]") {
-            return self.fixed_line(b"trapbar", TRAPHELD, &body, &front);
-        }
-        if gm(&key, b"stocknavi:19:[12]") {
-            return self.fixed_line(b"trapbar", TRAPZONE, &body, &front);
-        }
-        if !(gm(&key, b"stocknavi:[1-9]:[012]") || gm(&key, b"stocknavi:13:[012]") || gm(&key, b"aa:1[0124567]:1") || gm(&key, b"cp:1[0124567]:2")) {
-            return false;
-        }
-        self.fixed_line(b"trapbar", TRAPBAR, &body, &front)
+        let body = after(l.msg, b" trapbar ");
+        let event = before(after(body, b" ev="), b" ");
+        let path = before(after(body, b" path="), b" ");
+        let table = match (src, path, event) {
+            (b"stocknavi", b"1" | b"2", b"18") => TRAPHELD,
+            (b"stocknavi", b"1" | b"2", b"19") => TRAPZONE,
+            (b"stocknavi", b"0" | b"1" | b"2", [b'1'..=b'9'] | b"13") => TRAPBAR,
+            (b"aa", b"1", [b'1', b'0'..=b'2' | b'4'..=b'7'])
+            | (b"cp", b"2", [b'1', b'0'..=b'2' | b'4'..=b'7']) => TRAPBAR,
+            _ => return false,
+        };
+        self.projected_line(src, b"trapbar", table, body)
     }
 
     fn hud_junction_line(&mut self, l: &Ln, src: &[u8]) -> bool {
-        let body = after(l.msg, b" hudjv ").to_vec();
-        let ev = before(after(&body, b" ev="), b" ");
-        let key = cat(&[src, b":", ev]);
-        if !(gm(&key, b"cp:[1-6]") || gm(&key, b"stocknavi:[78]")) {
-            return false;
-        }
-        self.fixed_line(b"hudjv", HUDJV, &body, &cat(&[b"src=", src, b" "]))
+        let body = after(l.msg, b" hudjv ");
+        let ev = before(after(body, b" ev="), b" ");
+        matches!((src, ev), (b"cp", [b'1'..=b'6']) | (b"stocknavi", [b'7' | b'8']))
+            && self.projected_line(src, b"hudjv", HUDJV, body)
     }
 
     fn tbt_line(&mut self, l: &Ln, src: &[u8]) -> bool {
-        let body = after(l.msg, b" tbtout ").to_vec();
-        let path = before(after(&body, b"path="), b" ");
-        if !matches!(cat(&[src, b":", path]).as_slice(), b"aa:1" | b"cp:2" | b"stocknavi:3" | b"stocknavi:4" | b"stocknavi:5") {
-            return false;
-        }
-        self.fixed_line(b"tbtout", TBTOUT, &body, &cat(&[b"src=", src, b" "]))
+        let body = after(l.msg, b" tbtout ");
+        let path = before(after(body, b"path="), b" ");
+        matches!((src, path), (b"aa", b"1") | (b"cp", b"2") | (b"stocknavi", b"3" | b"4" | b"5"))
+            && self.projected_line(src, b"tbtout", TBTOUT, body)
     }
 
     fn owner_event(&mut self, e: i32) -> bool {
-        let mut o = b"ppowner v=1 event=".to_vec();
-        put(&mut o, e);
-        self.out = o;
+        self.out.clear();
+        self.out.extend_from_slice(b"ppowner v=1 event=");
+        put(&mut self.out, e);
         true
     }
 
@@ -2022,7 +2071,8 @@ impl BasicFilter {
               cp auto screen_en gen=|\
               cp auto enter unsafe_video gen=|\
               cp auto enter screen_err gen=|\
-              cp auto play deferred_screen gen=";
+              cp auto play deferred_screen gen=|\
+              wireless end unavailable";
         // 세대 번호가 붙는 문장은 '='까지만 비교하고 번호만 남긴다.
         let value = after_last(m, b"=");
         let named = if digits(value) { chop_end(m, value) } else { m };
@@ -2030,7 +2080,7 @@ impl BasicFilter {
             return self.owner_event(95 + i as i32);
         }
         if gm(m, b"cp video command=[0-4] submitted=[01]") {
-            self.out = cat(&[b"cpvideo v=1 cmd=", before(chop(m, b"cp video command="), b" "), b" ok=", after_last(m, b"=")]);
+            fill_parts(&mut self.out, &[b"cpvideo v=1 cmd=", before(chop(m, b"cp video command="), b" "), b" ok=", after_last(m, b"=")]);
             return true;
         }
         false
@@ -2066,9 +2116,9 @@ impl BasicFilter {
                 return false;
             }
             let why = match before_last(m, b" gen=") {
-                b"cp auto first_frame_retry blocked" => 1,
-                b"cp auto first_frame_retry lost_screen" => 2,
-                b"cp auto first_frame_retry fg_changed" => 3,
+                part if part == b"cp auto first_frame_retry blocked" => 1,
+                part if part == b"cp auto first_frame_retry lost_screen" => 2,
+                part if part == b"cp auto first_frame_retry fg_changed" => 3,
                 _ => return false,
             };
             (3, why)
@@ -2166,144 +2216,178 @@ impl BasicFilter {
 }
 
 impl BasicFilter {
-    fn redact(v: &mut B, masked: &mut bool) {
-        *v = b"<value-redacted>".to_vec();
-        *masked = true;
-    }
-
-    /// own_line의 `key=value` 단어 하나: (저장 문자열, 정확 일치 여부). 버릴 단어면 None.
-    fn own_pair(&mut self, w: &[u8]) -> Option<(B, bool)> {
+    // Append only accepted bytes. Unknown keys write nothing. The return
+    // value distinguishes an exact token from one requiring secondary scans.
+    fn own_pair(&mut self, w: &[u8]) -> Option<bool> {
         let key = before(w, b"=");
-        let mut v = after(w, b"=").to_vec();
-        let mk = &mut self.masked;
+        let v = after(w, b"=");
         let lowhex = |c: &u8| c.is_ascii_digit() || (b'a'..=b'f').contains(c);
-        let mut exact = false;
-        match key {
-            b"t" => {
-                if v.len() == 13 && v.first() == Some(&b'1') && digits(&v) {
-                    exact = true;
-                } else {
-                    Self::redact(&mut v, mk);
-                }
-            }
-            b"up" | b"ts" => {
-                if !digits(&v) || v.len() >= 12 || (v.len() > 1 && v.first() == Some(&b'0')) {
-                    Self::redact(&mut v, mk);
-                } else {
-                    exact = true;
-                }
-            }
-            _ if in_list(INT_KEYS, key) => {
-                if !log_int(&v) {
-                    Self::redact(&mut v, mk);
-                }
-            }
+        let (valid, exact) = match key {
+            b"t" => (v.len() == 13 && v.first() == Some(&b'1') && digits(v), true),
+            b"up" | b"ts" => (
+                digits(v) && v.len() < 12 && (v.len() < 2 || v.first() != Some(&b'0')),
+                true,
+            ),
+            _ if in_list(INT_KEYS, key) => (log_int(v), false),
             b"ep" => {
-                let head = before(&v, b"/");
-                if !(log_int(head) && (head.len() == v.len() || log_int(after(&v, b"/")))) {
-                    Self::redact(&mut v, mk);
-                }
+                let head = before(v, b"/");
+                (
+                    log_int(head) && (head.len() == v.len() || log_int(after(v, b"/"))),
+                    false,
+                )
             }
             b"lane_m" => {
-                let dash = has(&v, b"epoch=");
-                let mut rest = B::new();
-                if dash {
-                    rest = after(&v, b"epoch=").to_vec();
-                    v = before(&v, b"epoch=").to_vec();
+                // The OEM can run these fields together. Validate and mask
+                // each integer independently, before exposing either value.
+                let first = before(v, b"epoch=");
+                self.number_field(b"lane_m=", first);
+                if first.len() < v.len() {
+                    self.number_field(b" epoch=", after(v, b"epoch="));
                 }
-                if !log_int(&v) {
-                    Self::redact(&mut v, mk);
-                }
-                let mut s = cat(&[b"lane_m=", &v]);
-                if dash {
-                    if !log_int(&rest) {
-                        Self::redact(&mut rest, mk);
-                    }
-                    s.extend_from_slice(b" epoch=");
-                    s.extend_from_slice(&rest);
-                }
-                return Some((s, false));
+                return Some(false);
             }
-            b"pub" | b"P" => {
-                if v == b"-" || guide_tuple(&v) {
-                    exact = true;
-                } else {
-                    Self::redact(&mut v, mk);
-                }
+            b"pub" | b"P" => (v == b"-" || guide_tuple(v), true),
+            b"hex" | b"after" => (matches!(v.len(), 162 | 86) && v.iter().all(lowhex), false),
+            b"ar" | b"out.ar" => (arrow_list(v), true),
+            b"from" | b"to" | b"sig" => (
+                (v.len() == 8 && v.iter().all(lowhex)) || (key == b"sig" && v == b"-"),
+                true,
+            ),
+            b"road" => (v == b"null" || gm(v, b"[1-9]") || gm(v, b"1[0-6]"), true),
+            b"b0" | b"out.b2" => (hex2(v), true),
+            b"st" | b"out.st" => (byte_list(v), false),
+            b"other" => (frame_other(v), false),
+            b"remain" => (remain_value(v), false),
+            part if crate::is_one_of(
+                part,
+                &[
+                    b"src", b"act", b"attr", b"b", b"gate", b"ipc", b"why", b"M", b"role", b"tick",
+                ],
+            ) =>
+            {
+                (in_list(SRC_VALUES, v) || gm(v, b"[A-Z?]->[A-Z?]"), false)
             }
-            b"hex" | b"after" => {
-                if !v.iter().all(lowhex) || (v.len() != 162 && v.len() != 86) {
-                    Self::redact(&mut v, mk);
-                }
+            b"key" => (
+                crate::is_one_of(v, &[b"sys.danpung.aa", b"sys.danpung.cp"]),
+                false,
+            ),
+            b"build" => (
+                gm(
+                    v,
+                    b"danpung-+([0-9]).+([0-9]).+([0-9])?(-r+([0-9])?([a-z]))",
+                ),
+                true,
+            ),
+            b"caller" => {
+                self.out.extend_from_slice(b"caller=<symbol-redacted>");
+                return Some(false);
             }
-            b"ar" | b"out.ar" => {
-                if arrow_list(&v) {
-                    exact = true;
-                } else {
-                    Self::redact(&mut v, mk);
-                }
-            }
-            b"from" | b"to" | b"sig" => {
-                if (v.len() == 8 && v.iter().all(lowhex)) || (key == b"sig" && v == b"-") {
-                    exact = true;
-                } else {
-                    Self::redact(&mut v, mk);
-                }
-            }
-            b"road" => {
-                if v == b"null" || gm(&v, b"[1-9]") || gm(&v, b"1[0-6]") {
-                    exact = true;
-                } else {
-                    Self::redact(&mut v, mk);
-                }
-            }
-            b"b0" | b"out.b2" => {
-                if hex2(&v) {
-                    exact = true;
-                } else {
-                    Self::redact(&mut v, mk);
-                }
-            }
-            b"st" | b"out.st" => {
-                if !byte_list(&v) {
-                    Self::redact(&mut v, mk);
-                }
-            }
-            b"other" => {
-                if !frame_other(&v) {
-                    Self::redact(&mut v, mk);
-                }
-            }
-            b"remain" => {
-                if !remain_value(&v) {
-                    Self::redact(&mut v, mk);
-                }
-            }
-            b"src" | b"act" | b"attr" | b"b" | b"gate" | b"ipc" | b"why" | b"M" | b"role" | b"tick" => {
-                if !(in_list(SRC_VALUES, &v) || gm(&v, b"[A-Z?]->[A-Z?]")) {
-                    Self::redact(&mut v, mk);
-                }
-            }
-            b"key" => {
-                if !matches!(v.as_slice(), b"sys.danpung.aa" | b"sys.danpung.cp") {
-                    Self::redact(&mut v, mk);
-                }
-            }
-            b"build" => {
-                if gm(&v, b"danpung-+([0-9]).+([0-9]).+([0-9])?(-r+([0-9])?([a-z]))") {
-                    exact = true;
-                } else {
-                    Self::redact(&mut v, mk);
-                }
-            }
-            b"caller" => return Some((b"caller=<symbol-redacted>".to_vec(), false)),
             _ => return None,
+        };
+        if valid {
+            self.out.extend_from_slice(w);
+        } else {
+            self.out.extend_from_slice(key);
+            self.out.extend_from_slice(b"=<value-redacted>");
+            self.masked = true;
         }
-        Some((cat(&[key, b"=", &v]), exact))
+        Some(valid && exact)
+    }
+
+    fn number_field(&mut self, label: &[u8], value: &[u8]) {
+        self.out.extend_from_slice(label);
+        if log_int(value) {
+            self.out.extend_from_slice(value);
+        } else {
+            self.out.extend_from_slice(b"<value-redacted>");
+            self.masked = true;
+        }
+    }
+
+    // Work on this token only. A number in another approved token cannot
+    // combine with it to look like a phone number or a vehicle identifier.
+    fn mask_word(&mut self, at: usize) {
+        let Some(word) = self.out.get(at..) else {
+            return;
+        };
+        if mac_pos(word).is_some() {
+            let replacement = mac_mask(word);
+            self.out.truncate(at);
+            self.out.extend_from_slice(&replacement);
+            self.masked = true;
+        }
+        let Some(word) = self.out.get(at..) else {
+            return;
+        };
+        if sw(word, b"hex=") || sw(word, b"after=") {
+            return;
+        }
+        if has_vin(word) {
+            self.out.truncate(at + before(word, b"=").len());
+            self.out.extend_from_slice(b"=<VIN>");
+            self.masked = true;
+        }
+        let Some(word) = self.out.get_mut(at..) else {
+            return;
+        };
+        if has_d9(word)
+            || gm(word, b"*[0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]*")
+            || gm(word, b"*[0-9]-[0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]*")
+            || gm(word, b"*[0-9].[0-9]*.[0-9]*")
+        {
+            for c in word {
+                if c.is_ascii_digit() {
+                    *c = b'#';
+                }
+            }
+            self.masked = true;
+        }
+    }
+
+    fn own_tokens(&mut self, m: &[u8]) -> bool {
+        self.out.clear();
+        for word in tokens(m) {
+            let old = self.out.len();
+            if old != 0 {
+                self.out.push(b' ');
+            }
+            let at = self.out.len();
+            if has(word, b"=") {
+                match self.own_pair(word) {
+                    Some(true) => continue,
+                    Some(false) => {}
+                    None => {
+                        self.out.truncate(old);
+                        continue;
+                    }
+                }
+            } else if word
+                .strip_prefix(b"lanes-v")
+                .map_or_else(|| in_list(OWN_WORDS, word), |v| v.len() < 5 && digits(v))
+            {
+                self.out.extend_from_slice(word);
+            } else {
+                self.out.truncate(old);
+                continue;
+            }
+            self.mask_word(at);
+        }
+        !self.out.is_empty()
     }
 
     fn own_line(&mut self, l: &Ln) -> bool {
         let m = l.msg;
+        if l.tag == b"DanpungLane" && l.level == b"I" {
+            if let Some(body) = m.strip_prefix(b"labkey v=2 ") {
+                if crate::is_one_of(body, &[b"aa,keys,0", b"aa,keys,11", b"cp,knob,0", b"cp,knob,1"])
+                    || std::str::from_utf8(body).is_ok_and(crate::ctl::lab::key_report)
+                {
+                    self.out.extend_from_slice(m);
+                    return true;
+                }
+                return false;
+            }
+        }
         if m == b"RouteGuidanceComponent adds 7 MaxLaneGuidanceDescriptionLength=64, 8 MaxLaneGuidanceStorageCapacity=1" {
             self.out = b"cp_capability built=1 enabled=1 ids=3 limit=64 slots=1".to_vec();
             return true;
@@ -2313,39 +2397,39 @@ impl BasicFilter {
             return true;
         }
         let src = |s: &[u8], k: &[u8]| has_src(m, s, k);
-        let body = |k: &[u8]| after_word(m, k).to_vec();
+        let body = |k: &[u8]| after_word(m, k);
         if src(b"aa", b"navdiag") {
             let b = body(b"navdiag");
-            if !nav_diag_ok(&b) {
+            if !nav_diag_ok(b) {
                 return false;
             }
-            self.out = cat(&[b"src=aa navdiag ", &b]);
+            fill_parts(&mut self.out, &[b"src=aa navdiag ", b]);
             return true;
         }
         if src(b"aa", b"navlane") {
-            return self.fixed_line(b"navlane", NAVLANE, &body(b"navlane"), b"src=aa ");
+            return self.fixed_line(b"navlane", NAVLANE, body(b"navlane"), b"src=aa ");
         }
         if src(b"aa", b"navlegacy") {
             let b = body(b"navlegacy");
-            if !nav_legacy_ok(&b) {
+            if !nav_legacy_ok(b) {
                 return false;
             }
-            self.out = cat(&[b"src=aa navlegacy ", &b]);
+            fill_parts(&mut self.out, &[b"src=aa navlegacy ", b]);
             return true;
         }
         if src(b"aa", b"navmain") {
             let b = body(b"navmain");
-            if !nav_main_ok(&b) {
+            if !nav_main_ok(b) {
                 return false;
             }
-            self.out = cat(&[b"src=aa navmain ", &b]);
+            fill_parts(&mut self.out, &[b"src=aa navmain ", b]);
             return true;
         }
         if let Some(b) = m.strip_prefix(b"cpdiag ") {
             if !cp_diag_ok(b) {
                 return false;
             }
-            self.out = cat(&[b"cpdiag ", b]);
+            fill_parts(&mut self.out, &[b"cpdiag ", b]);
             return true;
         }
         if sw(m, b"themegate v=2 ") {
@@ -2368,18 +2452,25 @@ impl BasicFilter {
         ];
         for (s, k, t) in S1 {
             if src(s, k) {
-                return self.fixed_line(k, t, &body(k), &cat(&[b"src=", s, b" "]));
+                return self.projected_line(s, k, t, body(k));
             }
         }
         if has(m, b" src=aa hud") || has(m, b" src=cp hud") || has(m, b" src=stocknavi hud") {
             let s0 = after(m, b" src=");
-            let mk = before(after(s0, b" "), b" ").to_vec();
-            let s = before(s0, b" ").to_vec();
-            if matches!(mk.as_slice(), b"hudtrap" | b"hudturn" | b"hudpe" | b"hudsub2c" | b"hudremain" | b"hudint") {
-                return self.hud_line(l, &s, &mk);
+            let mk = before(after(s0, b" "), b" ");
+            let s = before(s0, b" ");
+            if crate::is_one_of(mk, &[
+                b"hudtrap",
+                b"hudturn",
+                b"hudpe",
+                b"hudsub2c",
+                b"hudremain",
+                b"hudint",
+            ]) {
+                return self.hud_line(l, s, mk);
             }
-            if matches!(cat(&[&s, b":", &mk]).as_slice(), b"cp:hudjv" | b"stocknavi:hudjv") {
-                return self.hud_junction_line(l, &s);
+            if mk == b"hudjv" && matches!(s, b"cp" | b"stocknavi") {
+                return self.hud_junction_line(l, s);
             }
             return false;
         }
@@ -2389,16 +2480,26 @@ impl BasicFilter {
             }
         }
         if src(b"stocknavi", b"barresult") {
-            return self.fixed_line(b"barresult", BAR_RESULT, &body(b"barresult"), b"src=stocknavi ");
+            return self.fixed_line(b"barresult", BAR_RESULT, body(b"barresult"), b"src=stocknavi ");
         }
-        const S2: [(&[u8], &[u8]); 7] = [(b"aasink", AASINK), (b"navfilter", NAVFILTER), (b"navproto", NAVPROTO), (b"aaside", AASIDE), (b"aactl", AACTL), (b"aaaudio", AAAUDIO), (b"navhold", NAVHOLD)];
+        if src(b"aa", b"aaav") {
+            let row=body(b"aaav");
+            let schema = if row.starts_with(b"v=2 ") { AA_AV2 } else { AA_AV };
+            return self.fixed_line(b"aaav", schema, row, b"src=aa ");
+        }
+        if src(b"aa", b"aagal") {
+            let row=body(b"aagal");
+            let schema = if row.starts_with(b"v=2 ") { AA_GAL2 } else { AA_GAL };
+            return self.fixed_line(b"aagal", schema, row, b"src=aa ");
+        }
+        const S2: [(&[u8], &[u8]); 9] = [(b"aabuf", AA_BUF), (b"aapark", AA_PARK), (b"aasink", AASINK), (b"navfilter", NAVFILTER), (b"navproto", NAVPROTO), (b"aaside", AASIDE), (b"aactl", AACTL), (b"aaaudio", AAAUDIO), (b"navhold", NAVHOLD)];
         for (k, t) in S2 {
             if src(b"aa", k) {
-                return self.fixed_line(k, t, &body(k), b"src=aa ");
+                return self.fixed_line(k, t, body(k), b"src=aa ");
             }
         }
         if has(m, b"aaplay") {
-            return src(b"aa", b"aaplay") && self.fixed_line(b"aaplay", AAPLAY, &body(b"aaplay"), b"src=aa ");
+            return src(b"aa", b"aaplay") && self.fixed_line(b"aaplay", AAPLAY, body(b"aaplay"), b"src=aa ");
         }
         const LIB: [(&[u8], &[u8]); 4] = [(b"aaversion", AAVERSION), (b"aaraw", AARAW), (b"aakind", AAKIND), (b"aasdp", AASDP)];
         for (k, t) in LIB {
@@ -2409,7 +2510,7 @@ impl BasicFilter {
         const S3: [(&[u8], &[u8]); 3] = [(b"navinit", NAVINIT), (b"navstart", NAVSTART), (b"navsession", NAVSESSION)];
         for (k, t) in S3 {
             if src(b"aa", k) {
-                return self.fixed_line(k, t, &body(k), b"src=aa ");
+                return self.fixed_line(k, t, body(k), b"src=aa ");
             }
         }
         if tokens(OWN_REJECT).any(|k| has(m, k)) || has(m, b" refresh v=") || tokens(OWN_REJECT2).any(|k| has(m, k)) {
@@ -2419,53 +2520,7 @@ impl BasicFilter {
             self.out = b"Danpung diagnostic failure <details-redacted>".to_vec();
             return true;
         }
-        let mut out = B::new();
-        for w in tokens(m) {
-            let (mut safe, exact) = if has(w, b"=") {
-                match self.own_pair(w) {
-                    Some(p) => p,
-                    None => continue,
-                }
-            } else if let Some(v) = w.strip_prefix(b"lanes-v") {
-                if !digits(v) || v.len() >= 5 {
-                    continue;
-                }
-                (w.to_vec(), false)
-            } else if in_list(OWN_WORDS, w) {
-                (w.to_vec(), false)
-            } else {
-                continue;
-            };
-            if !exact {
-                if mac_pos(&safe).is_some() {
-                    safe = mac_mask(&safe);
-                    self.masked = true;
-                }
-                if !(sw(&safe, b"hex=") || sw(&safe, b"after=")) {
-                    if has_vin(&safe) {
-                        safe = cat(&[before(&safe, b"="), b"=<VIN>"]);
-                        self.masked = true;
-                    }
-                    if has_d9(&safe)
-                        || gm(&safe, b"*[0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]*")
-                        || gm(&safe, b"*[0-9]-[0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]*")
-                        || gm(&safe, b"*[0-9].[0-9]*.[0-9]*")
-                    {
-                        safe = safe.iter().map(|&c| if c.is_ascii_digit() { b'#' } else { c }).collect();
-                        self.masked = true;
-                    }
-                }
-            }
-            if !out.is_empty() {
-                out.push(b' ');
-            }
-            out.extend_from_slice(&safe);
-        }
-        if out.is_empty() {
-            return false;
-        }
-        self.out = out;
-        true
+        self.own_tokens(m)
     }
 
     // ---------------------------------------------------------------- 순정 시스템 줄
@@ -2591,7 +2646,7 @@ impl BasicFilter {
                     b"0A" => 1,
                     b"03" => 2,
                     b"01" => 4,
-                    b"04" | b"05" | b"06" | b"08" | b"09" | b"0B" => 8,
+                    part if crate::is_one_of(part, &[b"04", b"05", b"06", b"08", b"09", b"0B"]) => 8,
                     _ => 0,
                 };
             }
@@ -2794,7 +2849,7 @@ impl BasicFilter {
     fn cp_link_observe(&mut self, l: &Ln) -> bool {
         let Some((ev, val)) = cp_link_event(l.tag, l.msg) else { return false };
         if self.cpl_active == 0 {
-            if matches!(l.tag, b"TccCarPlay" | b"CarPlay_" | b"CarPlayService") {
+            if crate::is_one_of(l.tag, &[b"TccCarPlay", b"CarPlay_", b"CarPlayService"]) {
                 self.cp_link_begin(l);
             } else {
                 return false;
@@ -2828,7 +2883,7 @@ impl BasicFilter {
         if !self.cp_link_observe(l) {
             return false;
         }
-        self.out = self.cpl_line.clone();
+        self.out.clone_from(&self.cpl_line);
         true
     }
 
@@ -2857,6 +2912,9 @@ impl BasicFilter {
 
     fn cp_system_line(&mut self, l: &Ln) -> bool {
         let Some(b) = l.msg.strip_prefix(b"[ CarPlayService ] ") else { return false };
+        if let Some((event, detail, _)) = crate::incident::cp_display(b) {
+            return self.se(2, event, detail, 0, 0);
+        }
         let simple: [(&[u8], i32, i32, i32); 18] = [
             (b"onSessionCreated()", 2, 1, 0),
             (b"onSessionInitialized()", 2, 2, 0),
@@ -3127,14 +3185,14 @@ impl BasicFilter {
         for (p, ok) in [(&b"<BTCM> Bluetooth Connection is successed to ("[..], 1i32), (b"<BTCM> Bluetooth Connection is failed to (", 0)] {
             if pm(m, p, b" from ") {
                 let t = match after_last(m, b" from ") {
-                    b"BTCMSM_TYPE_CON_INCOMING" => 1,
-                    b"BTCMSM_TYPE_CON_OUTGOING" => 2,
-                    b"BTCMSM_TYPE_CON_AUTO" => 3,
-                    b"BTCMSM_TYPE_CON_CALL_ONLY" => 4,
-                    b"BTCMSM_TYPE_CON_AUDIO_ONLY" => 5,
-                    b"BTCMSM_TYPE_CON_LINKLOSS" => 6,
-                    b"BTCMSM_TYPE_CON_CHECKING" => 7,
-                    b"BTCMSM_TYPE_UNKNOWN" => 0,
+                    part if part == b"BTCMSM_TYPE_CON_INCOMING" => 1,
+                    part if part == b"BTCMSM_TYPE_CON_OUTGOING" => 2,
+                    part if part == b"BTCMSM_TYPE_CON_AUTO" => 3,
+                    part if part == b"BTCMSM_TYPE_CON_CALL_ONLY" => 4,
+                    part if part == b"BTCMSM_TYPE_CON_AUDIO_ONLY" => 5,
+                    part if part == b"BTCMSM_TYPE_CON_LINKLOSS" => 6,
+                    part if part == b"BTCMSM_TYPE_CON_CHECKING" => 7,
+                    part if part == b"BTCMSM_TYPE_UNKNOWN" => 0,
                     _ => return false,
                 };
                 self.se(18, 19, t, ok, 0);
@@ -3191,13 +3249,13 @@ impl BasicFilter {
         // These broadcasts describe different UI journeys. Preserve a
         // deliberate device choice and the stock disconnect notice alike.
         match b {
-            b"WirelessPhoneProjectionReceiver Action is: com.daudio.app.PhoneProjection.Wireless.GLOBAL_POPUP" =>
+            part if part == b"WirelessPhoneProjectionReceiver Action is: com.daudio.app.PhoneProjection.Wireless.GLOBAL_POPUP" =>
                 return self.se(6, 44, 1, 0, 0),
-            b"PhoneProjectionPopupReceiver Action is : com.daudio.app.PhoneProjection.COMMON_POPUP" =>
+            part if part == b"PhoneProjectionPopupReceiver Action is : com.daudio.app.PhoneProjection.COMMON_POPUP" =>
                 return self.se(6, 44, 2, 0, 0),
-            b"=====>> ACTION_SHOW_COMMON_POPUP, popup type is  <<=====4" => return self.se(6, 44, 2, 4, 0),
-            b"isAllDeviceSettingsOff: true" => return self.se(6, 45, 1, 0, 0),
-            b"isAllDeviceSettingsOff: false" => return self.se(6, 45, 0, 0, 0),
+            part if part == b"=====>> ACTION_SHOW_COMMON_POPUP, popup type is  <<=====4" => return self.se(6, 44, 2, 4, 0),
+            part if part == b"isAllDeviceSettingsOff: true" => return self.se(6, 45, 1, 0, 0),
+            part if part == b"isAllDeviceSettingsOff: false" => return self.se(6, 45, 0, 0, 0),
             _ => {}
         }
         const SIMPLE: [(&[u8], i32, i32); 32] = [
@@ -3342,8 +3400,8 @@ impl BasicFilter {
         }
         if b == b"onPause() finish Activity" {
             let a = match cls {
-                b"WirelessAlertDialogActivity" => 1,
-                b"AlertDialogActivity" => 2,
+                part if part == b"WirelessAlertDialogActivity" => 1,
+                part if part == b"AlertDialogActivity" => 2,
                 _ => return false,
             };
             return self.se(6, 37, a, 0, 0);
@@ -3435,7 +3493,7 @@ impl BasicFilter {
                 }
                 let c = match c {
                     b"USB" => 1,
-                    b"Wireless" => 2,
+                    part if part == b"Wireless" => 2,
                     _ => return false,
                 };
                 if c == 2 {
@@ -3563,9 +3621,9 @@ impl BasicFilter {
         let m = l.msg;
         // Only the two physical favourites when released. No other key data.
         match m {
-            b"GalReceiverService : onAllKeyForService action = 1, flags = 0, keyCode = 279, isViewHandled = false" =>
+            part if part == b"GalReceiverService : onAllKeyForService action = 1, flags = 0, keyCode = 279, isViewHandled = false" =>
                 return self.se(6, 46, 279, 0, 0),
-            b"GalReceiverService : onAllKeyForService action = 1, flags = 0, keyCode = 294, isViewHandled = false" =>
+            part if part == b"GalReceiverService : onAllKeyForService action = 1, flags = 0, keyCode = 294, isViewHandled = false" =>
                 return self.se(6, 46, 294, 0, 0),
             _ => {}
         }
@@ -3723,9 +3781,9 @@ impl BasicFilter {
     fn audio_pass(&mut self, l: &Ln, mode: u8, slot: usize, value: &[u8]) -> bool {
         let now = cat(&[l.date, b" ", before_last(l.clock, b".")]);
         let t = match l.tag {
-            b"MicomAudioManager" => 1,
-            b"CarPlay_" => 2,
-            b"GalReceiver" => 3,
+            part if part == b"MicomAudioManager" => 1,
+            part if part == b"CarPlay_" => 2,
+            part if part == b"GalReceiver" => 3,
             _ => 0,
         };
         if self.audio_cap_at[t] != now {
@@ -3991,10 +4049,10 @@ impl BasicFilter {
             if b == b"Current mode is not GPM mode, but the media status is playing, so send media pause to MD!" {
                 return self.audio_pass(l, 1, 16, b"") && self.se(9, 2, 0, 0, 0);
             }
-            if matches!(b, b" sendBroadcast OEM_SOUND_ON" | b"sendBroadcast OEM_SOUND_ON") {
+            if crate::is_one_of(b, &[b" sendBroadcast OEM_SOUND_ON", b"sendBroadcast OEM_SOUND_ON"]) {
                 return self.audio_pass(l, 0, 0, b"") && self.se(9, 3, 1, 0, 0);
             }
-            if matches!(b, b" sendBroadcast OEM_SOUND_OFF" | b"sendBroadcast OEM_SOUND_OFF") {
+            if crate::is_one_of(b, &[b" sendBroadcast OEM_SOUND_OFF", b"sendBroadcast OEM_SOUND_OFF"]) {
                 return self.audio_pass(l, 0, 0, b"") && self.se(9, 3, 0, 0, 0);
             }
         }
@@ -4099,12 +4157,12 @@ impl BasicFilter {
         }
         if let Some(v) = b.strip_prefix(b"==========================> updateMicomAudioStatus AudioType is ") {
             let n = match v {
-                b"Unknown" => -1,
-                b"Compatibility" => 0,
-                b"Default" => 1,
+                part if part == b"Unknown" => -1,
+                part if part == b"Compatibility" => 0,
+                part if part == b"Default" => 1,
                 b"Media" => 2,
-                b"Telephony" => 3,
-                b"SpeechRecognition" => 4,
+                part if part == b"Telephony" => 3,
+                part if part == b"SpeechRecognition" => 4,
                 b"Alert" => 5,
                 _ => return false,
             };
@@ -4304,6 +4362,7 @@ impl BasicFilter {
         true
     }
 
+    #[inline(never)]
     fn stream_kind_nav(&self, l: &Ln) -> bool {
         let o = self.out.as_slice();
         let mut nav = false;
@@ -4325,11 +4384,16 @@ impl BasicFilter {
             b"src=aa aaraw ",
             b"src=aa aakind ",
             b"src=aa aasink ",
+            b"src=aa aaav ",
+            b"src=aa aabuf ",
+            b"src=aa aapark ",
+            b"src=aa aagal ",
             b"src=aa aasdp ",
             b"src=aa navinit ",
             b"src=aa navstart ",
             b"src=aa aaaudio ",
             b"src=aa aaplay ",
+            b"labkey v=2 ",
         ]
         .iter()
         .any(|p| sw(o, p))
@@ -4377,24 +4441,24 @@ impl BasicFilter {
         let lv = l.level;
         let any = |set: &[u8]| lv.len() == 1 && set.contains(&lv[0]);
         match l.tag {
-            b"AndroidRuntime" if any(b"EF") => self.java_line(l),
+            part if part == b"AndroidRuntime" && any(b"EF") => self.java_line(l),
             b"libc" if lv == b"F" => self.libc_line(l),
             b"DEBUG" if any(b"IWEF") => self.debug_line(l),
-            b"dalvikvm" if any(b"WEF") => self.dalvik_line(l),
-            b"ActivityManager" if any(b"IWEF") => {
+            part if part == b"dalvikvm" && any(b"WEF") => self.dalvik_line(l),
+            part if part == b"ActivityManager" && any(b"IWEF") => {
                 self.pp_proc_note(l);
                 self.activity_line(l) || self.activity_start_line(l)
             }
-            b"AAProjection" if any(b"VDIWEF") => {
+            part if part == b"AAProjection" && any(b"VDIWEF") => {
                 self.aa_audio_line(l) || self.aa_pp_line(l) || self.aa_gpm_line(l) || self.aa_system_line(l) || self.aa_link_line(l) || self.aa_session_line(l)
             }
-            b"CarPlayService" if any(b"VDIWEF") => self.cp_system_line(l) || self.cp_native_line(l),
-            b"MountService" if any(b"DIWE") => self.mount_system_line(l),
-            b"A2dpStateMachine" if any(b"DIWE") => self.bt_system_line(l),
-            b"MediaFocusControl" if any(b"IWE") => self.focus_system_line(l),
-            b"BTCMService" if lv == b"I" => self.btcm_system_line(l),
-            b"BTCMStateMachine" if lv == b"I" => self.btcm_sm_line(l),
-            b"DanpungMedia" if lv == b"I" => {
+            part if part == b"CarPlayService" && any(b"VDIWEF") => self.cp_system_line(l) || self.cp_native_line(l),
+            part if part == b"MountService" && any(b"DIWE") => self.mount_system_line(l),
+            part if part == b"A2dpStateMachine" && any(b"DIWE") => self.bt_system_line(l),
+            part if part == b"MediaFocusControl" && any(b"IWE") => self.focus_system_line(l),
+            part if part == b"BTCMService" && lv == b"I" => self.btcm_system_line(l),
+            part if part == b"BTCMStateMachine" && lv == b"I" => self.btcm_sm_line(l),
+            part if part == b"DanpungMedia" && lv == b"I" => {
                 if sw(m, b"media v=3 ") {
                     if !super::records::media_v3_bytes(m) {
                         false
@@ -4421,24 +4485,24 @@ impl BasicFilter {
                     false
                 }
             }
-            b"DanpungClimate" | b"DanpungTheme" | b"DanpungExistingAp" if any(b"VDIWEF") => {
+            part if crate::is_one_of(part, &[b"DanpungClimate", b"DanpungTheme", b"DanpungExistingAp"]) && any(b"VDIWEF") => {
                 match super::records::structured_tag_line(l.tag, m) {
                     Some(row) => {
-                        self.out = row;
+                        row.clone_into(&mut self.out);
                         true
                     }
                     None => false,
                 }
             }
-            b"DanpungPPSwitch" if any(b"VDIWEF") => self.switch_line(l),
-            b"DanpungBt" if lv == b"I" => match bt_guard_event(l.msg) {
+            part if part == b"DanpungPPSwitch" && any(b"VDIWEF") => self.switch_line(l),
+            part if part == b"DanpungBt" && lv == b"I" => match bt_guard_event(l.msg) {
                 Some(e) => {
-                    self.out = cat(&[b"btguard v=1 ev=", &nb(e)]);
+                    fill_parts(&mut self.out, &[b"btguard v=1 ev=", &nb(e)]);
                     true
                 }
                 None => false,
             },
-            b"DanpungPPOwner" if any(b"VDIWEF") => {
+            part if part == b"DanpungPPOwner" && any(b"VDIWEF") => {
                 self.owner_line(l)
                     || self.owner_auto_line(l)
                     || self.owner_keepbt_line(l)
@@ -4446,16 +4510,16 @@ impl BasicFilter {
                     || self.owner_family(l)
                     || self.owner_cplayout_line(l)
             }
-            b"PhoneProjection" if any(b"DIWE") => self.pp_system_line(l),
-            b"DiPOManager" if lv == b"E" => self.dipo_system_line(l),
-            b"DanpungPattern" if lv == b"I" => self.pattern_line(l),
-            b"MicomAudioManager" if any(b"DIWEF") => self.micom_audio_line(l),
-            b"CarPlay_" if any(b"IWEF") => self.carplay_audio_line(l) || self.cp_active_line(l) || self.cp_boot_line(l),
-            b"TccCarPlay" if any(b"IWEF") => {
+            part if part == b"PhoneProjection" && any(b"DIWE") => self.pp_system_line(l),
+            part if part == b"DiPOManager" && lv == b"E" => self.dipo_system_line(l),
+            part if part == b"DanpungPattern" && lv == b"I" => self.pattern_line(l),
+            part if part == b"MicomAudioManager" && any(b"DIWEF") => self.micom_audio_line(l),
+            part if part == b"CarPlay_" && any(b"IWEF") => self.carplay_audio_line(l) || self.cp_active_line(l) || self.cp_boot_line(l),
+            part if part == b"TccCarPlay" && any(b"IWEF") => {
                 if has(l.msg, b"danpung-cp-link ") {
                     match cp_link_message(l.msg) {
                         Some(v) => {
-                            self.out = cat(&[b"danpung-cp-link ", &v]);
+                            fill_parts(&mut self.out, &[b"danpung-cp-link ", &v]);
                             self.cpl_msg = v;
                             true
                         }
@@ -4465,10 +4529,10 @@ impl BasicFilter {
                     self.cp_active_line(l) || self.cp_boot_line(l)
                 }
             }
-            b"hostapd" if any(b"IWE") => self.cp_active_line(l) || self.cp_boot_line(l),
-            b"dnsmasq" if lv == b"I" => self.cp_active_line(l) || self.cp_boot_line(l),
-            b"DanpungLane" | b"DanpungCpLanes" if any(b"VDIWEF") => self.own_line(l),
-            b"GalReceiver" if any(b"WE") => self.gal_native_line(l),
+            part if part == b"hostapd" && any(b"IWE") => self.cp_active_line(l) || self.cp_boot_line(l),
+            part if part == b"dnsmasq" && lv == b"I" => self.cp_active_line(l) || self.cp_boot_line(l),
+            part if crate::is_one_of(part, &[b"DanpungLane", b"DanpungCpLanes"]) && any(b"VDIWEF") => self.own_line(l),
+            part if part == b"GalReceiver" && any(b"WE") => self.gal_native_line(l),
             b"iAP2" if lv == b"D" => self.cp_boot_line(l),
             b"iAP2" if lv == b"E" => self.iap2_native_line(l) || self.iap2_shape(l),
             _ => false,
@@ -4576,13 +4640,15 @@ impl BasicFilter {
         let navable = in_tm(b"CarPlayService:", b"onSession")
             || in_tm(b"CarPlayService:", b"onAudioStream")
             || in_tm(b"CarPlay_:", b"DIPOALT")
-            || [&b"Alt:"[..], b"Alt audio setting up ", b"ThreadPlayback()", b"danpung-nav-audio v=1 ", b"danpung-nav-audio v=2 ", b"danpung-nav-audio v=3 "]
+            || [&b"Alt:"[..], b"Alt audio setting up ", b"ThreadPlayback()", b"danpung-nav-audio v=1 ", b"danpung-nav-audio v=2 ", b"danpung-nav-audio v=3 ", b"danpung-nav-audio v=4 "]
                 .iter()
                 .any(|k| in_tm(b"TccCarPlay:", k));
         if self.live_row && navable && self.nav.event(l.tag, l.msg, l.stamp, &cat(&[l.pid, b"/", l.tid])) {
             self.live_dirty = true;
         }
-        if self.memory.is_none() && self.live_row && !skip_equal && self.g.s_active != 1 {
+        // The in-memory incident replay also needs original PID/TID and
+        // logger time. This monitor has no sockets, device probes or writes.
+        if self.memory.is_some() || (self.live_row && !skip_equal && self.g.s_active != 1) {
             self.aa_timing.observe(&l);
         }
         let mut ok = self.classify(&mut l);
@@ -4601,7 +4667,7 @@ impl BasicFilter {
             if !self.out.is_empty() && ok {
                 self.extra = cat(&[b"navaudio v=1 ", &self.nav.summary]);
             } else {
-                self.out = cat(&[b"navaudio v=1 ", &self.nav.summary]);
+                fill_parts(&mut self.out, &[b"navaudio v=1 ", &self.nav.summary]);
                 ok = true;
             }
         }
@@ -4674,7 +4740,7 @@ impl BasicFilter {
             self.system_accepted += 1;
             if self.live_row { self.audio_note(); }
         }
-        if self.live_row && matches!(l.tag, b"AndroidRuntime" | b"libc" | b"DEBUG") {
+        if self.live_row && crate::is_one_of(l.tag, &[b"AndroidRuntime", b"libc", b"DEBUG"]) {
             self.crash_sync();
         }
         Ok(FeedStatus::Continue)
@@ -4748,7 +4814,74 @@ impl Filter for BasicFilter {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_numeric_ev_stop_band_survives() {
+        let row = "v=1 seq=42 kind=32774 bytes=40 scan=1 parse=2 level=-1 fields=2 steps=0 lanes=- dirs=0 shapes=0 recfields=0 unknown=0 overflow=0 tagcap=0 tags=- psteps=0 planes=- pdirs=0 prec=0 selected=-1 frame=0 gate=0 output=0";
+        assert!(super::nav_diag_ok(row.as_bytes()));
+        for band in ["0", "1", "2", "3", "180000", "2 name=private", "2 evnext=0", "-1"] {
+            assert_eq!(super::nav_diag_ok(format!("{row} evnext={band}").as_bytes()), matches!(band, "0" | "1" | "2"));
+        }
+    }
+
     use super::*;
+
+    #[test]
+    fn projected_tokens_use_only_the_current_record_and_keep_the_same_redactions() {
+        let dir = std::env::temp_dir().join(format!("dp-own-record-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut filter = BasicFilter::open(&dir, &Start::default()).unwrap();
+        for (input, expected, masked) in [
+            ("turn ignored=raw tick stray", "turn tick", false),
+            ("t=1780000000123 up=123456789 src=aa", "t=1780000000123 up=123456789 src=aa", false),
+            ("lane_m=15epoch=7 age=123456789 src=cp", "lane_m=15 epoch=7 age=######### src=cp", true),
+            ("lane_m=bad=0epoch=8", "lane_m=<value-redacted> epoch=8", true),
+            ("lane_m=15epoch=04", "lane_m=15 epoch=<value-redacted>", true),
+            ("lane_m=epoch=", "lane_m=<value-redacted> epoch=<value-redacted>", true),
+            ("src=bad t=01 pub=-", "src=<value-redacted> t=<value-redacted> pub=-", true),
+            ("ep=5/7 caller=private tail=discard", "ep=5/7 caller=<symbol-redacted>", false),
+            ("src=cp private note=discard ar=garbage", "src=cp ar=<value-redacted>", true),
+            ("unknown=private free-text", "", false),
+            ("turn", "turn", false),
+        ] {
+            filter.masked = false;
+            assert_eq!(filter.own_tokens(input.as_bytes()), !expected.is_empty());
+            assert_eq!(filter.out, expected.as_bytes());
+            assert_eq!(filter.masked, masked);
+        }
+        drop(filter);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_registered_source_and_path_can_emit_hud_or_bar_rows() {
+        let dir = std::env::temp_dir().join(format!("dp-hud-rows-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut filter = BasicFilter::open(&dir, &Start::default()).unwrap();
+        for source in ["aa", "cp", "stocknavi", "unknown"] {
+            for path in 0..=8 {
+                let phone = matches!((source, path), ("aa", 1) | ("cp", 2));
+                let turn = format!("x src={source} hudturn v=1 seq=1 path={path} len=0 b0=-1 b1=-1 b2=-1 b3=-1 b4=-1 proj=1 skip=0");
+                let accept = phone || (source == "stocknavi" && matches!(path, 3 | 8));
+                let row = filter.projection_text(b"DanpungLane", turn.as_bytes());
+                assert_eq!(row.is_some(), accept);
+                if let Some(text) = row {
+                    assert_eq!(text, turn.trim_start_matches("x ").as_bytes());
+                }
+                for ev in 0..=19 {
+                    let msg = format!("x src={source} trapbar v=1 seq=1 ev={ev} path={path} bar=0 stock=0 zone=1");
+                    let got = filter.projection_text(b"DanpungLane", msg.as_bytes());
+                    let pass = (phone && matches!(ev, 10..=12 | 14..=17))
+                        || (source == "stocknavi" && path <= 2 && matches!(ev, 1..=9 | 13));
+                    assert_eq!(got.is_some(), pass, "{msg}");
+                    if let Some(text) = got {
+                        assert_eq!(text, msg.trim_start_matches("x ").as_bytes());
+                    }
+                }
+            }
+        }
+        drop(filter);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn device_chooser_and_disconnect_are_distinct_and_numeric() {
@@ -4764,7 +4897,23 @@ mod tests {
             "D AAProjection: GalReceiverService : onAllKeyForService action = 1, flags = 0, keyCode = 294, isViewHandled = false",
             "D AAProjection: GalReceiverService : onAllKeyForService action = 1, flags = 0, keyCode = 91, isViewHandled = false",
             "I PhoneProjection: [ PhoneProjectionReceiver ] =====>> ACTION_SHOW_COMMON_POPUP, popup type is  <<=====4",
+            "I DanpungLane: dp src=aa aaav v=1 link=1 high=1 ch=20 sync=1 limit=300 vtc=1 min=40 max=70 on=1 gate=0 start=2 opt=6 bad=0 audio=150 video=85 pair=64 paced=22 miss=0 skew=-23 lag=66 wait=0 focus=1 hints=3 clock=1",
+            "I DanpungLane: dp src=aa aapark v=1 link=9 moving=0 p=1 brake=-1 epb=0 reg=0",
+            "I DanpungLane: dp src=aa aapark v=1 link=9 moving=2 p=1 brake=-1 epb=0 reg=0",
+            "I DanpungLane: dp src=aa aapark v=1 link=9 moving=0 p=1 brake=-1 epb=0 reg=0 private",
+            "I DanpungLane: dp src=aa aaav v=2 link=1 high=1 ch=20 sync=1 limit=300 vtc=1 min=40 max=70 on=1 gate=0 start=2 opt=6 bad=0 audio=150 video=85 pair=64 paced=22 miss=0 skew=-23 lag=66 wait=0 focus=1 hints=3 clock=1 elapsed=17 done=17 abort=2 samples=60 pre=420 post=122 late=1 bound=3",
+            "I DanpungLane: dp src=aa aabuf v=1 link=7 lead_ms=80 primed=2 warm=101 fail=0 queued=214 over=141 badlag=0 reset=2 gap=1 skew=-622 holds=338 done=337 abort=1 ahead=639 spent=5555 peak=430",
+            "I DanpungLane: dp src=aa aabuf v=1 link=7 lead_ms=80 primed=2 warm=101 fail=0 queued=214 over=141 badlag=0 reset=2 gap=1 skew=-622 holds=338 done=337 abort=1 ahead=639 spent=5555 peak=432 private",
+            "I DanpungLane: dp src=aa aabuf v=1 link=7 lead_ms=80 primed=2 warm=101 fail=0 queued=214 over=141 badlag=0 reset=2 gap=1 skew=-622 holds=338 done=337 abort=1 ahead=1639 spent=5555 peak=430",
+            "I DanpungLane: dp src=aa aaav v=2 link=1 high=1 ch=20 sync=1 limit=300 vtc=1 min=40 max=70 on=1 gate=0 start=2 opt=6 bad=0 audio=150 video=85 pair=64 paced=22 miss=0 skew=-23 lag=66 wait=0 focus=1 hints=3 clock=1 elapsed=17 done=17 abort=2 samples=60 pre=420 post=122 late=1 bound=3 private",
+            "I DanpungLane: dp src=aa aaav v=2 link=1 high=1 ch=20 sync=1 limit=300 vtc=1 min=40 max=70 on=1 gate=0 start=2 opt=6 bad=0 audio=150 video=85 pair=64 paced=22 miss=0 skew=-23 lag=66 wait=0 focus=1 hints=3 clock=1 elapsed=501 done=17 abort=2 samples=60 pre=420 post=122 late=1 bound=3",
+            "I DanpungLane: dp src=aa aaav v=1 link=1 high=1 ch=20 sync=1 limit=300 vtc=1 min=40 max=70 on=1 gate=0 start=2 opt=6 bad=0 audio=150 video=85 pair=64 paced=22 miss=0 skew=-23 lag=66 wait=0 focus=1 hints=3 clock=1 private",
             "I DanpungLane: dp src=aa aasink v=1 ev=2 kind=32789 ok=45 fail=0",
+            "I DanpungLane: dp src=aa aagal v=1 link=1 offer=3 sub=3 tx=2 soc=75500 range=321000 cap=77400 wh=58437 forecasts=1 invalid=0 q=2 m=120 left=88 eta=23 pct=0 dte=45 sec=-1 min=70 watt=50 dwell=-1 stops=1 charge=1 routes=1 bad=0 legs=2 steps=3 dest=1 nack=1 retry=2 radv=1 ropen=1 rrx=4 rdo=3 rok=2 rbad=1",
+            "I DanpungLane: dp src=aa aagal v=2 link=1 offer=3 sub=0 tx=1 soc=75500 range=321000 cap=77400 wh=58437 forecasts=1 invalid=0 q=2 m=120 left=88 eta=23 pct=0 dte=45 sec=-1 min=70 watt=50 dwell=-1 stops=1 charge=1 routes=1 bad=0 legs=2 steps=3 dest=1 nack=1 retry=2 radv=1 ropen=1 rrx=4 rdo=3 rok=2 rbad=1 seed=3 seen=1 txsoc=54000",
+            "I DanpungLane: dp src=aa aagal v=2 link=1 offer=3 sub=0 tx=1 soc=75500 range=321000 cap=77400 wh=58437 forecasts=1 invalid=0 q=2 m=120 left=88 eta=23 pct=0 dte=45 sec=-1 min=70 watt=50 dwell=-1 stops=1 charge=1 routes=1 bad=0 legs=2 steps=3 dest=1 nack=1 retry=2 radv=1 ropen=1 rrx=4 rdo=3 rok=2 rbad=1 seed=4 seen=1 txsoc=54000",
+            "I DanpungLane: dp src=aa aagal v=2 link=1 offer=3 sub=0 tx=1 soc=75500 range=321000 cap=77400 wh=58437 forecasts=1 invalid=0 q=2 m=120 left=88 eta=23 pct=0 dte=45 sec=-1 min=70 watt=50 dwell=-1 stops=1 charge=1 routes=1 bad=0 legs=2 steps=3 dest=1 nack=1 retry=2 radv=1 ropen=1 rrx=4 rdo=3 rok=2 rbad=1 seed=3 seen=1 txsoc=99999 private",
+            "I DanpungLane: dp src=aa aagal v=1 link=1 offer=3 sub=3 tx=2 soc=75500 range=321000 cap=77400 wh=58437 forecasts=1 invalid=0 q=3 m=120 left=88 eta=23 pct=0 dte=45 sec=-1 min=70 watt=50 dwell=-1 stops=1 charge=1 routes=1 bad=0 legs=2 steps=3 dest=1 nack=1 retry=2 radv=1 ropen=1 rrx=4 rdo=3 rok=2 rbad=1 private",
             "I DanpungLane: dp src=aa aasink v=1 ev=2 kind=32789 ok=15 fail=0 private",
         ] {
             filter.feed_line(format!("12-20 21:57:24.420 1042 101 {row}").as_bytes()).unwrap();
@@ -4772,10 +4921,45 @@ mod tests {
         assert_eq!(filter.finish(None), 0);
         let s = std::fs::read_to_string(dir.join("events.txt")).unwrap();
         for needle in ["event=46 a=279", "event=46 a=294", "event=44 a=1", "event=45 a=1",
-                       "event=34 a=8", "event=44 a=2 b=4", "aasink v=1 ev=2 kind=32789 ok=45 fail=0"] {
+                       "event=34 a=8", "event=44 a=2 b=4", "skew=-23 lag=66 wait=0 focus=1 hints=3 clock=1", "pre=420 post=122 late=1 bound=3", "legs=2 steps=3 dest=1", "aasink v=1 ev=2 kind=32789 ok=45 fail=0"] {
             assert!(s.contains(needle), "{needle} in {s}");
         }
-        assert!(!s.contains("event=46 a=91") && !s.contains("ok=15") && !s.contains("private"));
+        assert!(s.contains("aapark v=1 link=9 moving=0 p=1 brake=-1 epb=0 reg=0"),"{s}");
+        assert!(!s.contains("moving=2"));
+        assert!(s.contains("ahead=639 spent=5555 peak=430") && !s.contains("ahead=1639") && !s.contains("peak=432"),"{s}");
+        assert!(s.contains("seed=3 seen=1 txsoc=54000") && !s.contains("seed=4") && !s.contains("txsoc=99999"),"{s}");
+        assert!(!s.contains("event=46 a=91") && !s.contains("ok=15") && !s.contains("private") && !s.contains("elapsed=501"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn developer_key_receipts_exclude_coordinates_names_and_arbitrary_payloads() {
+        use crate::logd::{BasicFilter, DetailFilter, Filter, Start};
+        let dir = std::env::temp_dir().join(format!("dcore-key-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut basic = BasicFilter::open(&dir, &Start::default()).unwrap();
+        let mut detail = DetailFilter::open(&dir, &Start::default()).unwrap();
+        let good = ["cp,knob,0", "cp,knob,1", "aa,keys,11", "aa,223,down,745,rotate", "aa,224,down,6,click", "cp,243,up,9,near"];
+        for row in good.iter().chain(["aa,223,up,1,private","aa,223,down,2,rotate,x=100",
+                "aa,223,up,16777216,failed","aa,223,up,01012345678,failed",
+                "aa,220,up,3,input","cp,243,up,2,near,private","cp,knob,2","cp,knob,1,private"].iter()) {
+            let line=format!("12-20 21:57:24.420 1042 101 I DanpungLane: labkey v=2 {row}");
+            basic.feed_line(line.as_bytes()).unwrap();
+            detail.feed_line(line.as_bytes()).unwrap();
+        }
+        assert_eq!(basic.finish(None),0);
+        assert_eq!(detail.finish(None),0);
+        for filename in ["events.txt", "detail.txt"] {
+            let text=std::fs::read_to_string(dir.join(filename)).unwrap();
+            let mut kept=0;
+            for line in text.lines().filter(|l|l.contains("labkey")) {
+                assert!(good.iter().any(|v|line.ends_with(v)),"{line}");
+                assert_eq!(crate::logd::export_line(filename,line.as_bytes()),line.as_bytes());
+                kept+=1;
+            }
+            assert_eq!(kept,good.len(),"{filename} {text}");
+            assert!(!text.contains("private"));
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

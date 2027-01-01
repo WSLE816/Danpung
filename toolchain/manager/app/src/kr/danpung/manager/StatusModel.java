@@ -100,7 +100,7 @@ final class StatusModel {
         return "done".equals(job) || "lost".equals(job);
     }
 
-    /** Records of a lost Android Auto link. They are part of the incidents total. */
+    /** Records of lost projection links. They are part of the incidents total. */
     private int incidentLinks() {
         int links = number("incident_links", 0);
         return links > 0 && links <= number("incidents", 0) ? links : 0;
@@ -135,20 +135,23 @@ final class StatusModel {
     /** The notice on the 기록 tab. A lost link has no known cause, so it is never called an error. */
     String incidentNotice() {
         boolean links = onlyLinks();
+        String source = get("incident_source", "");
+        String phone = "cp".equals(source) ? "CarPlay"
+                : "both".equals(source) ? t("휴대전화", "phone") : "Android Auto";
         if (number("incidents", 0) == SLOTS) {
             if (!links && incidentLinks() > 0) {
                 return t("기록 20건이 모두 찼습니다. 새 기록이 생기면 이전 기록 하나를 교체합니다. 정차 후 USB에 저장하세요.",
                     "All 20 slots are full. The next record replaces an earlier one. Save to USB while parked.");
             }
             return links
-                    ? t("Android Auto 연결이 끊긴 기록 20건이 모두 찼습니다. 새 기록이 생기면 가장 오래된 기록을 교체합니다. 정차 후 USB에 저장하세요.",
-                        "All 20 slots hold Android Auto disconnections. The next record replaces the oldest one. Save to USB while parked.")
+                    ? t(phone + " 연결이 끊긴 기록 20건이 모두 찼습니다. 새 기록이 생기면 가장 오래된 기록을 교체합니다. 정차 후 USB에 저장하세요.",
+                        "All 20 slots hold " + phone + " disconnections. The next record replaces the oldest one. Save to USB while parked.")
                     : t("오류 기록 20건이 모두 찼습니다. 새 오류가 발생하면 가장 오래된 기록을 교체합니다. 정차 후 USB에 저장하세요.",
                         "All 20 error slots are full. The next error replaces the oldest one. Save to USB while parked.");
         }
         return links
-                ? t("Android Auto 연결이 끊긴 기록이 있습니다. 자주 끊기면 정차 후 ‘USB 저장’을 누르고 저장된 파일을 개발자에게 보내 주세요.",
-                    "An Android Auto disconnection was logged. If it keeps happening, tap Save to USB while parked and send the file to the developer.")
+                ? t(phone + " 연결이 끊긴 기록이 있습니다. 자주 끊기면 정차 후 ‘USB 저장’을 누르고 저장된 파일을 개발자에게 보내 주세요.",
+                    "A disconnection was logged (" + phone + "). If it keeps happening, tap Save to USB while parked and send the file to the developer.")
                 : t("차량에 오류 기록이 있습니다. 정차 후 ‘USB 저장’을 누르면 일반 기록과 함께 저장됩니다.",
                     "Error logs are stored in the car. While parked, tap Save to USB to include them with your logs.");
     }
@@ -331,6 +334,9 @@ final class StatusModel {
     }
 
     String cpModeLine() {
+        String theme = channelState("cp_theme_state");
+        if ("no_offer".equals(theme) || "no_sync".equals(theme))
+            return t("현재 CarPlay 모드  S2 공조 · 테마 미동기화", "Current CarPlay mode  S2 climate · No theme sync");
         String mode = t("현재 CarPlay 모드  ", "Current CarPlay mode  ") + cpModeName(get("cp_mode_live", ""));
         if (!widePanel || "compact".equals(get("cp_view", "")))
             return mode + t("  ·  일반 화면", "  ·  Standard display");
@@ -444,6 +450,8 @@ final class StatusModel {
         if ("off".equals(s)) return t("CarPlay 테마 상태: 꺼짐", "CarPlay theme · Off");
         if ("wait_first".equals(s)) return t("CarPlay 테마 상태: 첫 연결 대기(다음 연결부터 적용)", "CarPlay theme · Awaiting first connection");
         if ("preparing".equals(s)) return t("CarPlay 테마 상태: 준비 중", "CarPlay theme · Preparing");
+        if ("no_offer".equals(s)) return t("CarPlay 테마 · 이번 연결에 화면 동기화 요청 없음", "CarPlay theme · No display sync request");
+        if ("no_sync".equals(s)) return t("CarPlay 테마 · 화면 동기화 미승인", "CarPlay theme · Display sync not negotiated");
         if ("ready".equals(s)) return t("CarPlay 테마 상태: 준비 완료", "CarPlay theme · Ready");
         if ("guarded".equals(s)) return t("CarPlay 테마 상태: 이번 시동 Ultra 테마 보호 중지", "CarPlay Ultra theme suspended until reboot");
         return t("CarPlay 테마 상태: ?", "CarPlay theme · Unknown");
@@ -728,66 +736,6 @@ final class StatusModel {
         return t("CarPlay 공조 상태: ?", "CarPlay climate unknown");
     }
 
-    /** The last scenario control.sh holds, 0 for none. It stays after a reboot; this app stores nothing. */
-    int scenario() {
-        return number("scenario", 0);
-    }
-
-    int scenarioStep() {
-        return number("scenario_step", 0);
-    }
-
-    /** Started and neither 성공 nor 실패 yet. */
-    boolean scenarioActive() {
-        int result = number("scenario_result", 0);
-        return scenario() > 0 && (result == 0 || result == 3);
-    }
-
-    /** The scenario to show while none runs: the one the owner chose, else after a 성공 or 실패 the next one, else the last, else the first.
-     *  So 시작, 성공, 시작, 실패 alone walk the list; a retry is the number picked again. */
-    int scenarioShown(int chosen) {
-        if (scenarioActive()) return scenario();
-        if (chosen > 0) return chosen;
-        int result = number("scenario_result", 0);
-        if (scenario() > 0 && (result == 1 || result == 2)) return Math.min(scenario() + 1, Scenarios.count());
-        return Math.max(scenario(), 1);
-    }
-
-    /** The call of 다음 for a scenario in progress, or null at its last step. */
-    String scenarioNext() {
-        int step = scenarioStep();
-        return step < Scenarios.steps(scenario()) ? "scenario " + scenario() + " " + (step + 1) + " 3" : null;
-    }
-
-    /** The USB save the sheet puts before the number shown, while it is still ahead: nothing runs and the last run was an earlier number.
-     *  0 for none. The app cannot see whether the save was made, so this only asks. */
-    int saveDue(int shown) {
-        return !scenarioActive() && scenario() < shown ? Scenarios.saveBefore(shown) : 0;
-    }
-
-    /** The large line of the 시나리오 tab. */
-    String scenarioLine(int shown) {
-        String head = shown + ". " + Scenarios.title(shown);
-        if (scenarioActive()) return t("진행 중: ", "Running · ") + head + t("  ·  단계 ", "  ·  Step ") + scenarioStep() + "/" + Scenarios.steps(shown);
-        if (shown == scenario() && number("scenario_result", 0) == 1) return t("성공: ", "Passed · ") + head;
-        if (shown == scenario() && number("scenario_result", 0) == 2) return t("실패: ", "Failed · ") + head;
-        String next = saveDue(shown) > 0 ? t("USB 저장 ", "USB save ") + saveDue(shown) + t(" 뒤 시작: ", " then start · ") : t("다음 시작: ", "Start next · ");
-        if (scenario() > 0 && number("scenario_result", 0) == 1) return next + head + "  ·  " + scenario() + t("번 성공", " passed");
-        if (scenario() > 0 && number("scenario_result", 0) == 2) return next + head + "  ·  " + scenario() + t("번 실패", " failed");
-        return next + head;
-    }
-
-    /** The step line under it: where a run stands, the steps ahead while none runs. */
-    String scenarioDetail(int shown) {
-        if (scenarioActive()) return Scenarios.step(shown, scenarioStep());
-        StringBuilder out = new StringBuilder();
-        for (int i = 1; i <= Scenarios.steps(shown); i++) {
-            if (i > 1) out.append(" > ");
-            out.append(Scenarios.step(shown, i));
-        }
-        return out.toString();
-    }
-
     // ui-state uses lp_* and livepatch-status uses plain keys. Never
     // combine partial replies from the two forms to manufacture a pass.
     private String patchValue(String name) {
@@ -850,13 +798,44 @@ final class StatusModel {
 
     PatchState patchState() { return patch().state; }
 
+    boolean patchesPaused() {
+        PatchCounts p = patch();
+        return !duplicateKeys && p.state == PatchState.SAFE && p.complete && "1".equals(p.wrapper)
+                && p.mounted == 0 && p.farmed == 0 && "paused".equals(patchValue("maintenance"));
+    }
+
+    String maintenanceText() {
+        if (patchesPaused())
+            return t("NEMESIS가 모든 패치의 적용 해제를 보고했습니다. 다른 작업이 끝날 때까지 안전 모드를 유지하세요.",
+                    "NEMESIS reports all patches inactive. Stay in Safe mode until maintenance is complete.");
+        if (livepatchSafe())
+            return t("안전 모드가 켜졌지만 패치 해제 확인이 끝나지 않았습니다. 재부팅 후 다시 확인하세요.",
+                    "Safe mode is on. Restart and verify that all patches are inactive before maintenance.");
+        String overlay = duplicateKeys ? "" : patchValue("maintenance");
+        if ("both".equals(overlay))
+            return t("라이브러리와 권한 폴더에 패치가 적용 중입니다. JMK Wi-Fi 첫 설치나 HMG-API 복원이 실패할 수 있습니다.",
+                    "Library and permission overlays may block a first JMK Wi-Fi install or HMG-API restore.");
+        if ("lib".equals(overlay))
+            return t("라이브러리 패치로 JMK Wi-Fi가 순정 파일을 확인하지 못할 수 있습니다.",
+                    "A library overlay may prevent JMK Wi-Fi from checking the stock file.");
+        if ("xml".equals(overlay))
+            return t("권한 파일 패치로 HMG-API가 원본을 복원하지 못할 수 있습니다.",
+                    "A permissions overlay may block HMG-API restore.");
+        return t("다른 패키지를 변경하기 전에 LivePatch 상태를 확인하세요.",
+                "Check LivePatch before making changes to other packages.");
+    }
+
     String livepatchSummary() {
         PatchCounts p = patch();
         if (p.state == PatchState.UNKNOWN) return t("적용 상태를 확인할 수 없습니다.", "Application status unavailable.");
-        if (p.state == PatchState.SAFE) return t("안전 모드  ·  순정 상태로 부팅했습니다.", "Safe mode  ·  Stock boot");
+        if (p.state == PatchState.SAFE) return patchesPaused()
+                ? t("안전 모드  ·  패치 해제 확인", "Safe mode  ·  Patches inactive")
+                : t("안전 모드  ·  패치 해제 미확인", "Safe mode  ·  Verify patches are inactive");
         if (!"1".equals(p.wrapper)) return t("LivePatch 실행 상태를 확인하세요.", "Check whether LivePatch is running.");
         String counts = t("적용 확인  ", "Applied  ") + p.applied();
         if (p.state == PatchState.FAULT) counts += t("  ·  미확인 ", "  ·  Unconfirmed ") + p.missing;
+        if ("CarPlayUtils".equals(patchValue("stock_kept")))
+            counts += t("  ·  CarPlayUtils 순정 유지", "  ·  CarPlayUtils kept stock");
         if (p.compat) counts += t("  ·  호환 모드", "  ·  Compatibility mode");
         return counts;
     }

@@ -67,6 +67,10 @@ final class IntegrityDiagnostics extends DiagnosticReport {
         if (!field("live", live + "/" + total) || !field("status", state)
                 || !field("mounted", result.get("mounted", "")) || !field("farmed", result.get("farmed", ""))
                 || !field("out", result.get("out_verified", "")) || !field("unmounted", "" + gap)) return false;
+        if (!result.get("stock_kept", "").isEmpty() || summary.contains(" stock_kept=")) {
+            if (!"CarPlayUtils".equals(result.get("stock_kept", "")) || !field("stock_kept", "CarPlayUtils"))
+                return false;
+        }
         if ("ok".equals(state)) {
             return gap == 0 && output[0] == total && "1".equals(result.get("wrapper", ""))
                     && "0".equals(result.get("safe", "")) && "ok".equals(packageState)
@@ -98,6 +102,22 @@ final class IntegrityDiagnostics extends DiagnosticReport {
     private static String scope() {
         return t("진단에서 읽은 파일만 비교합니다. 실행 중인 앱의 적용 여부는 별도입니다.",
                 "This checks files visible to Diagnostics. Running apps may use a different version.");
+    }
+
+    // Only explain an isolated unlisted audio input. A mounted file and
+    // a matching chain do not amount to an independently verified output.
+    private boolean audioReferenceMissing() {
+        if (!detail || !readable() || total <= 0 || gap != 0 || output[0] != total - 1
+                || !"unavailable".equals(state) || !"ok".equals(packageState)
+                || !"1".equals(result.get("wrapper", "")) || !"0".equals(result.get("safe", ""))
+                || items != 1 || unknown != 1 || !"0".equals(result.get("integrity_truncated", ""))
+                || !"unlisted".equals(result.get("stock_cp_audio", ""))
+                || !"livepatch_table_v1".equals(result.get("stock_inputs", ""))
+                || !field("sys_bad", "0") || !field("shared", "0") || !field("chain_only", "1")
+                || !field("out_chain", total + "/" + total)) return false;
+        String item = result.get("integrity_item_1", "");
+        return "CarPlayAudio,farmed,chain,unknown".equals(item)
+                || "CarPlayAudio,mounted,chain,unknown".equals(item);
     }
 
     private String heading() {
@@ -259,6 +279,8 @@ final class IntegrityDiagnostics extends DiagnosticReport {
         }
         String scope = t("설치 때 기록한 순정 입력을 대조합니다. 같은 파일을 여러 차종에서 쓸 수 있습니다.",
                 "Compares factory inputs recorded during installation. Several models may share a file.");
+        if (retained()) scope += t("\nCarPlayUtils는 현재 순정 파일을 직접 대조했습니다.",
+                "\nCarPlayUtils was checked against the visible stock file.");
         if (legacy) return scope + "\n" + lines;
         String heading = valid
                 ? current.replace('.', ' ') + t(" 기준   일치 ", "   Match ") + same
@@ -268,6 +290,10 @@ final class IntegrityDiagnostics extends DiagnosticReport {
                     "No vehicle baseline. Only known file matches are shown.");
         return heading + t("\n무선 연결 앱의 최근 선택  ·  ", "\nLatest connection app selection  ·  ")
                 + selection(exactInput, otherInput) + "\n" + scope + "\n" + lines;
+    }
+
+    private boolean retained() {
+        return "CarPlayUtils".equals(result.get("stock_kept", "")) && field("stock_kept", "CarPlayUtils");
     }
 
     private static void countTile(MainActivity app, LinearLayout row, String label, int[] pair, int base) {
@@ -298,6 +324,12 @@ final class IntegrityDiagnostics extends DiagnosticReport {
             countTile(app, row, t("추가 파일", "Added files"), added, base);
             countTile(app, row, t("생성 검증", "Output checks"), output, base);
             box.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            if (audioReferenceMissing())
+                app.note(box, t("CarPlayAudio 적용은 보고됐지만 이 차량의 순정 파일과 대조할 기준이 없습니다. 순정 파일 추출 USB로 자료를 보관하세요.",
+                        "CarPlayAudio is reported active. The stock audio reference is missing. Save a stock extraction to USB."));
+            if (retained())
+                app.note(box, t("CarPlayUtils 순정 유지 · 원본 지문이 일치해 별도 패치 수에서 제외했습니다.",
+                        "CarPlayUtils kept stock · The original matches and needs no separate patch."));
             if ("pending".equals(packageState)) {
                 app.note(box, t("NEMESIS가 재시작을 기다립니다. 다음 시동 후 무결성을 다시 확인하세요.",
                         "NEMESIS is waiting for a restart. Check integrity again after the next startup."));

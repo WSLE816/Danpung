@@ -1,5 +1,7 @@
 package kr.danpung;
 
+import kr.danpung.test.RuntimeFixture;
+
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.Charset;
 import java.util.Arrays;
@@ -120,19 +122,24 @@ public final class NavigationMessageTest {
         if (r > 0 && end(receiver, kind, bytes) != DanpungNav.CONTROL) return -999;
         return r;
     }
+    private static int unsupported(DanpungNav.Snapshot snap) {
+        int[] trace=new int[6*snap.stepCount];
+        snap.trace(trace,0);
+        return trace[5];
+    }
     private static DanpungNav.Snapshot snapshot(Object receiver) { return DanpungNav.snapshot(receiver, now); }
     private static Object reset() { DanpungNav.endAll(); now += 100000; return new Object(); }
 
-    static DanpungNav.Step laneStep(int type, byte[][] lanes) {
+    static DanpungNav.Snapshot laneStep(int type, byte[][] lanes) {
         Object receiver = reset();
         byte[] message = state(step(type, "lane", lanes));
         if (deliver(receiver, DanpungNav.STATE_KIND, message) != DanpungNav.STATE)
             throw new AssertionError("lane fixture");
-        return snapshot(receiver).steps.get(0);
+        return snapshot(receiver);
     }
 
     private static final class ClusterReceiver {
-        private final Object mClusterService = new HostCpStandardTest.FakeCluster();
+        private Object mClusterService = new HostCpStandardTest.FakeCluster();
     }
 
     // A native maneuver/distance callback occurs after COMMIT and before END.
@@ -153,7 +160,7 @@ public final class NavigationMessageTest {
             byte[] turn = state(step(8, "first")), position = position(181, 3000);
             bridgeCommit(receiver, DanpungNav.STATE_KIND, turn);
             check("first turn accepted", DanpungNavBridge.in(receiver, "", 2, 4, -1, -1)
-                    && DanpungTurn.in(receiver, "", 2, 4, -1, -1));
+                    && DanpungTurn.onGpmTurn(receiver, "", 2, 4, -1, -1));
             DanpungNavBridge.in(receiver, "", DanpungNav.STATE_KIND, DanpungNav.END, turn.length, crc(turn));
             bridgeCommit(receiver, DanpungNav.POSITION_KIND, position);
             check("first rich distance admitted", DanpungNavBridge.distance(receiver));
@@ -171,7 +178,7 @@ public final class NavigationMessageTest {
             check("later OEM zero survives positive phone snapshot on same step",
                     DanpungNavBridge.mainDistance(receiver, 0f, 0) == 0f);
             bridgeCommit(receiver, DanpungNav.STATE_KIND, turn);
-            DanpungTurn.in(receiver, "", 2, 4, -1, -1);
+            DanpungTurn.onGpmTurn(receiver, "", 2, 4, -1, -1);
             DanpungNavBridge.in(receiver, "", DanpungNav.STATE_KIND, DanpungNav.END, turn.length, crc(turn));
             bridgeCommit(receiver, DanpungNav.POSITION_KIND, position);
             DanpungNavBridge.distance(receiver);
@@ -191,9 +198,9 @@ public final class NavigationMessageTest {
             check("stop leaves zero", DanpungNavBridge.mainDistance(receiver, 0f, 0) == 0f);
         } finally {
             DanpungNav.endAll();
-            DanpungTurn.resetForTest();
-            DanpungGuide.resetForTest();
-            DanpungMainOwner.resetForTest();
+            RuntimeFixture.resetTurn();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetMain();
             DanpungGuide.noHandler = oldHandler;
             android.os.SystemClock.T = saved;
         }
@@ -207,7 +214,7 @@ public final class NavigationMessageTest {
     private static boolean showMain(Object receiver, byte[] turn, int side, int event, int meters) {
         bridgeCommit(receiver, DanpungNav.STATE_KIND, turn);
         boolean turnOk = DanpungNavBridge.in(receiver, "", side, event, -1, -1)
-                && DanpungTurn.in(receiver, "", side, event, -1, -1);
+                && DanpungTurn.onGpmTurn(receiver, "", side, event, -1, -1);
         DanpungNavBridge.in(receiver, "", DanpungNav.STATE_KIND, DanpungNav.END, turn.length, crc(turn));
         byte[] position = position(meters, 3000);
         bridgeCommit(receiver, DanpungNav.POSITION_KIND, position);
@@ -248,7 +255,7 @@ public final class NavigationMessageTest {
                 check(id + "-queued-left-refresh-blocked", !DanpungNavBridge.allowMain(receiver)
                         && clears(cluster) == before + 1);
                 check(id + "-native-straight-passes", DanpungNavBridge.in(receiver, "", 3, 14, -1, -1)
-                        && DanpungTurn.in(receiver, "", 3, 14, -1, -1)
+                        && DanpungTurn.onGpmTurn(receiver, "", 3, 14, -1, -1)
                         && DanpungNavBridge.turnType(receiver, 14, 3) == 36);
                 check(id + "-old-left-callback-dropped", !DanpungNavBridge.in(receiver, "", 1, 4, -1, -1));
                 DanpungNavBridge.in(receiver, "", DanpungNav.STATE_KIND, DanpungNav.END, straight.length, crc(straight));
@@ -270,9 +277,9 @@ public final class NavigationMessageTest {
             } finally {
                 DanpungNav.endAll();
                 DanpungNavBridge.endAll();
-                DanpungTurn.resetForTest();
-                DanpungGuide.resetForTest();
-                DanpungMainOwner.resetForTest();
+                RuntimeFixture.resetTurn();
+                RuntimeFixture.resetGuide();
+                RuntimeFixture.resetMain();
                 DanpungGuide.noHandler = oldHandler;
                 android.os.SystemClock.T = saved;
             }
@@ -293,7 +300,7 @@ public final class NavigationMessageTest {
             byte[] unknown = state(step(0, "unknown"), step(8, "right"));
             bridgeCommit(receiver, DanpungNav.STATE_KIND, unknown);
             DanpungNav.Snapshot s = DanpungNav.snapshot(receiver, android.os.SystemClock.T);
-            check("unknown-step-zero-primary-is-step-one", s.primaryIndex() == 1 && s.steps.get(0).type() == 0);
+            check("unknown-step-zero-primary-is-step-one", s.primaryIndex() == 1 && s.type(0) == 0);
             check("unknown-step-zero-clears-main-at-commit", clears(cluster) == before + 1);
             check("unknown-step-zero-future-right-not-shown", !DanpungNavBridge.in(receiver, "", 2, 4, -1, -1)
                     && !DanpungNavBridge.currentMain(receiver, 4, 2) && !DanpungNavBridge.allowMain(receiver));
@@ -308,9 +315,9 @@ public final class NavigationMessageTest {
         } finally {
             DanpungNav.endAll();
             DanpungNavBridge.endAll();
-            DanpungTurn.resetForTest();
-            DanpungGuide.resetForTest();
-            DanpungMainOwner.resetForTest();
+            RuntimeFixture.resetTurn();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetMain();
             DanpungGuide.noHandler = oldHandler;
             android.os.SystemClock.T = saved;
         }
@@ -318,11 +325,11 @@ public final class NavigationMessageTest {
 
     static void resetLive() {
         DanpungNavBridge.endAll();
-        DanpungNavBridge.resetLegacyForTest();
-        DanpungTurn.resetForTest();
-        DanpungGuide.resetForTest();
-        DanpungMainOwner.resetForTest();
-        DanpungResend.resetForTest();
+        RuntimeFixture.resetLegacy();
+        RuntimeFixture.resetTurn();
+        RuntimeFixture.resetGuide();
+        RuntimeFixture.resetMain();
+        RuntimeFixture.resetResend();
         DanpungGuide.noHandler = true;
     }
 
@@ -392,8 +399,108 @@ public final class NavigationMessageTest {
         }
     }
 
+    private static void aaReceipts() {
+        long saved = android.os.SystemClock.T;
+        try {
+            for (int path = 0; path < 2; path++) {
+                for (int scenario = 0; scenario < 8; scenario++) {
+                    resetLive();
+                    android.os.SystemClock.T = 16000;
+                    android.os.SystemProperties.S.clear();
+                    android.os.SystemProperties.P.clear();
+                    final ClusterReceiver receiver = new ClusterReceiver();
+                    final HostCpStandardTest.FakeCluster sink = (HostCpStandardTest.FakeCluster) receiver.mClusterService;
+                    final boolean[] early = new boolean[1];
+                    final int action = scenario;
+                    sink.failLane = action == 1;
+                    sink.duringLane = new Runnable() {
+                        public void run() {
+                            early[0] = DanpungGuide.AA.shown() || DanpungGuide.AA.lanes() != 0;
+                            if (action == 2) HostStockLanesTest.phone(DanpungGuide.KEY_CP, 3, 1);
+                            if (action == 3) DanpungNavBridge.stopped(receiver);
+                            if (action == 4) DanpungNavBridge.destroying(receiver);
+                            if (action == 5) android.os.SystemClock.T += 30;
+                            if (action == 6) DanpungNavBridge.destroying(new ClusterReceiver());
+                            if (action == 7) receiver.mClusterService = new HostCpStandardTest.FakeCluster();
+                        }
+                    };
+                    byte[] blob = state(step(8, "turn", lane(direction(4, true))));
+                    if (path == 0) bridgeCommit(receiver, DanpungNav.STATE_KIND, blob);
+                    else DanpungNavBridge.in(receiver,"0102010000",0,DanpungTurn.EV_LANES,0,0);
+                    String name = "AA-return-" + path + "-" + scenario;
+                    boolean ok = scenario == 0 || scenario == 5 || scenario == 6;
+                    String stamp = android.os.SystemProperties.get(DanpungGuide.KEY_AA,"");
+                    check(name+"-receipt", !early[0] && DanpungGuide.AA.shown() == ok
+                            && DanpungGuide.AA.lanes() == (ok ? 1 : 0));
+                    check(name+"-no-cleanup-of-undelivered", sink.laneFrames.size() == (scenario == 1 ? 0 : 1));
+                    if (ok) check(name+"-stamp", stamp.split(";").length == 12
+                            && Long.parseLong(stamp.split(";")[4]) == android.os.SystemClock.T);
+                    if (action == 0) {
+                        android.os.SystemClock.T += 400;
+                        if (path == 0) {
+                            DanpungNavBridge.in(receiver,"",DanpungNav.STATE_KIND,DanpungNav.END,blob.length,crc(blob));
+                            bridgeCommit(receiver, DanpungNav.STATE_KIND, blob);
+                        } else DanpungNavBridge.in(receiver,"0102010000",0,DanpungTurn.EV_LANES,0,0);
+                        String again = android.os.SystemProperties.get(DanpungGuide.KEY_AA,"");
+                        check(name+"-same-picture-is-not-a-write", sink.laneFrames.size() == 1
+                                && again.split(";").length == 12 && "16000".equals(again.split(";")[4]));
+                    }
+                }
+            }
+        } finally {
+            resetLive();
+            android.os.SystemProperties.S.clear();
+            android.os.SystemClock.T = saved;
+        }
+    }
+
+    private static void lazyLabels() {
+        Object r=reset();
+        Wire w=new Wire();
+        for (int i=0;i<64;i++) {
+            Wire names=new Wire().text(1,"").text(1,"🚏"+i).text(1,"road\0"+i);
+            Wire turn=new Wire().message(1,new Wire().integer(1,8).bytes());
+            if (i>0) turn.message(2,new Wire().text(1,"👁;:ㅎ"+i).bytes());
+            for (int j=0;j<i%4;j++) turn.message(3,lane(direction(j+1,true)));
+            w.message(1,turn.message(4,names.bytes()).bytes());
+            if ((i&3)==0) w.message(2,new Wire().text(1," 충전 🚗 "+i+" ").bytes());
+        }
+        eq("indexed steps", DanpungNav.STATE,deliver(r,DanpungNav.STATE_KIND,w.bytes()));
+        DanpungNav.Snapshot v=snapshot(r);
+        check("no caption",v.label(0,-1)==null);
+        check("same empty and missing differ",v.containsRoad("")&&!v.containsRoad(null));
+        for (int i=63;i>=0;i--) {
+            if (i>0) eq("caption "+i,"👁;:ㅎ"+i,v.label(i,-1));
+            eq("empty road "+i,"",v.label(i,0));
+            eq("utf8 road "+i,"🚏"+i,v.label(i,1));
+            eq("interior null "+i,"road\0"+i,v.label(i,2));
+            eq("lane count "+i,i%4,v.laneCount(i));
+            eq("token bytes "+i,2*(i%4),v.laneSpan(i) & 511);
+            byte[] frame=DanpungNavBridge.frame(v,i);
+            check("only selected lanes "+i,frame!=null && (frame[1]&255)==i%4);
+            if ((i&3)==0) eq("stop "+i," 충전 🚗 "+i+" ",v.destination(i/4));
+        }
+        v.stateKey().get();
+        check("cursor belongs to caller",v.sameState(snapshot(r))&&v.stateKey().position()==0);
+        boolean refused=false;
+        try { v.type(64); } catch (IndexOutOfBoundsException expected) { refused=true; }
+        check("bad step cannot address token pool",refused);
+        for (int type = 0; type <= 51; type++) {
+            Object source = new Object();
+            byte[] raw = state(step(type,"main"));
+            check("raw main " + type, deliver(source, DanpungNav.STATE_KIND,raw) == DanpungNav.STATE);
+            DanpungNav.Snapshot current = snapshot(source);
+            check("same native predicate " + type, DanpungNavBridge.hasCurrentMain(current)
+                    == DanpungNavBridge.hasNativeMain(type));
+            check("expiry removes native eligibility " + type,
+                    !DanpungNavBridge.hasCurrentMain(DanpungNav.snapshot(source,now+15001)));
+            DanpungNav.end(source);
+        }
+    }
+
     public static void main(String[] args) {
         data();
+        lazyLabels();
         laneStepHint();
         roles();
         distances();
@@ -401,6 +508,7 @@ public final class NavigationMessageTest {
         transport();
         malformed();
         bounds();
+        aaReceipts();
         queuedTurnDistance();
         resumeBetweenBeats();
         retiredReceiver();
@@ -419,7 +527,7 @@ public final class NavigationMessageTest {
                     step(type, "lane", both)));
             DanpungNav.Snapshot nav = snapshot(receiver);
             eq("AA lane geometry uses its own step " + type, 1, nav.laneIndex());
-            byte[] frame = DanpungNavBridge.frame(nav.steps.get(nav.laneIndex()));
+            byte[] frame = DanpungNavBridge.frame(nav,nav.laneIndex());
             if (type == 0) check("AA single lane opposite tie unresolved without bound hint", frame == null);
             else check("AA single lane uses semantic turn " + type, frame != null
                     && frame[19] == (type == 5 ? 7 : 3) && frame[20] == 0 && frame[21] == 0);
@@ -435,29 +543,30 @@ public final class NavigationMessageTest {
         byte[] s = state(first, second);
         eq("state-accepted", DanpungNav.STATE, deliver(r, DanpungNav.STATE_KIND, s));
         DanpungNav.Snapshot v = snapshot(r);
-        eq("all-steps-kept", 2, v.steps.size());
-        eq("later-lanes-not-lost", 2, v.steps.get(1).lanes.size());
-        eq("first-step-has-no-lanes", 0, v.steps.get(0).lanes.size());
-        eq("native-type-not-legacy-enum", 8, v.steps.get(1).maneuver.type);
+        eq("all-steps-kept", 2, v.stepCount);
+        eq("later-lanes-not-lost", 2, v.laneCount(1));
+        eq("first-step-has-no-lanes", 0, v.laneCount(0));
+        eq("native-type-not-legacy-enum", 8, v.type(1));
         eq("lane-candidate-keeps-index", 1, v.laneIndex());
         eq("current-step-is-not-primary", 0, v.currentIndex());
         eq("name-change-skipped-for-primary", 1, v.primaryIndex());
         eq("no-distance-in-state", -1, v.currentDistance);
-        DanpungNav.Lane l = v.steps.get(1).lanes.get(0);
-        eq("all-directions-kept", 3, l.directions.size());
-        check("recommendation-not-broadcast-to-whole-lane", !l.directions.get(0).recommended
-                && l.directions.get(1).recommended && !l.directions.get(2).recommended);
-        eq("recommended-direction-native-shape", 5, l.directions.get(1).shape);
-        eq("nonrecommended-uturn-kept", 9, l.directions.get(2).shape);
-        eq("road-kept-in-memory", "right-road", v.steps.get(1).roadNames.get(0));
-        eq("cue-kept-separate-from-road", "right", v.steps.get(1).instruction);
-        check("content-id-is-sha256", v.contentId.matches("[0-9a-f]{64}"));
-        check("step-signature-is-sha256", v.steps.get(1).signature.matches("[0-9a-f]{64}"));
+        java.nio.IntBuffer l = v.laneFields(1);
+        check("immutable-raw-shapes", l.isReadOnly());
+        eq("all-directions-kept", 3, l.get(0));
+        check("recommendation-not-broadcast-to-whole-lane", (l.get(2)&1) == 0
+                && (l.get(4)&1) != 0 && (l.get(6)&1) == 0);
+        eq("recommended-direction-native-shape", 5, l.get(3));
+        eq("nonrecommended-uturn-kept", 9, l.get(5));
+        eq("road-kept-in-memory", "right-road", v.label(1,0));
+        eq("cue-kept-separate-from-road", "right", v.label(1,-1));
+        check("content-id-is-sha256", v.contentId().remaining()==8 && v.contentId().isReadOnly());
+        check("step-signature-is-sha256", v.signature(1).remaining()==8 && v.signature(1).isReadOnly());
         boolean immutable = false;
-        try { v.steps.clear(); } catch (UnsupportedOperationException expected) { immutable = true; }
+        try { v.signature(1).put(0, 3); } catch (UnsupportedOperationException expected) { immutable = true; }
         check("steps-immutable", immutable);
         immutable = false;
-        try { l.directions.clear(); } catch (UnsupportedOperationException expected) { immutable = true; }
+        try { l.put(0, 0); } catch (UnsupportedOperationException expected) { immutable = true; }
         check("directions-immutable", immutable);
 
         now++;
@@ -466,9 +575,9 @@ public final class NavigationMessageTest {
         eq("current-position-owned-by-step-zero", 54, v.distanceForStep(0));
         eq("future-lane-distance-not-borrowed", -1, v.distanceForStep(v.laneIndex()));
         eq("future-primary-distance-not-borrowed", -1, v.distanceForStep(v.primaryIndex()));
-        eq("destination-distance-kept-separate", 1500, v.position.destinationEstimates.get(0).distance.meters);
+        eq("destination-distance-kept-separate", 1500, v.destinationMeters(0));
         eq("step-time-kept", 64, v.timeForStep(0));
-        eq("destination-time-kept", 345, v.position.destinationEstimates.get(0).seconds);
+        eq("destination-time-kept", 345, v.destinationSeconds(0));
         eq("future-step-time-unknown", -1, v.timeForStep(1));
         eq("out-of-range-distance-unknown", -1, v.distanceForStep(99));
 
@@ -479,17 +588,60 @@ public final class NavigationMessageTest {
         byte[] big = large.bytes();
         check("fixture-beyond-old-600-byte-dump", big.length > 600);
         eq("complete-frame-over-600-accepted", DanpungNav.STATE, deliver(r, DanpungNav.STATE_KIND, big));
-        eq("step-after-byte-600-preserved", 20, snapshot(r).steps.size());
+        eq("step-after-byte-600-preserved", 20, snapshot(r).stepCount);
         eq("meaningful-step-after-byte-600", 19, snapshot(r).primaryIndex());
-        eq("late-recommendation-retained", 5, snapshot(r).steps.get(19).lanes.get(0).directions.get(1).shape);
+        eq("late-recommendation-retained", 5, snapshot(r).laneFields(19).get(3));
 
         r = reset();
         byte[] destination = new Wire().text(1, "fixture-destination")
                 .message(2, new Wire().integer(1, 8).integer(2, 3).integer(3, 150).bytes()).bytes();
         byte[] withDest = new Wire().raw(state(second)).message(2, destination).bytes();
         deliver(r, DanpungNav.STATE_KIND, withDest);
-        eq("destination-kept", "fixture-destination", snapshot(r).destinations.get(0).address);
-        eq("charging-kept", 150, snapshot(r).destinations.get(0).charging.maxPowerKw);
+        eq("destination-kept", "fixture-destination", snapshot(r).destination(0));
+        eq("charging-kept", 150, snapshot(r).charging(0,3));
+        int[] observation = {42,32774,40,2,-1,0,0,0,1,-1,2,0,0,1,0,0,0,0,0,0};
+        for (int[] probe : new int[][]{{7,50000,1},{7,50001,2},{7,180000,2},{7,7000,1},{7,-1,0},
+                {6,180000,-1},{5,180000,-1},{3,180000,-1},{0,180000,-1}}) {
+            byte[] log = new byte[768];
+            int length = kr.danpung.dnative.DAaBridge.projection(26,observation,log,probe[0],probe[1]);
+            String line = new String(log,0,Math.max(0,length),UTF8);
+            check("EV stop observation gate="+probe[0]+" band="+probe[2],
+                    length>0 && !line.contains("180000") && (probe[2]<0 ? !line.contains(" evnext=")
+                            : line.endsWith(" evnext="+probe[2])));
+        }
+        DanpungNav.Snapshot original = snapshot(r);
+        for (int[] plan : new int[][] {{33744,180000,-1}, {34999,7000,-1}, {77400,350000,1432},
+                {61859,240000,600}, {33744,180000,-2}}) {
+            byte[] detail = new Wire().integer(1, plan[0]).integer(2, plan[1]).integer(3, plan[2]).bytes();
+            byte[] stop = new Wire().text(1, "fixture-destination").message(2, detail).bytes();
+            byte[] next = new Wire().raw(state(second)).message(2, stop).bytes();
+            eq("ev-plan-preserves-guidance", DanpungNav.STATE, deliver(r, DanpungNav.STATE_KIND, next));
+            DanpungNav.Snapshot updated = snapshot(r);
+            check("ev-plan-same-route", updated.sameState(original));
+            if (plan[2] < -1) check("invalid-plan-isolated", !updated.hasCharging(0) && updated.charging(0,2)==-1);
+            else {
+                eq("ev-plan-field-1", plan[0], updated.charging(0,1));
+                eq("ev-plan-field-2", plan[1], updated.charging(0,2));
+                eq("ev-plan-field-3", plan[2], updated.charging(0,3));
+            }
+        }
+        byte[] dc = new Wire().integer(2,180000).bytes();
+        byte[] plain = new Wire().text(1,"plain").bytes();
+        for (byte[] stop : new byte[][]{
+                new Wire().message(2,dc).message(2,dc).bytes(),
+                new Wire().message(2,new Wire().integer(2,7000).integer(2,180000).bytes()).bytes()}) {
+            // Singular fields already fail the structural check. Never weaken
+            // that contract to get an EV diagnostic from an ambiguous packet.
+            byte[] ambiguous = new Wire().raw(state(second)).message(2,stop).bytes();
+            eq("duplicate charging block rejected",DanpungNav.REJECTED,
+                    deliver(r,DanpungNav.STATE_KIND,ambiguous));
+            check("no stale EV state on rejection",snapshot(r)==null);
+        }
+        byte[] twoStops = new Wire().raw(state(second)).message(2,plain)
+                .message(2,new Wire().message(2,dc).bytes()).bytes();
+        eq("two different stops",DanpungNav.STATE,deliver(r,DanpungNav.STATE_KIND,twoStops));
+        check("second stop cannot attest first",!snapshot(r).hasCharging(0) && snapshot(r).charging(0,2)==-1
+                && snapshot(r).charging(1,2)==180000 && snapshot(r).charging(2,2)==-1);
     }
 
     private static void roles() {
@@ -505,7 +657,7 @@ public final class NavigationMessageTest {
             eq(id + "-lane-distance", distances[0], s.distanceForStep(s.laneIndex()));
             eq(id + "-primary-is-other-step", 1, s.primaryIndex());
             eq(id + "-far-step-distance-not-fabricated", -1, s.distanceForStep(s.primaryIndex()));
-            eq(id + "-destination-not-step-distance", distances[1], s.position.destinationEstimates.get(0).distance.meters);
+            eq(id + "-destination-not-step-distance", distances[1], s.destinationMeters(0));
         }
         int[] types = {0, 1, 2, 36, 8, 39, 47, 999};
         int[] expected = {-1, -1, -1, 0, 0, 0, 0, -1};
@@ -513,7 +665,7 @@ public final class NavigationMessageTest {
             Object r = reset();
             deliver(r, DanpungNav.STATE_KIND, state(step(types[i], "single")));
             eq("single-primary-" + types[i], expected[i], snapshot(r).primaryIndex());
-            eq("single-type-preserved-" + types[i], types[i], snapshot(r).steps.get(0).type());
+            eq("single-type-preserved-" + types[i], types[i], snapshot(r).type(0));
         }
         Object r = reset();
         deliver(r, DanpungNav.STATE_KIND, state(step(36, "straight-a"), step(2, "name"), step(36, "straight-b")));
@@ -525,13 +677,14 @@ public final class NavigationMessageTest {
         eq("single-step-lane-current", 0, snapshot(r).laneIndex());
         r = reset();
         deliver(r, DanpungNav.STATE_KIND, state(step(8, "unknown-shape", lane(direction(99, true)))));
-        DanpungNav.Direction d = snapshot(r).steps.get(0).lanes.get(0).directions.get(0);
-        check("unknown-shape-preserved-not-known", d.shape == 99 && d.recommended && !d.known());
+        DanpungNav.Snapshot d = snapshot(r);
+        check("unknown-shape-preserved-not-known", d.laneFields(0).get(1) == 99
+                && (d.laneFields(0).get(2) & 1) != 0 && unsupported(d) == 1 && d.reason(0) != 0);
         r = reset();
         byte[] roundabout = new Wire().message(1, new Wire().integer(1, 35).integer(2, 3).integer(3, 270).bytes()).bytes();
         deliver(r, DanpungNav.STATE_KIND, state(roundabout));
-        eq("roundabout-exit-preserved", 3, snapshot(r).steps.get(0).maneuver.exitNumber);
-        eq("roundabout-angle-preserved", 270, snapshot(r).steps.get(0).maneuver.angle);
+        eq("roundabout-exit-preserved", 3, snapshot(r).detail(0,3));
+        eq("roundabout-angle-preserved", 270, snapshot(r).detail(0,4));
     }
 
     private static void distances() {
@@ -540,11 +693,11 @@ public final class NavigationMessageTest {
         byte[] d = new Wire().integer(1, 888).text(2, "0.9").integer(3, 3).bytes();
         deliver(r, DanpungNav.POSITION_KIND, posDistance(d));
         eq("raw-meters-beat-rounded-km-text", 888, snapshot(r).currentDistance);
-        check("raw-distance-not-derived", !snapshot(r).position.distance.derivedFromDisplay);
+        check("raw-distance-not-derived", !snapshot(r).derivedFromDisplay());
         d = new Wire().text(2, "1.6").integer(3, 3).bytes();
         deliver(r, DanpungNav.POSITION_KIND, posDistance(d));
         eq("explicit-display-km-fallback", 1600, snapshot(r).currentDistance);
-        check("display-fallback-marked", snapshot(r).position.distance.derivedFromDisplay);
+        check("display-fallback-marked", snapshot(r).derivedFromDisplay());
         int[] units = {1, 2, 3, 4, 5, 6, 7};
         int[] meters = {1, 1000, 1000, 1609, 1609, 0, 1};
         for (int i = 0; i < units.length; i++) {
@@ -592,7 +745,7 @@ public final class NavigationMessageTest {
         after = snapshot(r);
         eq("semantic-repeat-field-order-keeps-position", 264, after.currentDistance);
         eq("semantic-repeat-keeps-generation", before.stateGeneration, after.stateGeneration);
-        check("wire-content-id-still-distinguishes-bytes", !before.contentId.equals(after.contentId));
+        check("wire-content-id-still-distinguishes-bytes", !before.contentId().equals(after.contentId()));
         now += 100;
         deliver(r, DanpungNav.STATE_KIND, state(step(8, "stable", lane(direction(5, true))), step(11, "future-changed")));
         after = snapshot(r);
@@ -604,7 +757,7 @@ public final class NavigationMessageTest {
         after = snapshot(r);
         eq("changed-first-clears-old-distance", -1, after.currentDistance);
         eq("changed-first-increments-step-generation", before.stepGeneration + 2, after.stepGeneration);
-        check("changed-first-no-old-position", after.position == null);
+        check("changed-first-no-old-position", !after.hasPosition());
         deliver(r, DanpungNav.POSITION_KIND, position(33, 1600));
         eq("new-position-applies-to-new-first", 33, snapshot(r).currentDistance);
 
@@ -654,7 +807,7 @@ public final class NavigationMessageTest {
         after = snapshot(r);
         check("fresh-repeat-state-does-not-refresh-position-age", after.fresh && !after.positionFresh && after.currentDistance == -1);
         deliver(r, DanpungNav.STATE_KIND, new byte[0]);
-        check("empty-state-clears-steps", snapshot(r).steps.isEmpty() && snapshot(r).currentDistance == -1);
+        check("empty-state-clears-steps", snapshot(r).stepCount == 0 && snapshot(r).currentDistance == -1);
         deliver(r, DanpungNav.POSITION_KIND, position(123, 999));
         eq("position-on-empty-state-not-a-step-distance", -1, snapshot(r).currentDistance);
         DanpungNav.endAll();
@@ -689,8 +842,8 @@ public final class NavigationMessageTest {
         begin(other, DanpungNav.STATE_KIND, t);
         chunks(other, DanpungNav.STATE_KIND, t); commit(other, DanpungNav.STATE_KIND, t); end(other, DanpungNav.STATE_KIND, t);
         chunks(r, DanpungNav.STATE_KIND, s); commit(r, DanpungNav.STATE_KIND, s); end(r, DanpungNav.STATE_KIND, s);
-        eq("interleaved-receivers-do-not-mix-first", 8, snapshot(r).steps.get(0).type());
-        eq("interleaved-receivers-do-not-mix-second", 7, snapshot(other).steps.get(0).type());
+        eq("interleaved-receivers-do-not-mix-first", 8, snapshot(r).type(0));
+        eq("interleaved-receivers-do-not-mix-second", 7, snapshot(other).type(0));
 
         begin(r, DanpungNav.STATE_KIND, s);
         eq("duplicate-begin-rejected", DanpungNav.REJECTED, begin(r, DanpungNav.STATE_KIND, s));
@@ -789,14 +942,14 @@ public final class NavigationMessageTest {
         byte[] future = new Wire().raw(original).integer(99, 1234).fixed(100, 1, 8)
                 .fixed(101, 5, 4).message(102, new byte[] {1, 2, 3, 4}).bytes();
         eq("bounded-unknown-fields-skipped", DanpungNav.STATE, deliver(r, DanpungNav.STATE_KIND, future));
-        eq("known-fields-survive-unknown-fields", 8, snapshot(r).steps.get(0).type());
+        eq("known-fields-survive-unknown-fields", 8, snapshot(r).type(0));
         byte[] validUtf = state(step(7, "시험-방향"));
         eq("valid-utf8-accepted", DanpungNav.STATE, deliver(r, DanpungNav.STATE_KIND, validUtf));
-        eq("valid-utf8-preserved", "시험-방향", snapshot(r).steps.get(0).instruction);
+        eq("valid-utf8-preserved", "시험-방향", snapshot(r).label(0,-1));
         byte[] signedUnknown = state(new Wire().message(1,
                 new Wire().integer(1, 35).integer(2, -1).integer(3, -1).bytes()).bytes());
         eq("signed-optional-unknown-values", DanpungNav.STATE, deliver(r, DanpungNav.STATE_KIND, signedUnknown));
-        eq("unknown-exit-kept", -1, snapshot(r).steps.get(0).maneuver.exitNumber);
+        eq("unknown-exit-kept", -1, snapshot(r).detail(0,3));
     }
 
     private static void bounds() {
@@ -807,29 +960,29 @@ public final class NavigationMessageTest {
         w = new Wire();
         for (int i = 0; i < DanpungNav.MAX_STEPS; i++) w.message(1, new Wire().message(1, new Wire().integer(1, 8).bytes()).bytes());
         eq("exact-max-steps-accepted", DanpungNav.STATE, deliver(r, DanpungNav.STATE_KIND, w.bytes()));
-        eq("exact-max-steps-kept", DanpungNav.MAX_STEPS, snapshot(r).steps.size());
+        eq("exact-max-steps-kept", DanpungNav.MAX_STEPS, snapshot(r).stepCount);
         
         w = new Wire().message(1, new Wire().integer(1, 7).bytes());
         for (int i = 0; i < DanpungNav.MAX_LANES + 1; i++) w.message(3, lane(direction(1, false)));
         r = reset();
         eq("too-many-lanes-keeps-state", DanpungNav.STATE, deliver(r, DanpungNav.STATE_KIND, state(w.bytes())));
-        check("too-many-lanes-not-truncated", snapshot(r).steps.get(0).laneOverflow
-                && snapshot(r).steps.get(0).lanes.isEmpty() && snapshot(r).steps.get(0).type() == 7
-                && snapshot(r).laneIndex() == 0 && DanpungNavBridge.frame(snapshot(r).steps.get(0)) == null);
+        check("too-many-lanes-not-truncated", snapshot(r).detail(0,6)<0
+                && snapshot(r).laneCount(0) == 0 && snapshot(r).type(0) == 7
+                && snapshot(r).laneIndex() == 0 && DanpungNavBridge.frame(snapshot(r),0) == null);
         w = new Wire();
         for (int i = 0; i < DanpungNav.MAX_DIRECTIONS + 1; i++) w.message(1, direction(1, false));
         r = reset();
         eq("too-many-directions-keeps-state", DanpungNav.STATE, deliver(r, DanpungNav.STATE_KIND,
                 state(step(8, "many-directions", w.bytes()))));
-        check("too-many-directions-not-truncated", snapshot(r).steps.get(0).laneOverflow
-                && snapshot(r).steps.get(0).lanes.isEmpty() && snapshot(r).steps.get(0).type() == 8
-                && DanpungNavBridge.frame(snapshot(r).steps.get(0)) == null);
+        check("too-many-directions-not-truncated", snapshot(r).detail(0,6)<0
+                && snapshot(r).laneCount(0) == 0 && snapshot(r).type(0) == 8
+                && DanpungNavBridge.frame(snapshot(r),0) == null);
         w = new Wire();
         for (int i = 0; i < DanpungNav.MAX_LANES; i++) w.message(3, lane(direction(1, false)));
         r = reset();
         eq("exact-max-lanes-accepted", DanpungNav.STATE, deliver(r, DanpungNav.STATE_KIND, state(w.bytes())));
-        check("exact-max-lanes-kept", snapshot(r).steps.get(0).lanes.size() == DanpungNav.MAX_LANES
-                && !snapshot(r).steps.get(0).laneOverflow);
+        check("exact-max-lanes-kept", snapshot(r).laneCount(0) == DanpungNav.MAX_LANES
+                && snapshot(r).detail(0,6)>=0);
         Wire bad = new Wire();
         for (int i = 0; i < DanpungNav.MAX_LANES; i++) bad.message(3, lane(direction(1, false)));
         bad.integer(3, 1);
@@ -849,6 +1002,6 @@ public final class NavigationMessageTest {
         byte[] exact = new Wire().raw(minimal).message(15, new byte[padding]).bytes();
         eq("fixture-exact-byte-limit", DanpungNav.MAX_BYTES, exact.length);
         eq("exact-byte-limit-complete-frame", DanpungNav.STATE, deliver(r, DanpungNav.STATE_KIND, exact));
-        eq("exact-byte-limit-keeps-known-step", 8, snapshot(r).steps.get(0).type());
+        eq("exact-byte-limit-keeps-known-step", 8, snapshot(r).type(0));
     }
 }

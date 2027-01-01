@@ -164,37 +164,7 @@ pub(super) fn free_mib() -> i64 {
     let Ok(out) = Command::new("df").arg("/data").output() else {
         return -1;
     };
-    for row in String::from_utf8_lossy(&out.stdout).lines() {
-        let f: Vec<_> = row.split_whitespace().collect();
-        let value = match f.first() {
-            Some(&"/data") => f.get(3),
-            Some(&"/data:") => f
-                .iter()
-                .position(|k| k.starts_with("available"))
-                .and_then(|i| i.checked_sub(1))
-                .and_then(|i| f.get(i)),
-            _ => None,
-        };
-        let Some(v) = value else { continue };
-        let num = v.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-        let (whole, frac) = num.split_once('.').unwrap_or((num, ""));
-        let Ok(whole) = whole.parse::<i64>() else {
-            return -1;
-        };
-        let tenth = frac
-            .chars()
-            .next()
-            .and_then(|c| c.to_digit(10))
-            .unwrap_or(0) as i64;
-        return match v.as_bytes().last().map(u8::to_ascii_lowercase) {
-            Some(b'k') => whole / 1024,
-            Some(b'm') => whole,
-            Some(b'g') => whole.saturating_mul(1024).saturating_add(tenth * 102),
-            Some(b't') => 1048576,
-            _ => -1,
-        };
-    }
-    -1
+    crate::supervisor::available_mib(&out.stdout)
 }
 // Only report observations from the active recording on this boot.
 fn cp_probe<'a>(segment: &Path, live: &'a str) -> Option<&'a str> {
@@ -224,7 +194,7 @@ pub(super) fn ui() {
     } else {
         "none"
     };
-    let (incidents, links) = collect::incidents::pending_kinds();
+    let (incidents, links, carplay) = collect::incidents::pending_kinds();
     replyln!("recording={}\nsession={}\nmode={}\npaused={}\nunsaved={}\nsegments={}\nfree_mib={}\nalert={alert}",
         recording as u8,session as u8,if auto{"on"}else{"off"},(auto && first(&runfile("paused"))==boot()) as u8,(incidents!=0 || ordinary_unsaved(false)) as u8,segments.len(),free_mib());
     if incidents != 0 {
@@ -232,6 +202,9 @@ pub(super) fn ui() {
     }
     if links != 0 {
         replyln!("incident_links={links}");
+        if carplay != 0 {
+            replyln!("incident_source={}", if carplay == links { "cp" } else { "both" });
+        }
     }
     livepatch::print_status("lp_");
     if crate::usbwifi::watch::Status::current().is_some_and(|s| s.missing()) {

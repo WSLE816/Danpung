@@ -3,9 +3,9 @@
   "target": "NEEV.KOR.0000.V039.001.260902",
   "base_stage": "after lanes",
   "input_dex_sha256": {
-    "HKMC_GPM": "f3353b7bdef372cac07966d540893659d5bb06336ab06667c7820b572b74345e",
-    "HKMC_DiPO": "5700889ea66ed97fd46239babacef4406b5de153b4b75b1775ee77a61fa94396",
-    "Iap2ServerApp": "5ace470952375da35b9ea9bce572a94efb8ddd53705405493590107aad7dcb92",
+    "HKMC_GPM": "d6c386bea240f76562b02456e1b2e594e352f68bbd04355d3414c1232aba1b65",
+    "HKMC_DiPO": "8e27a74ef17cd3c48cc0afd0f4fee490e344ae71178bc2a060017d2103063ef3",
+    "Iap2ServerApp": "e4429d7d26a200e0ccbaf4e7ad31c628ebfd4e7d424984107a9247ad2ab402bf",
     "PhoneProjection": "d7305bc05c2abe8f95f1f265d55f20f559f176a172831278ac58885f86b85197"
   },
   "hooks": [
@@ -26,7 +26,7 @@
       "method": "onCreate()V",
       "body_sha256": "3ea735a22f3d406d3ca6df1c7dbbe9ebcfe2175ffe04cb9a70d2d2c266a680bc",
       "fragment": "hooks/HKMC_GPM-attach.smali.inc",
-      "fragment_sha256": "f3f597535fa6504408cb135ba22108e8adad42376cb7df98caed8562b2f6c6d1",
+      "fragment_sha256": "fa7101a7fd31d463834f1618f42b5b37baa22eb184f9ba88e4c375db22edf9fa",
       "anchor": "    invoke-super {p0}, Lcom/hkmc/app/HKMCService;->onCreate()V\n",
       "split": "    invoke-super {p0}, Lcom/hkmc/app/HKMCService;->onCreate()V\n",
       "kind": "after-super"
@@ -37,7 +37,7 @@
       "method": "onDestroy()V",
       "body_sha256": "113c525ef3f1664523a99d5fc10c6d8ba4573b99976d1c98b6155fb5e02dd4ad",
       "fragment": "hooks/HKMC_GPM-detach.smali.inc",
-      "fragment_sha256": "9075ae33aea8a8539127d9d4a941e3dfd5b44754c8af0083b878dadfb2257923",
+      "fragment_sha256": "153cc320c02ad88808737933bf0a8975f6d6724bf2dd5be5a3555dd25dd91a4d",
       "anchor": "    .registers 3\n",
       "split": "    .registers 3\n",
       "kind": "entry"
@@ -290,7 +290,7 @@
       "method": "onDestroy()V",
       "body_sha256": "4a0784fc7364315bf253b008504350dad4126371673bc859830080ab1a40e0cb",
       "fragment": "hooks/HKMC_DiPO-detach.smali.inc",
-      "fragment_sha256": "9075ae33aea8a8539127d9d4a941e3dfd5b44754c8af0083b878dadfb2257923",
+      "fragment_sha256": "153cc320c02ad88808737933bf0a8975f6d6724bf2dd5be5a3555dd25dd91a4d",
       "anchor": "    .registers 5\n",
       "split": "    .registers 5\n",
       "kind": "entry"
@@ -378,7 +378,7 @@
       "method": "requestWLDeviceConnectStatusUpdate(Landroid/phoneprojection/WLDeviceInfo;I)V",
       "body_sha256": "b82a1190ac984e8ba4a930252908f69285216d32458ebf80414b9d33fd6f48d0",
       "fragment": "hooks/pp-switch-status.smali.inc",
-      "fragment_sha256": "2fcd42373153338140b383aec8b292082666b4f035d19c6e4f7887103e5f1da2",
+      "fragment_sha256": "c295bae99cbd8718ce169adb4ccae604a3100b74e556233db24fa632b66a9755",
       "anchor": "    .registers 13\n",
       "split": "    .registers 13\n",
       "kind": "bounded-switch-status"
@@ -444,9 +444,9 @@
       "method": "a(Landroid/os/Message;J)V",
       "body_sha256": "56feb46ae6fd1155fddd7d1fb8b0a4d44a4abf32c948668f7b10a1e3a4e3e277",
       "fragment": "hooks/pp-switch-queued.smali.inc",
-      "fragment_sha256": "b4b3b1dee61f828255f5db443b93ff3d7ab9a167b2175fa0dc11737f3636fdd0",
-      "anchor": "    .registers 9\n",
-      "split": "    .registers 9\n",
+      "fragment_sha256": "8f97fd6b96e798fb2eaeec08ae2134519791fa43ebfe2a71f4c486bc6509e58b",
+      "anchor": "    invoke-virtual {p0, v0}, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->ah(I)V\n",
+      "split": "    invoke-virtual {p0, v0}, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->ah(I)V\n",
       "kind": "bounded-switch-queued"
     },
     {
@@ -660,6 +660,28 @@
     },
     {
       "app": "PhoneProjection",
+      "class_path": "com/daudio/app/phoneprojection/wireless/service/a.smali",
+      "method": "requestWLDeviceConnectStatusUpdate(Landroid/phoneprojection/WLDeviceInfo;I)V",
+      "body_sha256": "b82a1190ac984e8ba4a930252908f69285216d32458ebf80414b9d33fd6f48d0",
+      "fragment": "hooks/pp-switch-connected-cancel.smali.inc",
+      "fragment_sha256": "596412d352c6c3fe96f3de4e1bee4f72a98dbc3f76412680de8a01530bc99407",
+      "anchor": "    const/4 v1, 0x4\n\n    invoke-virtual {v0, v1}, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->ah(I)V\n",
+      "split": "",
+      "kind": "bounded-switch-connected-cancel"
+    },
+    {
+      "app": "PhoneProjection",
+      "class_path": "com/daudio/app/phoneprojection/wireless/service/a.smali",
+      "method": "requestWLDeviceConnectStatusUpdate(Landroid/phoneprojection/WLDeviceInfo;I)V",
+      "body_sha256": "b82a1190ac984e8ba4a930252908f69285216d32458ebf80414b9d33fd6f48d0",
+      "fragment": "hooks/pp-switch-connected-keep.smali.inc",
+      "fragment_sha256": "450f68c3a6325c1d97bfc5ab4f191ac76a7d33c7ab914f78aefd4f7b5d61098d",
+      "anchor": "    const/4 v1, 0x4\n\n    invoke-virtual {v0, v1}, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->ah(I)V\n",
+      "split": "    const/4 v1, 0x4\n\n    invoke-virtual {v0, v1}, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->ah(I)V\n",
+      "kind": "bounded-switch-connected-keep"
+    },
+    {
+      "app": "PhoneProjection",
       "class_path": "com/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService.smali",
       "method": "a(Ljava/lang/String;IIZI)V",
       "body_sha256": "21fbb1e7fe927d7f0a60b1b5ca9661320fbbddded87f21eb5f7c0212bb9a4430",
@@ -668,6 +690,17 @@
       "anchor": "    :cond_46\n    const/4 v0, 0x4\n\n    invoke-virtual {p0, v0}, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->ah(I)V\n",
       "split": "    :cond_46\n",
       "kind": "bounded-switch-timeout-cancel"
+    },
+    {
+      "app": "PhoneProjection",
+      "class_path": "com/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService.smali",
+      "method": "a(Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;Ljava/lang/String;IIZI)V",
+      "body_sha256": "d460bb3cc5779298af720bd768222d855d3ad0b3a0e8d1a12b4cfadae60cd8f4",
+      "fragment": "hooks/pp-switch-timeout-cancel.smali.inc",
+      "fragment_sha256": "10ffa9d3e49c63ae0b455b79ee0d58f06586832a38401af1e016e7fd071521dc",
+      "anchor": "    :cond_46\n    const/4 v0, 0x4\n\n    invoke-virtual {p0, v0}, Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;->ah(I)V\n",
+      "split": "    :cond_46\n",
+      "kind": "bounded-switch-timeout-broadcast"
     },
     {
       "app": "PhoneProjection",
@@ -734,6 +767,105 @@
       "anchor": "    :try_start_4\n    sget-object v0, Lcom/google/android/projection/protocol/WirelessExplorer;->TAG:Ljava/lang/String;\n",
       "split": "    :try_start_4\n",
       "kind": "on-version-response"
+    },
+    {
+      "app": "HKMC_GPM",
+      "class_path": "com/google/android/projection/service/GalReceiverService$6.smali",
+      "method": "onKeyForService(IIIIIIIZ)V",
+      "body_sha256": "93c312b08163c701e421eb2c92b309484108dcbe53cbdb6fff50cbadfb41d487",
+      "fragment": "hooks/map-aa-key.smali.inc",
+      "fragment_sha256": "048890817656607141260cdd31ec492612085b95ea220a33b600bead3b74ac75",
+      "anchor": "    .registers 13\n",
+      "split": "    .registers 13\n",
+      "kind": "map-aa-key"
+    },
+    {
+      "app": "HKMC_DiPO",
+      "class_path": "com/daudio/app/dipo/service/v.smali",
+      "method": "onKeyForService(IIIIIIIZ)V",
+      "body_sha256": "780706d806b30c98226c1f86f600101c81f443b77b2dbcc32b0032a22fa808e8",
+      "fragment": "hooks/map-cp-key.smali.inc",
+      "fragment_sha256": "519e6109eb35344fa68936fdc102254707ebcf4a5d59936f3f6ef41afafaaef8",
+      "anchor": "    .registers 13\n",
+      "split": "    .registers 13\n",
+      "kind": "map-cp-key"
+    },
+    {
+      "app": "HKMC_GPM",
+      "class_path": "com/google/android/projection/protocol/InputSource.smali",
+      "method": "registerKeyCodes([I)V",
+      "body_sha256": "7f3075b44af592e8402d8bf662f02ea4fb33e511b408e582d5daef3de6db7ed9",
+      "fragment": "hooks/map-aa-register.smali.inc",
+      "fragment_sha256": "6ae314b6b04ee3231a1994b6e975c46258a7de204b553cb57e646dc854427fb1",
+      "anchor": "    .registers 4\n",
+      "split": "    .registers 4\n",
+      "kind": "map-aa-register"
+    },
+    {
+      "app": "HKMC_GPM",
+      "class_path": "com/google/android/projection/protocol/InputSource.smali",
+      "method": "shutdown()V",
+      "body_sha256": "9e96c35787fe413ea2f469db21d6f5a5dccb18a5d19c667af98d2f6f5b1aa7bb",
+      "fragment": "hooks/map-aa-end.smali.inc",
+      "fragment_sha256": "149886684122977388544c7c84fcc1a643c8ce350205ebfe14b909bca55316c5",
+      "anchor": "    .registers 1\n",
+      "split": "    .registers 1\n",
+      "kind": "map-aa-end"
+    },
+    {
+      "app": "HKMC_DiPO",
+      "class_path": "com/daudio/app/dipo/telechips/CarPlayService.smali",
+      "method": "createCarPlay(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;ZZZZZZLcom/daudio/app/dipo/telechips/CarPlayTouchFidelity;ZLcom/daudio/app/dipo/telechips/CarPlayPhoneConfig;ZZZLcom/daudio/app/dipo/telechips/CarPlayPlaybackConfig;ZZZZZZLcom/daudio/app/dipo/telechips/CarPlayPrimaryDevice;Lcom/daudio/app/dipo/telechips/CarPlayScreen;IIIIIIIIIIIZLcom/daudio/app/dipo/telechips/CarPlayScreen;IIIZZDJZIZI)Lcom/daudio/app/dipo/telechips/CarPlayReturn;",
+      "body_sha256": "8d38ba4f27c98b83b9c21c63b2feb48594028f4c35d3d161e8c4913f65251b1c",
+      "fragment": "hooks/map-cp-register.smali.inc",
+      "fragment_sha256": "c267419943dd0e1fca6d56ba92d7f1dec92c46a1cf40ad16cd3a72bd03f9b4ec",
+      "anchor": "    move/from16 v34, p31\n",
+      "split": "    move/from16 v34, p31\n",
+      "kind": "map-cp-register"
+    },
+    {
+      "app": "HKMC_DiPO",
+      "class_path": "com/daudio/app/dipo/telechips/CarPlayService.smali",
+      "method": "onSessionStarted(I)V",
+      "body_sha256": "d7369b627db53b07819650b089ad867701106b44fdab3fb7f19d096b22a40468",
+      "fragment": "hooks/map-cp-start.smali.inc",
+      "fragment_sha256": "a75b0c3d929be2698c1baea9e907ba8752d51b59149ad690cda3b9d3065b40d1",
+      "anchor": "    invoke-static {p0, p1}, Lcom/ev6/cpwl/DanpungProjectionOwner;->started(Lcom/daudio/app/dipo/telechips/CarPlayService;I)V\n",
+      "split": "    invoke-static {p0, p1}, Lcom/ev6/cpwl/DanpungProjectionOwner;->started(Lcom/daudio/app/dipo/telechips/CarPlayService;I)V\n",
+      "kind": "map-cp-start"
+    },
+    {
+      "app": "HKMC_DiPO",
+      "class_path": "com/daudio/app/dipo/telechips/CarPlayService.smali",
+      "method": "onSessionCreated()V",
+      "body_sha256": "8f2b447b22ee4436e784352625f4e842b7e8e1f9c5b73beb0499df7ff85df848",
+      "fragment": "hooks/map-cp-created.smali.inc",
+      "fragment_sha256": "149886684122977388544c7c84fcc1a643c8ce350205ebfe14b909bca55316c5",
+      "anchor": "    .registers 4\n",
+      "split": "    .registers 4\n",
+      "kind": "map-cp-created"
+    },
+    {
+      "app": "HKMC_DiPO",
+      "class_path": "com/daudio/app/dipo/telechips/CarPlayService.smali",
+      "method": "onSessionFailed()V",
+      "body_sha256": "d812c928f0a6b4aa62465e22d2670303924bcea002dad672e72407ba5c873c13",
+      "fragment": "hooks/map-cp-failed.smali.inc",
+      "fragment_sha256": "48b3d0c685f2f7da8a2db6b0e1c920a3c7e0d8344f86b21804bca94ce067c265",
+      "anchor": "    invoke-static {p0}, Lcom/ev6/cpwl/DanpungProjectionOwner;->sessionFailed(Lcom/daudio/app/dipo/telechips/CarPlayService;)V\n",
+      "split": "    invoke-static {p0}, Lcom/ev6/cpwl/DanpungProjectionOwner;->sessionFailed(Lcom/daudio/app/dipo/telechips/CarPlayService;)V\n",
+      "kind": "map-cp-failed"
+    },
+    {
+      "app": "HKMC_DiPO",
+      "class_path": "com/daudio/app/dipo/telechips/CarPlayService.smali",
+      "method": "onSessionFinalized(I)V",
+      "body_sha256": "6d661ad50189754a56e3ce3dddc4a44c819af9d1109a8e763003e346ba5a5722",
+      "fragment": "hooks/map-cp-finalized.smali.inc",
+      "fragment_sha256": "48b3d0c685f2f7da8a2db6b0e1c920a3c7e0d8344f86b21804bca94ce067c265",
+      "anchor": "    invoke-static {p0, p1}, Lcom/ev6/cpwl/DanpungProjectionOwner;->finalized(Lcom/daudio/app/dipo/telechips/CarPlayService;I)V\n",
+      "split": "    invoke-static {p0, p1}, Lcom/ev6/cpwl/DanpungProjectionOwner;->finalized(Lcom/daudio/app/dipo/telechips/CarPlayService;I)V\n",
+      "kind": "map-cp-finalized"
     }
   ],
   "own_namespace": "kr/danpung/usbexisting/",

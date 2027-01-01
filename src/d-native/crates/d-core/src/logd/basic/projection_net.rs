@@ -59,13 +59,13 @@ fn dhcp(msg: &[u8]) -> Option<B> {
         return None;
     }
     let event: &[u8] = match verb {
-        b"DHCPDISCOVER" => b"discover",
-        b"DHCPOFFER" => b"offer",
-        b"DHCPREQUEST" => b"request",
-        b"DHCPACK" => b"ack",
-        b"DHCPNAK" => b"nak",
-        b"DHCPRELEASE" => b"release",
-        b"DHCPDECLINE" => b"decline",
+        part if part == b"DHCPDISCOVER" => b"discover",
+        part if part == b"DHCPOFFER" => b"offer",
+        part if part == b"DHCPREQUEST" => b"request",
+        part if part == b"DHCPACK" => b"ack",
+        part if part == b"DHCPNAK" => b"nak",
+        part if part == b"DHCPRELEASE" => b"release",
+        part if part == b"DHCPDECLINE" => b"decline",
         _ => return None,
     };
     Some(cat(&[b"apdhcp v=1 ev=", event]))

@@ -109,13 +109,13 @@ public final class PowerRailSessionTest {
                 VendorExtensionBase.registered=null;
                 DanpungCarControl.start(receiver,i+1,act);
                 DanpungCarControl svc=(DanpungCarControl)VendorExtensionBase.registered;
-                int[] spec=DanpungCcProto.parseLayout(layouts[i]);
+                int[] spec=AaCodecProbe.parseLayout(layouts[i]);
                 if(DanpungCcProto.isEmptyLayout(spec)) {
                     need(svc==null,"POWER-only layout has no endpoint");
                     continue;
                 }
                 need(svc!=null,"endpoint registered " + layouts[i]);
-                checkService(svc,DanpungCcProto.hasPair(spec,2));
+                checkService(svc,AaCodecProbe.hasPair(spec,2));
                 if(i==layouts.length-2) {
                     synchronized(state){state[fan]=1;state[ops]|=bit;live[0]=true;}
                     svc.onChannelOpened();

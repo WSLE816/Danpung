@@ -18,26 +18,24 @@ ARM_DMB_ISH_BYTES = struct.pack("<I", ARM_DMB_ISH)
 # build-d-native.py --verify 대상 중 d-kitkat-rt SMP 배리어를 실제 인스턴스화하는 .so
 DEFAULT_DMB_TARGETS = {"libDGuest.so": ("dp_check_bind",)}
 # 단풍이 관리하는 파일 크기 예산. 기기의 로딩 제한이나 상주 메모리 크기와 별개다.
+# 1.0.5-r7은 DCore의 여유 공간 중 24 KiB를 AA의 미디어·센서 처리에 재배분한다.
+# 개별 합계는 2,124 KiB로 고정하고 실제 동봉 파일은 이보다 28 KiB 더 작게 제한한다.
 JNI_SIZE_LIMITS = {
-    "libDLanes.so": 64 * 1024,
-    "libDCarPlay.so": 256 * 1024,
-    "libDAA.so": 95 * 1024,
-    "libDWireless.so": 32 * 1024,
+    "libDLanes.so": 96 * 1024,
+    "libDCarPlay.so": 244 * 1024,
+    "libDAA.so": 144 * 1024,
+    "libDWireless.so": 160 * 1024,
 }
-MAX_DCORE_BYTES = 1_536 * 1024
+MAX_DCORE_BYTES = 1_480 * 1024
 PRODUCT_SIZE_LIMITS = {**JNI_SIZE_LIMITS, "bin/DCore": MAX_DCORE_BYTES}
+MAX_PRODUCT_BYTES = 2_096 * 1024
 LANES_BRIDGE = "Lkr/danpung/dnative/DLanesBridge;"
 LANES_JNI = [(LANES_BRIDGE, method, proto) for method, proto in (
-    ("nativeAbiVersion", "()I"), ("nativeEncodeLane", "([BIIII)Z"),
-    ("nativeRecolourFrame", "([BIIZ[B)I"), ("nativeAaStepHint", "(III)I"),
-    ("nativeEncodeAaFrame", "([BII[B)Z"), ("nativeEncodeCpFrame", "([B[I[I[I[I)I"),
-    ("nativeStockDirections", "([B)I"), ("nativeRenderJunction", "([BI)Z"),
-    ("nativeCompareJunction", "(IIIIIIII)I"), ("nativeCpExits", "([I)I"),
-    ("nativeCpLane", "([B[I)I"), ("nativeStockState", "(I[BIJ)I"),
-    ("nativeLaneEstimate", "(I[B[IJJ)I"),
-    ("nativeCpJunction", "([I[I)I"), ("nativeTunnelMotion", "([IIIJJ)I"),
-    ("nativeLaneInfo", "([B[B[I)I"),
-    ("nativeLaneData", "(II[B[B)I"),
+    ("nativeAbiVersion", "()I"),
+    ("nativeFrames", "(I[B[B[IIIII)I"),
+    ("nativeTiming", "(II[B[IIJJ)I"),
+    ("nativeEncodeCpFrame", "([B[I[I[I[I)I"),
+    ("nativeCpJunction", "([I[I)I"),
     ("nativeCpAngles", "(II[I[I[I)Z"),
     ("nativeGuidance", "(I[IJJ)I"),
 )]
@@ -46,8 +44,12 @@ JNI_ROWS = {
     "libDWireless.so": [
         ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I"),
         ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeEvaluate", "(IIII[IJJ)J"),
+        ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeFields", "(IIII[C)[B"),
+        ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativePacket", "(IIII[B)[B"),
+        ("Lcom/android/settings2/bluetooth/DanpungProjectionDelete;", "nativeDelete", "(IIIIIJJ)I"),
+        ("Lkr/danpung/dclimate/DClimateProtocol;", "nativeExchange", "(II[I[BJJ)J"),
     ],
-    # HKMC_DiPO(DCarPlayBridge 23행)와 Iap2ServerApp(DIap2Bridge 3행)이 한 표를 공유한다.
+    # HKMC_DiPO(DCarPlayBridge 25행)와 Iap2ServerApp(DIap2Bridge 3행)이 한 표를 공유한다.
     "libDCarPlay.so": [("Lkr/danpung/dnative/DCarPlayBridge;", method, proto) for method, proto in (
         ("nativeAbiVersion", "()I"), ("nativeOpen", "(I)I"), ("nativeSend", "(II[BI)I"),
         ("nativeRecv", "(II[BI)I"), ("nativeClose", "(I)V"), ("nativeBindCarPlayCore", "()I"),
@@ -61,10 +63,12 @@ JNI_ROWS = {
         ("nativeDisplayFlags", "()I"), ("nativeProjectionWidth", "(IIII)I"),
         ("nativePanelEvent", "(II)I"), ("nativeDemoArchive", "(I[B)I"),
         ("nativeClimateLayout", "([BII)I"),
-        ("nativeOpackDecode", "([B)[I"),
+        ("nativeOpackDecode", "([B[I)[I"),
         ("nativeOpackEncode", "([I[B)[B"),
         ("nativeVehicle", "(IIII[IJJ)I"),
         ("nativeClimateFrame", "(I[I[BJ)I"),
+        ("nativeVehicleFrame", "(I[BII[IJ)I"),
+        ("nativeOpackView", "(I[I[B)[B"),
     )] + [("Lkr/danpung/dnative/DIap2Bridge;", method, proto) for method, proto in (
         ("nativeAbiVersion", "()I"), ("nativeBindIap2Session", "()I"), ("nativeUnbindIap2Session", "()V"),
     )],
@@ -73,30 +77,24 @@ JNI_ROWS = {
         ("nativeClimateExchange", "(III[I)Z"),
         ("nativePrimaryTbt", "(IIIIIIIII)I"),
         ("nativeTurnCorrection", "(III)I"),
-        ("nativeReadControl", "(I[BII[II)I"),
         ("nativeControlDescription", "(I[IIII)[B"),
         ("nativeControlReply", "(I[B[I[II)[B"),
         ("nativeControlEvent", "([BIIIII)[B"),
-        ("nativeControlMatch", "([IIIIIZ)I"),
         ("nativeControlListen", "([B[I[I)[B"),
         ("nativeControlSnapshot", "(I[IIII[I)I"),
-        ("nativeControlLevel", "(I[IIIIZ)I"),
-        ("nativeControlPlan", "(II[III[I)I"),
-        ("nativeControlTarget", "(IIIII)I"),
-        ("nativeControlLimit", "(III)I"),
-        ("nativeControlCatalog", "([I)Z"),
         ("nativeControlSet", "([B[III[I)Z"),
         ("nativeControlLayout", "([BI)[I"),
         ("nativeControlInfo", "([I)[I"),
         ("nativeNavShape", "(I[B)[I"),
-        ("nativeControlSession", "([I[II)[I"),
+        ("nativeControlSession", "([I[II[I)[B"),
         ("nativeRouteDelta", "(IIIIIIII)I"), ("nativeNearTurn", "(IIIIII)I"),
-        ("nativeControlChanges", "([I[IIIII[I)I"), ("nativeControlRaw", "(II)I"),
+        ("nativeControlChanges", "([I[IIIII[I)I"),
         ("nativeRouteFilter", "([I)I"),
         ("nativeControlWork", "(IIIIIJJ[II[I)I"), ("nativeControlRefresh", "(IIIIJ[I)I"),
         ("nativeRouteLane", "([I)I"),
-        ("nativeNavigation", "(I[B)[I"),
+        ("nativeNavigationImage", "(I[B)[I"),
         ("nativeProjection", "(I[I[BJJ)I"),
+        ("nativeRouteChunk", "([I[BLjava/lang/String;J)I"),
     )],
 }
 
@@ -136,6 +134,17 @@ def check_product_size(name: str, size: int) -> None:
     require(name in PRODUCT_SIZE_LIMITS, f"G-ELF6 크기 예산 미등록 {name}")
     limit = PRODUCT_SIZE_LIMITS[name]
     require(0 < size <= limit, f"G-ELF6 {name} {limit:,} B 상한 (실측 {size:,} B)")
+
+
+def check_product_total(sizes: dict[str, int]) -> int:
+    """개별 상한과 전체 제한을 독립 검사한다. 시험용 libDGuest.so는 출고 파일이 아니다."""
+    require(sizes.keys() == PRODUCT_SIZE_LIMITS.keys(), "G-ELF6 제품 목록 누락 또는 초과")
+    for name, size in sizes.items():
+        check_product_size(name, size)
+    total = sum(sizes.values())
+    require(total <= MAX_PRODUCT_BYTES,
+            f"G-ELF6 합계 {MAX_PRODUCT_BYTES:,} B 상한 (실측 {total:,} B)")
+    return total
 
 
 def inside(start, length, base, span):
@@ -387,7 +396,7 @@ class ArmElf:
                                      for p in needed),
                     f"순정 공급자/심볼 타입 누락 {name}, type={kind}")
         if self.path.name == "libDWireless.so":
-            imports = {"socket", "connect", "send", "close", "clock_gettime", "__system_property_get"}
+            imports = {"memcmp", "socket", "connect", "send", "close", "clock_gettime", "__system_property_get"}
             require(needed == ["libc.so"] and set(undefined) == imports, "G-ELF6 wireless IPC imports")
             self.verify_no_svc()
         elif lanes or self.path.name == "libDLanes.so":

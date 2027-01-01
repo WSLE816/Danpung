@@ -3,7 +3,6 @@ package kr.danpung.dnative;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.RandomAccessFile;
 
 /**
  * HKMC_DiPO 전용 libDCarPlay.so 브리지. 두 레일을 독립 스위치로 나눈다.
@@ -31,8 +30,13 @@ public final class DCarPlayBridge {
     private static native int nativePanelEvent(int op, int generation);
     private static native int nativeDemoArchive(int generation, byte[] bytes);
     private static native int nativeClimateLayout(byte[] row, int packed, int hints);
-    private static native int[] nativeOpackDecode(byte[] packet);
+    private static native int[] nativeOpackDecode(byte[] packet, int[] metadata);
     private static native byte[] nativeOpackEncode(int[] nodes, byte[] pool);
+    private static native byte[] nativeOpackView(int mode, int[] nodes, byte[] pool);
+    public static int mapZoom(int direction) {
+        return vehicle(139, direction, 0, 0, null, 0L, 0L);
+    }
+
     private static native int nativeVehicle(int op, int a, int b, int c, int[] words, long x, long y);
 
     /** Only primitive climate readings and typed values, no Binder references. */
@@ -40,6 +44,18 @@ public final class DCarPlayBridge {
         try { return nativeVehicle(op, a, b, c, words, x, y); }
         catch (LinkageError unavailable) { return -1; }
     }
+    private static native int nativeVehicleFrame(int op, byte[] packet, int at, int length, int[] fields, long token);
+    public static int vehicleFrame(int op, byte[] packet, int at, int length, int[] fields, long token) {
+        try { return nativeVehicleFrame(op,packet,at,length,fields,token); }
+        catch (LinkageError unavailable) { return -1; }
+    }
+
+    public static String vehicleReport(int op, int[] fields) {
+        byte[] buf = new byte[384];
+        int n = vehicleFrame(op, buf, 0, buf.length, fields, 0);
+        return n > 0 ? new String(buf, 0, n, java.nio.charset.Charset.forName("US-ASCII")) : null;
+    }
+
     private static native int nativeClimateFrame(int op, int[] fields, byte[] packet, long arg);
 
     /** Decode a received DCL1 record (op=0) or serialize the given request. */
@@ -58,13 +74,18 @@ public final class DCarPlayBridge {
                                                int a5, int a6, int unit, int bar, int error);
 
     /** Pure wire conversion. Never start a CarPlay session or call OEM services here. */
-    public static int[] opackDecode(byte[] packet) {
-        try { return nativeOpackDecode(packet); }
+    public static int[] opackDecode(byte[] packet, int[] metadata) {
+        try { return nativeOpackDecode(packet, metadata); }
         catch (LinkageError inactive) { throw new IllegalStateException("CarPlay codec unavailable", inactive); }
     }
 
     public static byte[] opackEncode(int[] nodes, byte[] pool) {
         try { return nativeOpackEncode(nodes, pool); }
+        catch (LinkageError inactive) { throw new IllegalStateException("CarPlay codec unavailable", inactive); }
+    }
+
+    public static byte[] opackView(int mode, int[] nodes, byte[] pool) {
+        try { return nativeOpackView(mode, nodes, pool); }
         catch (LinkageError inactive) { throw new IllegalStateException("CarPlay codec unavailable", inactive); }
     }
 
@@ -77,7 +98,7 @@ public final class DCarPlayBridge {
     /** Positive selects the existing local sender, zero confirms delivery, negative forbids replay. */
     public static int submitTbt(Object cluster, int type, int side, float direction, float distance,
                                 int a5, int a6, int unit, int bar, int error) {
-        if (cluster == null || !(loaded && bound && !broken && "on".equals(state)) || Thread.currentThread().isInterrupted()) return 1;
+        if (cluster == null || !canSubmitPrimaryTbt()) return 1;
         try {
             return nativePrimaryTbt(type, side, Float.floatToRawIntBits(direction),
                     Float.floatToRawIntBits(distance), a5, a6, unit, bar, error);
@@ -92,36 +113,11 @@ public final class DCarPlayBridge {
         return submitTbt(cluster, 0, 0, 0f, 0f, -1, 0, 0, 0, -1);
     }
 
-    public interface StreamEngine {
-        int cipherInit(int slot, byte[] keys64);
-        int cipherSeal(int slot, byte[] plain, int plainOff, int plainLen, byte[] out, int outOff);
-        int cipherOpen(int slot, byte[] sealed, int sealedOff, int sealedLen, byte[] out, int outOff);
-        int uiSyncStep(int op, byte[] in, int inOff, int inLen, byte[] out);
-    }
-
-    private static volatile StreamEngine hostStreamEngine;
-
-    public static void setHostStreamEngine(StreamEngine engine) {
-        hostStreamEngine = engine;
-    }
-
-    public static void tryInstallHostStreamEngine() {
-        if (hostStreamEngine != null) return;
-        try {
-            Class.forName("kr.danpung.cpc.CpStreamBridgeFixture").getMethod("install").invoke(null);
-        } catch (Throwable ignored) {
-            // 호스트 스트림 시험 대역이 없는 환경
-        }
-    }
-
     /** 21자: 시스템 속성 이름 한도(31자) 안. */
     static final String PROP_CARPLAY = "sys.danpung.d.carplay";
     static final int BIND_OK = 0, BIND_DEFERRED = 1;
     public static final int KEY_BYTES = 64;
     static final int MAX_POLICY_FRAME = 512;
-    private static final long WINDOW_MS = 600000L;
-    private static final long HEALTHY_MS = 5000L;
-    private static final long RECHECK_MS = 1000L;
     // 같은 프로세스 내 스레드 간 FileChannel.lock() 중첩(OverlappingFileLockException)을 직렬화한다.
     private static final Object FILE_LOCK = new Object();
     private static Platform platform = new Platform();
@@ -133,9 +129,7 @@ public final class DCarPlayBridge {
     private static boolean climateOn;
     private static long lastCheckMs;
     private static boolean session;
-    private static String ownGuard;
-    private static long sessionSinceMono;
-    private static Thread healthWorker;
+    private static final NativeFiles.Health HEALTH = new NativeFiles.Health(DCarPlayBridge.class, FILE_LOCK);
     // CarPlay 레일
     private static boolean coreLoaded;
     private static volatile boolean bound;
@@ -143,7 +137,6 @@ public final class DCarPlayBridge {
     private static boolean bindFailed;
     private static boolean carplayChecked;
     private static long lastCarplayCheckMs;
-    private static int published = -1;
 
     // Android Context 없이 사용하는 경로와 호스트 시험의 주입 지점.
     static class Platform extends NativeFiles {
@@ -192,6 +185,13 @@ public final class DCarPlayBridge {
             return nativeUiSyncStep(op, in, inOff, inLen, out);
         }
 
+        String publishedCarPlay() {
+            try {
+                return (String)Class.forName("android.os.SystemProperties")
+                        .getMethod("get",String.class,String.class).invoke(null,PROP_CARPLAY,"");
+            } catch(Throwable unreadable) {return "";}
+        }
+
         void publishCarPlay(String value) {
             try {
                 Class.forName("android.os.SystemProperties").getMethod("set", String.class, String.class)
@@ -202,38 +202,12 @@ public final class DCarPlayBridge {
         }
     }
 
-    static synchronized void resetForTest(Platform replacement) {
-        platform = replacement;
-        platform.files = null;
-        boot = null;
-        state = "new";
-        loaded = false;
-        broken = false;
-        checked = false;
-        climateOn = false;
-        lastCheckMs = 0L;
-        session = false;
-        ownGuard = null;
-        sessionSinceMono = 0L;
-        coreLoaded = false;
-        bound = false;
-        deferred = false;
-        bindFailed = false;
-        carplayChecked = false;
-        lastCarplayCheckMs = 0L;
-        published = -1;
-        DCarPlayBridge.class.notifyAll();
-    }
-
     private static boolean appDirectory() throws IOException {
         if (platform.files != null && boot != null) return true;
         String pkg = platform.processName();
         if (!"com.daudio.app.dipo".equals(pkg)) return false;
-        File dir = new File(new File(platform.data, pkg), "files");
-        if (!NativeFiles.ownFilesDir(dir)) return false;
-        String id = platform.bootId();
+        String id = platform.identify(platform.data, pkg);
         if (id == null) return false;
-        platform.files = dir;
         boot = id;
         return true;
     }
@@ -255,29 +229,21 @@ public final class DCarPlayBridge {
     }
 
     /** CarPlay 레일 킬스위치: libCarPlayCore 바인딩·S0/S1/S2·키·화면·오디오. 공조 스위치와 무관하다. */
+    // DiPO checks these same receipts before loading a DSO and at rail
+    // revocation. Never ask the library to authorize its own initial load.
+    public static boolean fusedBeforeLoad(File fuse, File bootFile) throws IOException {
+        if (!fuse.exists()) return false;
+        if (!fuse.isFile()) return fuse.exists();
+        return NativeFiles.crashFused(fuse, NativeFiles.readCrashRecord(bootFile));
+    }
+
     static boolean carplayDisabled() {
-        return platform.off("D.off") || platform.off("D.off.safemode") || platform.off("DCarPlay.off") || crashFused("dcrash.carplay");
+        return platform.switchedOff("DCarPlay.off") || crashFused("dcrash.carplay");
     }
 
     /** 공조 레일 킬스위치(DCL1/DCB1 소켓): CarPlay 레일 조건에 DCore·DClimate 스위치를 더한다. */
     static boolean disabled() {
         return carplayDisabled() || platform.off("DCore.off") || platform.off("DClimate.off") || crashFused("dcrash.climate");
-    }
-
-    private static boolean diskFused() throws IOException {
-        String marker = "v=1 boot=" + boot;
-        if (marker.equals(platform.readMarker("loading"))) return true;
-        long[] guard = platform.counter("sess_guard", boot);
-        if (guard[0] >= 2 && guard[1] == 0) return true;
-        return platform.counter("starts", boot)[1] > 2;
-    }
-
-    // 패키지 락 안에서만 호출한다. 시각 0은 이번 부팅의 세션 퓨즈로 예약한다.
-    private static boolean latchUnclean(long[] guard) throws IOException {
-        if (guard[0] < 2) return false;
-        if (guard[1] != 0) platform.writeMarker("sess_guard", boot + " " + guard[0] + " 0");
-        state = "fused";
-        return true;
     }
 
     /**
@@ -289,75 +255,26 @@ public final class DCarPlayBridge {
             if (!loaded) state = "absent";
             return;
         }
-        synchronized (FILE_LOCK) {
-            RandomAccessFile guard = platform.guardLock();
-            try {
-                String marker = "v=1 boot=" + boot;
-                long[] starts = platform.counter("starts", boot);
-                if (marker.equals(platform.readMarker("loading")) || latchUnclean(platform.counter("sess_guard", boot))
-                        || starts[1] > 2) {
-                    state = "fused";
-                    return;
-                }
-                if (!loaded) {
-                    long now = platform.now();
-                    if (starts[1] == 0 || now < starts[0] || now - starts[0] >= WINDOW_MS) {
-                        starts[0] = now;
-                        starts[1] = 0;
-                    }
-                    long count = starts[1] + 1;
-                    platform.writeMarker("starts", boot + " " + starts[0] + " " + count);
-                    if (count > 2) {
-                        state = "fused";
-                        return;
-                    }
-                } else if (!bindCore) {
-                    state = "on";
-                    return;
-                }
-                platform.writeMarker("loading", marker);
-                try {
-                    if (!loaded) {
-                        int abi;
-                        try {
-                            abi = platform.loadAbi();
-                        } catch (Throwable failure) {
-                            broken = true;
-                            state = "absent";
-                            return;
-                        }
-                        if (abi != 2) {
-                            broken = true;
-                            state = "absent";
-                            return;
-                        }
-                        loaded = true;
-                    }
-                    state = "on";
-                    if (bindCore) {
-                        int result;
-                        try {
-                            result = platform.bind();
-                        } catch (Throwable failure) {
-                            result = -1;
-                        }
-                        bound = result == BIND_OK;
-                        deferred = result == BIND_DEFERRED;
-                        if (!bound && !deferred) bindFailed = true;
-                    }
-                } finally {
-                    try { platform.clearMarker("loading"); } catch (IOException ignored) {}
-                }
-            } finally {
-                guard.close();
-            }
+        int result=platform.load(FILE_LOCK,boot,loaded,false,bindCore);
+        if(result==NativeFiles.FUSED){state="fused";return;}
+        if(result==NativeFiles.BAD_ABI){
+            broken=true;
+            state="absent";
+            return;
+        }
+        loaded=true;
+        state="on";
+        if(bindCore){
+            bound=result==BIND_OK;
+            deferred=result==BIND_DEFERRED;
+            bindFailed=result==NativeFiles.BAD_BIND;
         }
     }
 
     private static synchronized boolean enabled(boolean hotPath) {
         if (broken) return climateOn = false;
         long nowMono = platform.monoMs();
-        if (hotPath && checked && nowMono >= lastCheckMs && nowMono - lastCheckMs < RECHECK_MS) {
+        if (hotPath && checked && NativeFiles.recent(nowMono, lastCheckMs)) {
             return climateOn && loaded && "on".equals(state);
         }
         lastCheckMs = nowMono;
@@ -366,7 +283,7 @@ public final class DCarPlayBridge {
         if (disabled()) return climateOn = false;
         if (loaded) {
             try {
-                if (diskFused()) state = "fused";
+                if (!platform.mayLoad(boot,true,true)) state = "fused";
             } catch (Throwable ignored) {
                 // 일시적 파일 경합/I/O 오류는 이미 적재된 브리지를 absent로 강등하지 않는다.
             }
@@ -435,16 +352,16 @@ public final class DCarPlayBridge {
     }
 
     private static void publishLocked() {
-        int value = bound && loaded && !broken && "on".equals(state) ? 1 : 0;
-        if (value == published) return;
-        published = value;
-        platform.publishCarPlay(value == 1 ? "1" : "0");
+        // An attempted write is not a receipt. On the existing periodic
+        // check repair lost publications without rebinding or a hot-path IPC.
+        String desired=displayBound()?"1":"0";
+        if(!desired.equals(platform.publishedCarPlay()))platform.publishCarPlay(desired);
     }
 
     private static synchronized boolean carplayEnabled(boolean hotPath) {
         long nowMono = platform.monoMs();
-        if (hotPath && carplayChecked && nowMono >= lastCarplayCheckMs && nowMono - lastCarplayCheckMs < RECHECK_MS) {
-            return bound && published == 1;
+        if (hotPath && carplayChecked && NativeFiles.recent(nowMono, lastCarplayCheckMs)) {
+            return displayBound();
         }
         carplayChecked = true;
         lastCarplayCheckMs = nowMono;
@@ -453,7 +370,7 @@ public final class DCarPlayBridge {
                 unbindLocked();
             } else if (loaded) {
                 try {
-                    if (diskFused()) state = "fused";
+                    if (!platform.mayLoad(boot,true,true)) state = "fused";
                 } catch (Throwable ignored) {
                     // 일시적 파일 경합은 바인딩을 강등하지 않는다.
                 }
@@ -466,10 +383,15 @@ public final class DCarPlayBridge {
             unbindLocked();
         }
         publishLocked();
-        return bound && published == 1;
+        return displayBound();
     }
 
     /** CarPlay 레일 사용 가능 여부: libCarPlayCore 바인딩이 살아 있고 CarPlay 킬스위치·퓨즈가 없다. */
+    // Snapshot under the bridge lock. All transport calls remain outside it.
+    private static synchronized Platform attached() {
+        return carplayEnabled(true) ? platform : null;
+    }
+
     public static boolean carplayAvailable() {
         return carplayEnabled(true);
     }
@@ -496,11 +418,8 @@ public final class DCarPlayBridge {
     /** DCP2 정책 프레임(24 B 헤더 + filesDir, 512 B 이하)을 네이티브 SeqLock에 게시한다. 미바인딩이면 -1. */
     public static int syncCarPlayPolicy(byte[] dcp2Frame) {
         if (dcp2Frame == null || dcp2Frame.length < 24 || dcp2Frame.length > MAX_POLICY_FRAME) return -1;
-        Platform p;
-        synchronized (DCarPlayBridge.class) {
-            if (!carplayEnabled(true)) return -1;
-            p = platform;
-        }
+        Platform p = attached();
+        if (p == null) return -1;
         try { return p.sync(dcp2Frame); }
         catch (LinkageError unavailable) { markBroken(); return -1; }
     }
@@ -556,11 +475,8 @@ public final class DCarPlayBridge {
 
     private static int takeKey(int selector, byte[] response, int length) {
         if (response == null || response.length != length) return -1;
-        Platform p;
-        synchronized (DCarPlayBridge.class) {
-            if (!carplayEnabled(true)) return -1;
-            p = platform;
-        }
+        Platform p = attached();
+        if (p == null) return -1;
         try {
             return p.take(selector, response);
         } catch (LinkageError unavailable) {
@@ -575,13 +491,8 @@ public final class DCarPlayBridge {
 
     public static int streamCipherInit(int slot, byte[] keys64) {
         if (!validSlot(slot) || (keys64 != null && keys64.length != KEY_BYTES)) return -1;
-        StreamEngine engine = hostStreamEngine;
-        if (engine != null) return engine.cipherInit(slot, keys64);
-        Platform p;
-        synchronized (DCarPlayBridge.class) {
-            if (!carplayEnabled(true)) return -1;
-            p = platform;
-        }
+        Platform p = attached();
+        if (p == null) return -1;
         try {
             return p.cipherInit(slot, keys64);
         } catch (LinkageError unavailable) {
@@ -596,13 +507,8 @@ public final class DCarPlayBridge {
                 || outOff < 0 || outOff > out.length) {
             return -1;
         }
-        StreamEngine engine = hostStreamEngine;
-        if (engine != null) return engine.cipherSeal(slot, plain, plainOff, plainLen, out, outOff);
-        Platform p;
-        synchronized (DCarPlayBridge.class) {
-            if (!carplayEnabled(true)) return -1;
-            p = platform;
-        }
+        Platform p = attached();
+        if (p == null) return -1;
         try {
             return p.cipherSeal(slot, plain, plainOff, plainLen, out, outOff);
         } catch (LinkageError unavailable) {
@@ -617,13 +523,8 @@ public final class DCarPlayBridge {
                 || outOff < 0 || outOff > out.length) {
             return -1;
         }
-        StreamEngine engine = hostStreamEngine;
-        if (engine != null) return engine.cipherOpen(slot, sealed, sealedOff, sealedLen, out, outOff);
-        Platform p;
-        synchronized (DCarPlayBridge.class) {
-            if (!carplayEnabled(true)) return -1;
-            p = platform;
-        }
+        Platform p = attached();
+        if (p == null) return -1;
         try {
             return p.cipherOpen(slot, sealed, sealedOff, sealedLen, out, outOff);
         } catch (LinkageError unavailable) {
@@ -640,13 +541,8 @@ public final class DCarPlayBridge {
                 return -1;
             }
         }
-        StreamEngine engine = hostStreamEngine;
-        if (engine != null) return engine.uiSyncStep(op, in, inOff, inLen, out);
-        Platform p;
-        synchronized (DCarPlayBridge.class) {
-            if (!carplayEnabled(true)) return -1;
-            p = platform;
-        }
+        Platform p = attached();
+        if (p == null) return -1;
         try {
             return p.uiSync(op, in, inOff, inLen, out);
         } catch (LinkageError unavailable) {
@@ -664,7 +560,7 @@ public final class DCarPlayBridge {
      * 7135 active-send queue: libDCarPlay.so turns the center DDP target that the session appearance resolver
      * published (the same effective light/dark as /info and the center map ticket) into a center RequestLayout,
      * without waiting for the phone's next packet. Output matches uiSyncStep: an 8-byte header and
-     * {@code [u32 LE len][frame]} replies; 8 means nothing to send. -1 means unsupported here (host engines, unbound
+     * {@code [u32 LE len][frame]} replies; 8 means nothing to send. -1 means unsupported here (unbound
      * rail or a bad buffer); the caller then stops polling for that connection.
      */
     public static int uiSyncPoll(byte[] out) {
@@ -678,13 +574,8 @@ public final class DCarPlayBridge {
     public static int uiSyncPoll(byte[] out, boolean kicked) {
         if (out == null || out.length < 8) return -1;
         int flag = kicked ? 1 : 0;
-        StreamEngine engine = hostStreamEngine;
-        if (engine != null) return engine.uiSyncStep(UI_SYNC_POLL, null, flag, 0, out);
-        Platform p;
-        synchronized (DCarPlayBridge.class) {
-            if (!carplayEnabled(true)) return -1;
-            p = platform;
-        }
+        Platform p = attached();
+        if (p == null) return -1;
         try {
             return p.uiSync(UI_SYNC_POLL, null, flag, 0, out);
         } catch (LinkageError unavailable) {
@@ -750,118 +641,26 @@ public final class DCarPlayBridge {
     public static synchronized void sessionStart() {
         if (session || !loaded || broken || platform.files == null) return;
         try {
-            boolean latched = false;
-            synchronized (FILE_LOCK) {
-                RandomAccessFile guard = platform.guardLock();
-                try {
-                    long[] receipt = platform.counter("sess_guard", boot);
-                    if (latchUnclean(receipt)) {
-                        latched = true;
-                    } else {
-                        long wall = Math.max(1L, platform.now());
-                        String nextGuard = boot + " " + (receipt[0] + 1) + " " + wall;
-                        platform.writeMarker("sess_guard", nextGuard);
-                        sessionSinceMono = platform.monoMs();
-                        ownGuard = nextGuard;
-                        session = true;
-                    }
-                } finally {
-                    guard.close();
-                }
-            }
-            if (latched) {
+            if (!platform.armSession(boot,FILE_LOCK)) {
+                state="fused";
                 unbindLocked();
                 publishLocked();
                 return;
             }
-            if (healthWorker == null) {
-                Thread worker = new Thread(new Runnable() {
-                    public void run() { watchSessions(); }
-                }, "DCarPlay-health");
-                worker.setDaemon(true);
-                worker.start();
-                healthWorker = worker;
-            }
-            DCarPlayBridge.class.notifyAll();
+            session=true;
+            HEALTH.watch(platform, "DCarPlay-health");
         } catch (Throwable ignored) {
             // 적재된 상태에서 가드 파일 I/O 실패로 markBroken()를 호출하지 않는다.
         }
     }
 
-    // 세션이 바뀌면 같은 작업자를 깨운다. 단조 시계가 5초에 미달하면 남은 시간만 다시 기다린다.
-    private static void watchSessions() {
-        for (;;) {
-            Platform p = null;
-            File dir = null;
-            String target = null;
-            try {
-                synchronized (DCarPlayBridge.class) {
-                    if (session && ownGuard != null) {
-                        long elapsed = platform.monoMs() - sessionSinceMono;
-                        long left = HEALTHY_MS - (elapsed < 0L ? 0L : elapsed);
-                        if (left <= 0L) {
-                            p = platform;
-                            dir = platform.files;
-                            target = ownGuard;
-                        } else {
-                            DCarPlayBridge.class.wait(Math.min(left, HEALTHY_MS));
-                            continue;
-                        }
-                    } else {
-                        DCarPlayBridge.class.wait();
-                        continue;
-                    }
-                }
-                clearGuardFile(p, dir, target);
-                synchronized (DCarPlayBridge.class) {
-                    if (dir == platform.files && target.equals(ownGuard)) ownGuard = null;
-                }
-            } catch (InterruptedException ignored) {
-                // 다음 순회에서 현재 세션과 시각을 다시 읽는다.
-            } catch (Throwable ignored) {
-                // 가드 정리 I/O 실패는 loaded 상태를 강등하지 않으며 잠시 대기 후 재시도한다.
-                try {
-                    synchronized (DCarPlayBridge.class) {
-                        if (session && dir == platform.files && target != null && target.equals(ownGuard)) {
-                            DCarPlayBridge.class.wait(RECHECK_MS);
-                        }
-                    }
-                } catch (InterruptedException retryIgnored) {
-                    // 다음 순회에서 상태를 다시 확인한다.
-                }
-            }
-        }
-    }
-
-    private static void clearGuardFile(Platform p, File dir, String target) throws IOException {
-        synchronized (FILE_LOCK) {
-            p.clearMatchingGuard(dir, target);
-        }
-    }
-
-    private static void clearOwnGuard() throws IOException {
-        if (ownGuard == null || platform.files == null) return;
-        clearGuardFile(platform, platform.files, ownGuard);
-        ownGuard = null;
-    }
-
     public static synchronized void sessionHealthy() {
-        try {
-            if (session && ownGuard != null && platform.monoMs() - sessionSinceMono >= HEALTHY_MS)
-                clearOwnGuard();
-        } catch (Throwable ignored) {
-            // 적재된 상태에서 가드 정리 I/O 실패로 markBroken()를 호출하지 않는다.
-        }
+        try { if (session) platform.confirm(FILE_LOCK); } catch (Throwable ignored) { }
     }
 
     public static synchronized void sessionEnd() {
-        try {
-            if (session) clearOwnGuard();
-        } catch (Throwable ignored) {
-            // 적재된 상태에서 가드 정리 I/O 실패로 markBroken()를 호출하지 않는다.
-        }
-        ownGuard = null;
-        session = false;
+        if (session) platform.endSession(FILE_LOCK);
+        session=false;
         DCarPlayBridge.class.notifyAll();
     }
 }

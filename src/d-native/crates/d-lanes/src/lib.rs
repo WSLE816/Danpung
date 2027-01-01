@@ -14,19 +14,31 @@ use d_kitkat_rt::jni::{ByteArray, IntArray, JavaVm, JniEnv, JniLocalFrameGuard};
 
 mod arrival;
 mod cp_sets;
+mod cp_message;
+mod cp_observation;
 mod estimate;
+mod guide;
 mod lane_io;
 use lane_io::{cp_angles, cp_compose, lane_data};
+use log_fence::native_capture;
 mod lanes;
 mod motion;
 mod night;
 mod property;
+mod resend;
 mod standard;
 mod stock;
+mod stock_restore;
 #[cfg(test)]
 mod tests;
 mod trap;
+mod trap_trace;
 mod tunnel;
+mod tunnel_output;
+mod tunnel_relay;
+mod turn_trace;
+mod cadence;
+mod log_fence;
 mod warning;
 use tunnel::native_tunnel_motion;
 
@@ -128,28 +140,48 @@ extern "system" fn native_aa_step_hint(
     lanes::aa_step_hint(maneuver_type, side, angle)
 }
 
-// 두 경로는 인자로 받은 배열을 영역 복사만 하며 새 JNI 참조를 만들지 않는다.
-// ByteArray는 호출자의 보류 예외를 보존한다. 모든 차선이 유효할 때 한 번만 쓴다.
-unsafe extern "system" fn native_encode_aa_frame(
+// DAA appends little-endian lane tokens between the fixed step directory
+// and stop offsets. Copy only the selected span. No label or digest follows
+// it into this renderer, even for a truncated last word.
+unsafe fn native_encode_aa_frame(
     env: JniEnv,
-    _: *mut c_void,
-    rows: *mut c_void,
-    kind: i32,
-    options: i32,
+    words: *mut c_void,
     output: *mut c_void,
+    [kind, pool, end, span]: [i32; 4],
 ) -> u8 {
-    // SAFETY: rows is a byte[] argument of the live lane call.
-    let Ok(input) = (unsafe { ByteArray::open(&env, rows) }) else {
+    if pool < 0 || span < 0 {
+        return 0;
+    }
+    let length = (span & 511) as usize;
+    if !(1..=lanes::AA_INPUT_BYTES).contains(&length) {
+        return 0;
+    }
+    let Some(offset) = pool.checked_add(span >> 9) else {
         return 0;
     };
-    let mut buf = [MaybeUninit::uninit(); lanes::AA_INPUT_BYTES];
-    let Some(region) = buf.get_mut(..input.length() as usize) else {
+    let count = length.div_ceil(4);
+    // SAFETY: words is the live int[] argument of this frame command.
+    let Ok(input) = (unsafe { IntArray::open(&env, words) }) else {
         return 0;
     };
-    let Ok(data) = input.read(0, region) else {
+    if end > input.length() || end.checked_sub(offset).is_none_or(|n| n < count as i32) {
+        return 0;
+    }
+    let mut buf = [MaybeUninit::uninit(); lanes::AA_INPUT_BYTES / 4];
+    let Some(region) = buf.get_mut(..count) else {
         return 0;
     };
-    let Some(frame) = lanes::aa_frame(data, kind, options) else {
+    let Ok(packed) = input.read(offset, region) else {
+        return 0;
+    };
+    #[cfg(target_endian = "big")]
+    for word in packed.iter_mut() {
+        *word = word.to_le();
+    }
+    // SAFETY: the successful read initialized ceil(length / 4) i32s.
+    // Integers have no padding, and the byte view stays inside this borrow.
+    let tokens = unsafe { core::slice::from_raw_parts(packed.as_ptr().cast::<u8>(), length) };
+    let Some(frame) = lanes::aa_frame(tokens, kind, 3) else {
         return 0;
     };
     // SAFETY: output is a byte[] argument of the live lane call.
@@ -234,31 +266,6 @@ unsafe extern "system" fn native_render_junction(
     u8::from(lanes::junction::render(header, choice) && array.write(0, header).is_ok())
 }
 
-extern "system" fn native_compare_junction(
-    _: JniEnv,
-    _: *mut c_void,
-    stock_m: i32,
-    phone_m: i32,
-    stock_age: i32,
-    phone_age: i32,
-    kmh: i32,
-    min_m: i32,
-    max_m: i32,
-    flags: i32,
-) -> i32 {
-    lanes::junction::Sample {
-        stock_m,
-        phone_m,
-        stock_age,
-        phone_age,
-        kmh,
-        min_m,
-        max_m,
-        flags,
-    }
-    .assess() as i32
-}
-
 unsafe extern "system" fn native_cp_exits(env: JniEnv, _: *mut c_void, rows: *mut c_void) -> i32 {
     // SAFETY: rows is an int[] argument of the current JNI call, read once.
     let Ok(array) = (unsafe { IntArray::open(&env, rows) }) else {
@@ -277,6 +284,7 @@ unsafe extern "system" fn native_cp_exits(env: JniEnv, _: *mut c_void, rows: *mu
 
 // -1 is an unavailable JNI result, not a CarPlay parse code. Nothing is
 // published directly: an entire message must pass before the caller commits.
+#[inline(never)]
 unsafe extern "system" fn native_cp_lane(
     env: JniEnv,
     _: *mut c_void,
@@ -290,16 +298,23 @@ unsafe extern "system" fn native_cp_lane(
     else {
         return -1;
     };
-    if out.length() != lanes::cp_blob::WORDS as i32 {
+    let whole_item = out.length() == cp_message::ITEM_WORDS as i32;
+    if !whole_item && out.length() != lanes::cp_blob::WORDS as i32 {
         return -1;
     }
     let mut buffer = [MaybeUninit::uninit(); lanes::cp_blob::MAX_BYTES];
     let Some(space) = buffer.get_mut(..input.length() as usize) else {
-        return -1;
+        return if whole_item { 3 } else { -1 };
     };
     let Ok(bytes) = input.read(0, space) else {
         return -1;
     };
+    if whole_item {
+        let mut header = [MaybeUninit::uninit(); cp_message::ITEM_WORDS];
+        let Ok(fields) = out.read_all(&mut header) else { return -1 };
+        let Some(code) = cp_message::consume(fields, bytes) else {return -1};
+        return if out.write(0, fields).is_ok() {code} else {-1};
+    }
     let (why, words) = lanes::cp_blob::parse(bytes);
     if out.write(0, &words).is_ok() {
         why
@@ -451,7 +466,14 @@ unsafe extern "system" fn native_cp_junction(
     let Some(plan) = lanes::cp_exits::junction(args, lanes) else {
         return -1;
     };
-    if frame.write(0, &plan).is_ok() {
+    let write = match args.first() {
+        Some(0) => frame.write(0, &plan),
+        _ => match lanes::cp_exits::receipt(args, lanes, plan) {
+            Some(row) => frame.write(0, &row),
+            None => return -1,
+        },
+    };
+    if write.is_ok() {
         1
     } else {
         -1
@@ -472,21 +494,64 @@ unsafe extern "system" fn native_guidance(
     let Ok(array) = (unsafe { IntArray::open(&env, input) }) else {
         return -1;
     };
+    if operation == 214 || matches!(operation, 91 | 126) && array.length() > 128 {
+        return trap_trace::journal(operation, &array, now as i32, aux).unwrap_or(-1);
+    }
+    if matches!(operation, 73..=77 | 118 | 195) && array.length() > 96 {
+        return cp_sets::exchange(operation, &array, now, aux).unwrap_or(-1);
+    }
+    if matches!(operation, 51 | 52 | 187 | 218) {
+        return property::properties(operation, &array, now, aux).unwrap_or(-1);
+    }
+    if operation == 120 {
+        return cp_message::route(&array, now, aux).unwrap_or(-1);
+    }
     let mut buffer = [MaybeUninit::uninit(); 128];
     let Ok(data) = array.read_all(&mut buffer) else {
         return -1;
     };
+    // Keep the large handlers out of this JNI frame. ARMv7 shares its
+    // argument checks and return path across all guidance operations.
     let answer = match operation {
         1..=9 => standard::dispatch(operation, data, now, aux),
         10..=16 => motion::dispatch(operation, data, now, aux),
         20..=26 => warning::dispatch(operation, data, now),
-        27..=39 => trap::dispatch(operation, data, now, aux),
-        40..=48 => arrival::dispatch(operation, data, now, aux),
-        51..=64 => property::dispatch(operation, data, now, aux),
-        70..=71 => standard::dispatch(operation, data, now, aux),
+        27..=39 | 206..=207 => trap::dispatch(operation, data, now, aux),
+        175..=181 => cadence::dispatch(operation, data, now, aux),
+        165..=173 => log_fence::dispatch(operation,data,now,aux),
+        163..=164 => turn_trace::dispatch(operation,data,now,aux),
+        161..=162 => stock_restore::dispatch(operation,data,now,aux),
+        158..=160 => cp_observation::dispatch(operation,data,now,aux),
+        156..=157 => arrival::held(operation,data,now,aux),
+        40..=49 => arrival::dispatch(operation, data, now, aux),
+        50 | 53..=65 | 188 => property::dispatch(operation, data, now, aux),
+        70..=71 | 125 | 197..=199 | 215 => standard::dispatch(operation, data, now, aux),
+        66 => lanes::junction::trace(data, aux),
+        216 if now == 0 && aux == 0 => {
+            let Ok([stock_m, phone_m, stock_age, phone_age, kmh, min_m, max_m, flags]) =
+                <[i32; 8]>::try_from(&*data) else { return -1 };
+            return lanes::junction::Sample {
+                stock_m, phone_m, stock_age, phone_age, kmh, min_m, max_m, flags,
+            }.assess() as i32;
+        }
+        67 => tunnel_relay::report(data, now, aux),
         72 => Some(stock::screen::meters(data)),
-        73..=78 => cp_sets::dispatch(operation, data, now, aux),
-        80..=84 => night::dispatch(operation, data, now, aux),
+        203 => Some(stock::screen::permits(data,now,aux)),
+        217 => stock::screen::trace(data, now, aux),
+        73..=78 | 118 | 194..=195 => cp_sets::dispatch(operation, data, now, aux),
+        119 => cp_sets::frame(data),
+        121..=124 | 186 => cp_message::dispatch(operation,data,now,aux),
+        80..=84 | 146..=147 | 182..=185 | 212..=213 | 219 => night::dispatch(operation, data, now, aux),
+        85..=92 | 126 => trap_trace::dispatch(operation, data, now as i32, aux),
+        94..=111 | 189 | 202 => guide::dispatch(operation, data, now, aux),
+        112..=117 | 200..=201 => resend::dispatch(operation, data, now, aux),
+        155 => lane_io::blank(data, now),
+        190 => lane_io::gate(operation, data, now),
+        191 | 204 => lane_io::navi(operation,data,now,aux),
+        196 if data.is_empty() => trap_trace::hud_input(now,aux),
+        193 | 205 | 216 => log_fence::dispatch(operation, data, now, aux),
+        148..=154 => tunnel_relay::dispatch(operation, data, now, aux),
+        130..=145 | 208..=211 => tunnel_output::dispatch(operation, data, now, aux),
         _ => None,
     };
     let Some(code) = answer else {
@@ -494,7 +559,7 @@ unsafe extern "system" fn native_guidance(
     };
     if !matches!(
         operation,
-        7 | 8 | 11 | 25 | 29 | 30 | 35 | 36 | 39 | 42 | 44 | 45 | 47 | 48 | 52 | 53 | 54 | 57 | 59 | 64 | 72 | 80..=82
+        7 | 11 | 25 | 29 | 30 | 35 | 36 | 39 | 42 | 45 | 49 | 53 | 54 | 57 | 59 | 64 | 72 | 80..=82 | 112 | 146 | 219 | 169..=173 | 176..=178 | 180..=184 | 186 | 190 | 194 | 196 | 200 | 203 | 205 | 207
     ) && array.write(0, data).is_err()
     {
         return -1;
@@ -502,25 +567,73 @@ unsafe extern "system" fn native_guidance(
     code
 }
 
+// The three array positions never change type. This lets Dalvik use one
+// typed registration per family without boxing, casting a JNI reference or
+// allocating a parameter array. A failed command never tries another codec.
+#[inline(never)]
+unsafe extern "system" fn native_frames(
+    env: JniEnv,
+    class: *mut c_void,
+    op: i32,
+    src: *mut c_void,
+    dst: *mut c_void,
+    words: *mut c_void,
+    a: i32,
+    b: i32,
+    c: i32,
+    d: i32,
+) -> i32 {
+    // SAFETY: src and dst are byte[], words is int[], local to this native
+    // call. The selected operation validates all lengths before committing.
+    unsafe {
+        match op {
+            1 => i32::from(native_encode_lane(env, class, src, a, b, c, d)),
+            2 if matches!(c, 0 | 1) => native_recolour_frame(env, class, src, a, b, c as u8, dst),
+            3 => native_aa_step_hint(env, class, a, b, c),
+            4 if src.is_null() => i32::from(native_encode_aa_frame(env, words, dst, [a, b, c, d])),
+            5 => native_stock_directions(env, class, src),
+            6 => i32::from(native_render_junction(env, class, src, a)),
+            7 => native_cp_exits(env, class, words),
+            8 => native_cp_lane(env, class, src, words),
+            9 => native_lane_info(env, class, src, dst, words),
+            10 => lane_data(env, class, a, b, src, dst),
+            11 => native_capture(env, class, src, dst, words),
+            _ => -1,
+        }
+    }
+}
+
+#[inline(never)]
+unsafe extern "system" fn native_timing(
+    env: JniEnv,
+    class: *mut c_void,
+    kind: i32,
+    op: i32,
+    src: *mut c_void,
+    words: *mut c_void,
+    value: i32,
+    at: i64,
+    other: i64,
+) -> i32 {
+    // SAFETY: each operation borrows only the declared byte[] and int[].
+    // The clocks are separate jlong values, including across the ARM stack.
+    unsafe {
+        match kind {
+            1 => native_stock_state(env, class, op, src, value, at),
+            2 => native_lane_estimate(env, class, op, src, words, at, other),
+            3 => native_tunnel_motion(env, class, words, op, value, at, other),
+            _ => -1,
+        }
+    }
+}
+
 d_kitkat_rt::jni_registry! {
     "kr/danpung/dnative/DLanesBridge", methods, METHOD_COUNT => [
         (native_abi_version, "nativeAbiVersion", "()I"),
-        (native_encode_lane, "nativeEncodeLane", "([BIIII)Z"),
-        (native_recolour_frame, "nativeRecolourFrame", "([BIIZ[B)I"),
-        (native_aa_step_hint, "nativeAaStepHint", "(III)I"),
-        (native_encode_aa_frame, "nativeEncodeAaFrame", "([BII[B)Z"),
+        (native_frames, "nativeFrames", "(I[B[B[IIIII)I"),
+        (native_timing, "nativeTiming", "(II[B[IIJJ)I"),
         (cp_compose, "nativeEncodeCpFrame", "([B[I[I[I[I)I"),
-        (native_stock_directions, "nativeStockDirections", "([B)I"),
-        (native_render_junction, "nativeRenderJunction", "([BI)Z"),
-        (native_compare_junction, "nativeCompareJunction", "(IIIIIIII)I"),
-        (native_cp_exits, "nativeCpExits", "([I)I"),
-        (native_cp_lane, "nativeCpLane", "([B[I)I"),
-        (native_stock_state, "nativeStockState", "(I[BIJ)I"),
-        (native_lane_estimate, "nativeLaneEstimate", "(I[B[IJJ)I"),
         (native_cp_junction, "nativeCpJunction", "([I[I)I"),
-        (native_tunnel_motion, "nativeTunnelMotion", "([IIIJJ)I"),
-        (native_lane_info, "nativeLaneInfo", "([B[B[I)I"),
-        (lane_data, "nativeLaneData", "(II[B[B)I"),
         (cp_angles, "nativeCpAngles", "(II[I[I[I)Z"),
         (native_guidance, "nativeGuidance", "(I[IJJ)I"),
     ],

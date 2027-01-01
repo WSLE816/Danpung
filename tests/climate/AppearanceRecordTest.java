@@ -63,6 +63,23 @@ public final class AppearanceRecordTest {
             android.os.SystemProperties.set(CpAppearance.OVERRIDE_PROP, "");
             check(!DanpungTheme.publishAppearance(files, 0, 1), "drop delayed light call after selecting dark");
             check(!DanpungTheme.publishAppearance(files, 1, 2), "drop delayed bench call after clearing override");
+            check(DanpungTheme.publishAppearance(files, 1, 1), "initial dark");
+            byte[] dark=Files.readAllBytes(record.toPath());
+            check(record.setLastModified(946684800000L),"set timestamp for deduplication");
+            long stamp = record.lastModified();
+            check(DanpungTheme.publishAppearance(files, 1, 1) && record.lastModified()==stamp,
+                    "identical record is not rewritten");
+            Files.delete(record.toPath());
+            check(DanpungTheme.publishAppearance(files, 1, 1) && record.isFile(),
+                    "same appearance must repair a lost record");
+            byte[] wrong=dark.clone();
+            wrong[wrong.length-2]='1';
+            Files.write(record.toPath(), wrong);
+            check(DanpungTheme.publishAppearance(files, 1, 1) &&
+                    java.util.Arrays.equals(dark, Files.readAllBytes(record.toPath())),
+                    "same length, different appearance must be replaced");
+            check(!DanpungTheme.publishAppearance(files,-1,1),"unknown sample cannot become night");
+            check(!DanpungTheme.publishAppearance(files,1,-1),"unknown setting cannot be saved");
         } finally {
             DanpungTheme.clearAppearance(files);
         }

@@ -177,7 +177,7 @@ fn fill(copy: &Path, sum: &str) -> Result<(), &'static str> {
     // 이 사본과 NEMESIS가 요구하는 세 배를 모두 쓴 뒤에도 기록할 공간이 남아야 한다.
     let kept = fs::symlink_metadata(path(OUTPUTS)).is_ok_and(|m| m.is_dir());
     let more = if kept { OUTPUTS_MIB - MARGIN_MIB } else { 0 };
-    if state::free_mib() < MARGIN_MIB + (left as i64 * 4 >> 20) + 1 + more {
+    if state::free_mib() < MARGIN_MIB + ((left as i64 * 4) >> 20) + 1 + more {
         return Err("space");
     }
     let mut out = remove(copy)
@@ -220,8 +220,8 @@ fn older(info: &str, version: &str) -> Option<bool> {
         || one("package-version=")? != version
         || one("locked=")? != "0"
         || !matches!(one("compat=")?, "full" | "partial")
-        || one("dependent ")? != ""
-        || one("conflict ")? != ""
+        || !one("dependent ")?.is_empty()
+        || !one("conflict ")?.is_empty()
     {
         return None;
     }

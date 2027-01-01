@@ -7,8 +7,17 @@ use d_common::contract_generated::dcc4::{ops::*, REPLY_WORDS};
 use d_danpung_cp::version::{accessory_revision, accessory_version_code};
 
 mod commands;
+mod catalog;
+pub(super) use catalog::images;
+mod diagnostic;
+mod delivery;
+mod level;
 mod worker;
+pub(crate) mod client;
+pub(super) mod frame;
 mod peer;
+mod preview;
+mod request;
 mod state;
 mod telemetry;
 mod volume;
@@ -318,8 +327,12 @@ fn readings(w: &Words, caps: i32, out: &mut Output) -> Option<()> {
     Some(())
 }
 
+fn version(iid: u16, mask: u32) -> i32 {
+    (i32::from(accessory_revision(iid,mask))<<16) | i32::from(accessory_version_code(iid,mask))
+}
+
 pub(super) const fn writes(op: i32) -> bool {
-    matches!(op, 1..=3 | 25 | 26 | 40 | 54..=57)
+    matches!(op, 1..=3 | 24..=26 | 124 | 40 | 54..=57 | 61 | 63 | 64 | 66 | 69 | 146..=148 | 99 | 141 | 143 | 144 | 103 | 106..=108 | 110 | 114 | 120 | 129 | 130 | 132 | 133 | 136 | 137 | 151)
 }
 
 pub(super) fn dispatch(
@@ -333,13 +346,18 @@ pub(super) fn dispatch(
 ) -> Option<i32> {
     let words = || <&Words>::try_from(&*data).ok();
     let result = match op {
-        1..=3 => {
+        1..=3 | 132 => {
             let (w, values) = data.split_first_chunk::<REPLY_WORDS>()?;
             let mut out = Output::new();
             if op == 1 {
                 readings(w, a, &mut out)?;
             } else {
                 commands::build(op, w, values, a, b, c, x, &mut out)?;
+            }
+            if op == 132 {
+                let (header, rows) = data.split_first_chunk_mut::<2>()?;
+                let count = out.publish(rows)?;
+                return commands::compact(header, rows, count, 0);
             }
             return out.publish(data);
         }
@@ -354,12 +372,10 @@ pub(super) fn dispatch(
         )),
         6 => i32::from(driver_only(words()?)),
         7 => expected(u8::try_from(a).ok()?, b, c),
-        8 => {
-            let iid = u16::try_from(a).ok()?;
-            let mask = b as u32;
-            (i32::from(accessory_revision(iid, mask)) << 16)
-                | i32::from(accessory_version_code(iid, mask))
-        }
+        8 => version(u16::try_from(a).ok()?, b as u32),
+        126 => return catalog::selection(a,b,c,x),
+        127 => return catalog::version(x,a,b),
+        128 => return catalog::characteristic(a,b,c,x),
         9 => maximum(a, b),
         10 => i32::from(
             HEAT.into_iter()
@@ -367,11 +383,69 @@ pub(super) fn dispatch(
                 .any(|id| id.wrapping_add(1) == a),
         ),
         11 => i32::from(in_range(a, b, x)),
-        20..=28 => return volume::dispatch(op, a, b, c, data, x, y),
+        20..=27 | 113..=117 | 122..=124 | 143 | 149 => return volume::dispatch(op, a, b, c, data, x, y),
         30..=34 => return peer::decide(op, a, b, c, data),
-        40..=44 => return telemetry::dispatch(op, a, b, data, x),
-        45..=51 => return state::dispatch(op, a, b, c, data, x, y),
+        40 => return telemetry::sample(data, a != 0 || b != c),
+        41..=44 => return telemetry::dispatch(op, a, b, x),
+        45..=49 | 51 => return state::dispatch(op, a, b, c, data, x, y),
         52..=57 => return worker::dispatch(op, a, b, c, data, x, y),
+        58 => return super::policy::producer::session(a, b, c, x),
+        59 => i32::from(super::policy::producer::sync_default(a, b)),
+        145 => return super::policy::producer::publication(a,b,c,x,y),
+        150 if data.is_empty() && (b,c,x,y)==(0,0,0,0) => match a { 0 | 1 => a, _ => -1 },
+        60 => super::policy::phone_pref(a),
+        61 => return telemetry::audio(a, b, c, data, x, y),
+        62 => return telemetry::due(a, x, y),
+        63 => return preview::keys(data),
+        64 => return preview::plan(data, a == 1),
+        66..=83 => return request::dispatch(op,a,b,c,data,x,y),
+        84 => return frame::capacity(a,b,c),
+        85 => frame::clock(a,x,y),
+        86..=98 => return client::dispatch(op,a,b,c,data,x,y),
+        99 if a == 2 => return diagnostic::update(a,b,diagnostic::reading(c,y),data,x),
+        99 => return diagnostic::update(a,b,c,data,x),
+        140 if y==0 => request::control(a,b,x),
+        100 => diagnostic::checkpoint(a,b),
+        129 => return diagnostic::traffic(a,b,c,data,x),
+        130 => return client::pump(a,b,c,data,x),
+        144 if (a,b,c,x,y) == (0,0,0,0,0) => return client::timing(data),
+        131 if a >= 0 && b >= 0 => {
+            let slots = a.min(80).checked_add(b.min(80))?.max(SLOTS as i32);
+            (REPLY_WORDS as i32).checked_add(slots.checked_mul(4)?)?
+        }
+        133 => {
+            let (header, rows) = data.split_first_chunk_mut::<2>()?;
+            let count = header[0];
+            return commands::compact(header, rows, count, a);
+        }
+        134 => i32::from(commands::key(a, b) & c != 0),
+        135 => request::write(a, b, c, x, y),
+        136 => return request::history(data),
+        137 if matches!(x,0|1) && y==0 => return frame::grant(a,b,c,data),
+        #[cfg(target_os = "android")]
+        139 if matches!(a,-1|1) && b == 0 && c == 0 && x == 0 && y == 0 && data.is_empty() =>
+            crate::arm::map_zoom(a),
+        138 if data.is_empty() =>
+            return crate::nav_audio::guidance::access(a as u32, level::admit(a,b,c,y)?,c,x),
+        101 => diagnostic::publish(a,b,c,x),
+        141 => return level::gain_sample(a,b,crate::nav_audio::guidance::LEVEL.receipt(c as u32),data,x),
+        103 => return level::step(a,b,c,data,x,y),
+        104 => level::reading(a,x),
+        105 => return level::bytes(data),
+        106 => return preview::convert(data, a == 1),
+        107..=112 | 151 => return delivery::dispatch(op,a,b,c,data,x,y),
+        120 => return frame::bind(a,b,c,data),
+        118 | 119 | 121 => return frame::stream(op,a,b,c,data),
+        148 => return telemetry::cadence(a,b,c,data,x,y),
+        147 => return request::demo(a,b,c,data,x,y),
+        146 => {
+            let [tries, missing] = data else { return None };
+            if a < 0 || !matches!(b, 0 | 1) { return None; }
+            *tries = tries.saturating_add(a).clamp(0, 9999);
+            *missing = missing.saturating_add(b).clamp(0, 9999);
+            1
+        }
+        142 => frame::next_generation(a),
         _ => return None,
     };
     Some(result)
@@ -386,6 +460,9 @@ mod tests {
         let mut w = [0; 26];
         assert_eq!(dispatch(1, 0, 0, 0, &mut w, 0, 0), None);
         assert_eq!(w, [0; 26]);
+        for stage in 0..=2 {
+            assert_eq!(dispatch(137,stage,-1,0,&mut [0;3],3,0),None);
+        }
         w[0] = 3;
         assert_eq!(dispatch(1, 0, 0, 0, &mut w, 0, 0), Some(0));
         assert_eq!(dispatch(5, -1, 22, 1, &mut w[..25], 533, 1), None);

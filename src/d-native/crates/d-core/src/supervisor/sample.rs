@@ -228,9 +228,9 @@ fn lease(up: &str) -> String {
         return "-".into();
     }
     let valid = if status == 0 {
-        match (until.parse::<u64>(), up.parse::<f64>()) {
-            (Ok(until), Ok(up)) => {
-                if until > (up * 1000.) as u64 {
+        match (until.parse::<u64>(), storage::scaled(up, 1000)) {
+            (Ok(until), Some(up)) => {
+                if until > up {
                     "1"
                 } else {
                     "0"
@@ -291,7 +291,7 @@ fn snapshot(dir: &Path, up: &str) -> Snapshot {
             usb += 1;
         }
     }
-    ifaces.sort();
+    ifaces.sort_unstable();
     let w = if ifaces.iter().any(|v| v == "wlan0:up") {
         1
     } else if ifaces.iter().any(|v| v == "wlan0:down") {

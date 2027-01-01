@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.dnative;
 
+import kr.danpung.test.RuntimeFixture;
+
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -44,7 +46,7 @@ public final class HostDIap2BridgeTest {
             put(new File(proc, "self/cmdline"), "com.tcc.iap2server\0");
             put(new File(proc, "sys/kernel/random/boot_id"), "boot-a\n");
             put(new File(proc, "uptime"), "7.250 1.0\n");
-            DIap2Bridge.resetForTest(this);
+            RuntimeFixture.bridge(DIap2Bridge.class, this);
         }
 
         File receipt(String name) { return new File(files, "d_carplay." + name); }
@@ -197,12 +199,12 @@ public final class HostDIap2BridgeTest {
         check(text(g.receipt("sess_guard")).equals("boot-a 1 7250\n"), "session guard armed");
         DIap2Bridge.sessionStart();
         check(text(g.receipt("sess_guard")).equals("boot-a 1 7250\n"), "one guard per live session");
-        DIap2Bridge.resetForTest(g);
+        RuntimeFixture.bridge(DIap2Bridge.class, g);
         put(g.receipt("starts"), "boot-a 7250 0\n");
         DIap2Bridge.onIap2AccLoaded();
         DIap2Bridge.sessionStart();
         check(text(g.receipt("sess_guard")).equals("boot-a 2 7250\n"), "second unclean session");
-        DIap2Bridge.resetForTest(g);
+        RuntimeFixture.bridge(DIap2Bridge.class, g);
         put(g.receipt("starts"), "boot-a 7250 0\n");
         int before = g.loads;
         DIap2Bridge.onIap2AccLoaded();
@@ -215,7 +217,7 @@ public final class HostDIap2BridgeTest {
         DIap2Bridge.onIap2AccLoaded();
         DIap2Bridge.sessionStart();
         h.mono += 5000L;
-        DIap2Bridge.sessionHealthyForTest();
+        RuntimeFixture.confirmIap2();
         check(!h.receipt("sess_guard").exists(), "5 s of session clears the guard");
 
         // A new identification after 5 s, before the watcher ran, must not count this live process as unclean.
@@ -248,7 +250,7 @@ public final class HostDIap2BridgeTest {
         File root = fresh("cp36-create");
         Device d = new Device(root);
         Files.delete(d.files.toPath());
-        DIap2Bridge.resetForTest(d);
+        RuntimeFixture.bridge(DIap2Bridge.class, d);
         DIap2Bridge.onIap2AccLoaded();
         check(d.files.isDirectory() && d.loads == 1 && d.binds == 1 && DIap2Bridge.available(),
                 "cp36: a missing files/ under a real package directory is created and bound");
@@ -260,14 +262,14 @@ public final class HostDIap2BridgeTest {
         File parent = orphan.files.getParentFile();
         Files.delete(orphan.files.toPath());
         Files.delete(parent.toPath());
-        DIap2Bridge.resetForTest(orphan);
+        RuntimeFixture.bridge(DIap2Bridge.class, orphan);
         DIap2Bridge.onIap2AccLoaded();
         check(!parent.exists() && orphan.loads == 0 && !DIap2Bridge.available(), "cp36: no package directory, no mkdirs()");
 
         Device plain = new Device(fresh("cp36-plain"));
         Files.delete(plain.files.toPath());
         put(plain.files, "not a directory");
-        DIap2Bridge.resetForTest(plain);
+        RuntimeFixture.bridge(DIap2Bridge.class, plain);
         DIap2Bridge.onIap2AccLoaded();
         check(plain.files.isFile() && plain.loads == 0 && !DIap2Bridge.available(), "cp36: a regular file named files is refused");
 
@@ -275,21 +277,21 @@ public final class HostDIap2BridgeTest {
             Device off = new Device(fresh("cp36-off"));
             Files.delete(off.files.toPath());
             put(new File(off.control, name), "");
-            DIap2Bridge.resetForTest(off);
+            RuntimeFixture.bridge(DIap2Bridge.class, off);
             DIap2Bridge.onIap2AccLoaded();
             check(!off.files.exists() && off.loads == 0, "cp36: " + name + " leaves the iAP2 package directory untouched");
         }
         Device fused = new Device(fresh("cp36-fused"));
         Files.delete(fused.files.toPath());
         put(new File(fused.control, "dcrash.carplay"), "boot-a 2\n");
-        DIap2Bridge.resetForTest(fused);
+        RuntimeFixture.bridge(DIap2Bridge.class, fused);
         DIap2Bridge.onIap2AccLoaded();
         check(!fused.files.exists() && fused.loads == 0, "cp36: a fired dcrash.carplay creates nothing");
 
         Device other = new Device(fresh("cp36-other"));
         Files.delete(other.files.toPath());
         put(new File(other.proc, "self/cmdline"), "com.daudio.app.dipo\0");
-        DIap2Bridge.resetForTest(other);
+        RuntimeFixture.bridge(DIap2Bridge.class, other);
         DIap2Bridge.onIap2AccLoaded();
         check(!other.files.exists() && other.loads == 0, "cp36: another process never creates the iAP2 files/");
 
@@ -299,7 +301,7 @@ public final class HostDIap2BridgeTest {
         Files.createDirectories(outside.toPath());
         Files.delete(linked.files.toPath());
         if (link(linked.files, outside)) {
-            DIap2Bridge.resetForTest(linked);
+            RuntimeFixture.bridge(DIap2Bridge.class, linked);
             DIap2Bridge.onIap2AccLoaded();
             check(linked.loads == 0 && outside.list().length == 0 && !DIap2Bridge.available(), "cp36: a symlinked files/ is refused");
             File proot = fresh("cp36-parent-link");
@@ -308,14 +310,14 @@ public final class HostDIap2BridgeTest {
             Files.move(pkg.toPath(), moved.toPath());
             check(link(pkg, moved), "cp36: parent link");
             Files.delete(new File(moved, "files").toPath());
-            DIap2Bridge.resetForTest(up);
+            RuntimeFixture.bridge(DIap2Bridge.class, up);
             DIap2Bridge.onIap2AccLoaded();
             check(up.loads == 0 && moved.list().length == 0, "cp36: a symlinked package directory is refused");
             Device dangling = new Device(fresh("cp36-dangling"));
             File nowhere = new File(dangling.files.getParentFile(), "nowhere");
             Files.delete(dangling.files.toPath());
             check(link(dangling.files, nowhere), "cp36: dangling link");
-            DIap2Bridge.resetForTest(dangling);
+            RuntimeFixture.bridge(DIap2Bridge.class, dangling);
             DIap2Bridge.onIap2AccLoaded();
             check(dangling.loads == 0 && !nowhere.exists() && Files.isSymbolicLink(dangling.files.toPath()),
                     "cp36: a dangling files/ link is neither followed nor replaced");

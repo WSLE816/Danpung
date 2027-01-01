@@ -12,10 +12,13 @@ HEADER = NATIVE / "include/d_micro_abi_v2.h"
 RUST = NATIVE / "crates/d-kitkat-rt/src/abi_generated.rs"
 CONTRACT_RUST = NATIVE / "crates/d-common/src/contract_generated.rs"
 CLIENT = REPO / "src/kr-cpclimate/java/kr/danpung/cpc/DCoreClimateClient.java"
+BINDER_SOURCE = "src/dp-climate-binder/kr/danpung/dclimate/DClimateProtocol.java"
+BINDER = REPO / BINDER_SOURCE
 # 앱과 공조 서버가 HELLO에서 비교하는 값은 이 소스들의 지문이다. 서버 쪽 코드가 한 글자라도 다르면 서로 거절한다.
-# 파일을 골라 적지 않고 폴더 전체를 넣는다. 고친 뒤에는 이 파일을 실행해 두 생성물을 다시 쓴다.
+# 파일을 골라 적지 않고 폴더 전체를 넣는다. 고친 뒤에는 이 파일을 실행해 연결된 생성물과 두 Java 지문을 다시 쓴다.
 CLIMATE_SOURCES = ("src/d-native/schema/danpung_contract.toml", "src/d-native/crates/d-climate-wire/src",
-                   "src/d-native/crates/d-core/src/climate", "src/dp-climate-binder")
+                   "src/d-native/crates/d-core/src/climate", "src/d-native/crates/d-wireless/src/climate_binder.rs",
+                   "src/dp-climate-binder")
 # 대응 소스 묶음(outer_sources.d_native_map)에 포함되는 입력만 읽는다.
 GEOMETRY = REPO / "third_party/diplay-derived/crates/dcp-geometry/src/lib.rs"
 
@@ -84,10 +87,13 @@ def rs_uint(value, bits):
 
 def validate_settings(settings):
     public, internal, retired = (settings[name] for name in ("public", "internal", "retired"))
-    if len(public) != 30 or len(retired) != 24 or "detail_log" not in retired:
-        raise ValueError("설정 표면 30/6/24 불일치")
+    if len(public) != 31 or len(retired) != 24 or "detail_log" not in retired:
+        raise ValueError("설정 표면 31/6/24 불일치")
     if set(public) != set(settings["defaults"]):
         raise ValueError("공개 설정 기본값 누락")
+    if (public.get("knob_focus") != "persist.danpung.knob.focus"
+            or settings["defaults"].get("knob_focus") != "off"):
+        raise ValueError("지도 노브 기본 꺼짐 계약 불일치")
     if (public.get("projection_climate") != "persist.danpung.proj.climate"
             or settings["defaults"].get("projection_climate") != "on"):
         raise ValueError("공통 프로젝션 공조 설정 불일치")
@@ -106,7 +112,7 @@ def validate_settings(settings):
         raise ValueError("내부·공개·은퇴 키 중복")
     active = [*public.values(), *(row["property"] for row in internal.values())]
     cleanup = [*active, *retired.values(), settings["cleanup_alias"]]
-    if len(set(cleanup)) != 61:
+    if len(set(cleanup)) != 62:
         raise ValueError("설정 속성 중복")
     oversized = {k for k in cleanup if len(k.encode()) > settings["max_writable_property_bytes"]}
     if oversized != set(settings["file_cleanup_only"]) or oversized.intersection(active):
@@ -206,16 +212,20 @@ def climate_hash(root=REPO):
             raise ValueError(f"공조 소스가 없습니다: {source}")
     digest = hashlib.sha256()
     for name, data in sorted(files.items()):
+        # DCB1 embeds this value too. Normalize only its own literal.
+        if name == BINDER_SOURCE:
+            data = render_client("0" * 16, root / name).encode("utf-8")
         digest.update(f"{name}\0{len(data)}\0".encode("utf-8") + data + b"\0")
     return digest.hexdigest()[:16]
 
 
-def render_client(build_hash):
+def render_client(build_hash, source=None):
     """Java 클라이언트에서 BUILD_HASH 한 줄의 값만 바꾼다."""
+    path = source if source is not None else CLIENT
     text, count = re.subn(r"(?m)^(    private static final long BUILD_HASH = 0x)[0-9a-f]{16}(L;)$",
-                          rf"\g<1>{build_hash}\g<2>", CLIENT.read_bytes().decode("utf-8"))
+                          rf"\g<1>{build_hash}\g<2>", path.read_bytes().decode("utf-8"))
     if count != 1:
-        raise ValueError(f"BUILD_HASH 줄이 하나가 아닙니다: {CLIENT.name}")
+        raise ValueError(f"BUILD_HASH 줄이 하나가 아닙니다: {path.name}")
     return text
 
 
@@ -472,10 +482,66 @@ def render():
                  f"const _: [(); {align}] = [(); core::mem::align_of::<{name}>()];"]
     render_carplay_abi(abi, header, rust)
     return {HEADER: "\n".join(header + ["", "#endif", ""]), RUST: "\n".join(rust + [""]),
-            CONTRACT_RUST: render_contract(doc), CLIENT: render_client(climate_hash())}
+            CONTRACT_RUST: render_contract(doc), CLIENT: render_client(climate_hash()),
+            BINDER: render_client(climate_hash(), BINDER)}
+
+
+def binder_permissions():
+    """Validate the numeric coverage of the shared DCB1 rules before computing BUILD_HASH."""
+    source = (NATIVE / "crates/d-climate-wire/src/permission.rs").read_text(encoding="utf-8")
+    modes = {k: int(v) for k, v in re.findall(r"^const ([A-Z]+): u8 = (\d+);", source, re.M)}
+    if modes != {"DIRECT": 0, "SELECT": 1, "REQUIRE": 2, "CHANGE": 3}:
+        raise ValueError("DCB1 write guard actions")
+    table = source.split(" = &[\n", 1)[1].split("\n];", 1)[0]
+    granted = 0
+    for row in table.splitlines():
+        m = re.fullmatch(r"\s*\((0x[0-9a-f]{4}), ([A-Z]+), (\d+), (-?\d+), &\[([0-9, ]*)\]\),", row)
+        if not m:
+            raise ValueError(f"DCB1 write guard row {row}")
+        method, mode, arg, value, ops = m.groups()
+        method, mode, arg, value = int(method,16), modes[mode], int(arg), int(value)
+        if not (0 < method < 0x8000 and arg < 8 and -128 <= value <= 127):
+            raise ValueError(f"DCB1 write selector {row}")
+        codes = [int(op) for op in ops.split(",") if op.strip()]
+        if ((mode == modes["REQUIRE"]) != (not codes) or len(set(codes)) != len(codes)
+                or any(not 1 <= code <= 32 for code in codes)):
+            raise ValueError(f"DCB1 write operations {row}")
+        mask = sum(1 << op for op in codes)
+        granted |= mask
+    if granted != (1 << 33) - 2:
+        raise ValueError("DCB1 operation coverage")
+
+
+def delete_permissions():
+    """Export the five rule identifiers for the BtSettings JNI handshake."""
+    source = (NATIVE / "crates/d-common/src/pp_delete.rs").read_text(encoding="utf-8")
+    block = source.split("pub const RULES: &[(u8, u8)] = &[\n", 1)[1].split("\n];", 1)[0]
+    words = []
+    for line in block.splitlines():
+        match = re.fullmatch(r"    \((0x[0-9a-f]{2}), (0x[0-9a-f]{2})\),\s*//.*", line)
+        if not match:
+            raise ValueError(f"Bluetooth settings rule {line}")
+        mask, value = (int(n, 16) for n in match.groups())
+        if value & ~mask or mask & 3 != 3 or value & 3 != 1:
+            raise ValueError("Bluetooth settings claim must be current and uncancelled")
+        words.append(f"0x{mask:02x}{value:02x}")
+    if len(words) != 5:
+        raise ValueError("Bluetooth settings rule count")
+    path = REPO / "src/kr-projection-delete/DanpungProjectionDelete.java"
+    text, count = re.subn(r"(private static final int\[\] ADMISSION = \{)[^}]*\};",
+                          lambda m: m[1] + ", ".join(words) + "};", path.read_text(encoding="utf-8"))
+    if count != 1:
+        raise ValueError("DanpungProjectionDelete.java ADMISSION")
+    return path, text.encode("utf-8")
 
 
 def generate(check=True):
+    adapter, data = delete_permissions()
+    if adapter.read_bytes() != data:
+        if check:
+            raise ValueError("DanpungProjectionDelete.java ADMISSION 불일치. python -B tools/d_native/contract.py")
+        adapter.write_bytes(data)
+    binder_permissions()
     for path, content in render().items():
         expected = content.encode("utf-8")
         if check:

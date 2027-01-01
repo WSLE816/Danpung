@@ -101,7 +101,9 @@ fn text_list(mut r: Reader<'_, '_>, slots: &mut [i32], fields: &Fields) -> Optio
 // A STATE begins with its two indices. Tag 2 records one destination in
 // exactly six words. A present, empty charging message is still present.
 fn destination(mut r: Reader<'_, '_>, fields: &mut Fields) -> Option<()> {
-    let (mut address, mut present, mut ports, mut free, mut kw) = (-1, 0, -1, -1, -1);
+    let (mut address, mut present) = (-1, 0);
+    let mut values = [-1; 3];
+    let mut usable = true;
     while !r.buf.is_empty() {
         let (id, val) = r.next(0b110)?;
         match id {
@@ -111,18 +113,25 @@ fn destination(mut r: Reader<'_, '_>, fields: &mut Fields) -> Option<()> {
                 let mut charging = r.message(val)?;
                 while !charging.buf.is_empty() {
                     let (n, v) = charging.next(0b1110)?;
-                    match n {
-                        1 => ports = v.unsigned()?,
-                        2 => free = v.unsigned()?,
-                        3 => kw = v.unsigned()?,
-                        _ => {}
+                    // Maps uses Wh, watts and seconds (-1 when no charge time
+                    // is planned). Other providers need not use those units.
+                    // Keep the wire values without inferring a connector count.
+                    // Unusable optional values cannot cancel ordinary guidance.
+                    if (1..=3).contains(&n) {
+                        match v.int() {
+                            Some(x) if x >= 0 || (n == 3 && x == -1) => {
+                                *values.get_mut(n.wrapping_sub(1) as usize)? = x;
+                            }
+                            _ => usable = false,
+                        }
                     }
                 }
             }
             _ => {}
         }
     }
-    fields.push(&[2, address, present, ports, free, kw])
+    let [a, b, c] = values;
+    fields.push(&[2, address, if usable { present } else { 0 }, a, b, c])
 }
 
 fn maneuver(mut r: Reader<'_, '_>) -> Option<[i32; 4]> {
@@ -248,6 +257,7 @@ fn lane(mut r: Reader<'_, '_>, fields: &mut Fields, facts: &mut LaneFacts) -> Op
 
 // Tag 1 has eight fixed words. Non-empty lane groups have six summary words
 // and one count followed by pairs of direction words per lane. Roads come last.
+#[inline(never)]
 fn step(mut r: Reader<'_, '_>, out: &mut Summary, fields: &mut Fields) -> Option<()> {
     let header = fields.mark();
     fields.push(&[0; 8])?;
@@ -560,6 +570,54 @@ mod tests {
 
     fn position(body: &[u8]) -> Option<Summary> {
         parse(0x8007, &msg(1, &msg(1, body)))
+    }
+
+    #[test]
+    fn optional_charge_plans_keep_the_route_and_unknown_values_do_not_cancel_guidance() {
+        let state = |name: &[u8], plan: &[u8]| {
+            let stop = [msg(1, name), msg(2, plan)].concat();
+            [msg(1, &turn(8)), msg(2, &stop)].concat()
+        };
+        let mut first = None;
+        for (wh, watts, secs) in [(33744, 180000, -1i32), (34999, 7000, -1), (77400, 350000, 1432),
+            (61859, 240000, 600), (33744, 180000, -2)] {
+            let plan = [num(1, wh), num(2, watts), num(3, secs as u64)].concat();
+            let raw = state(b"station", &plan);
+            let mut words = detail::parse_words(0x8006, &raw).unwrap();
+            let base = words.len();
+            let stop = &words.as_slice()[base - 6..];
+            if secs >= -1 {
+                assert_eq!(&stop[2..], &[1, wh as i32, watts as i32, secs]);
+            } else {
+                assert_eq!(stop[2], 0);
+            }
+            identity::append(&mut words, &raw).unwrap();
+            let key = &words.as_slice()[*words.last().unwrap() as usize..words.len()-3];
+            assert_eq!(first.get_or_insert_with(|| key.to_vec()), key);
+        }
+        for malformed in [vec![8, 128], vec![8, 1, 8, 2], vec![10, 7]] {
+            assert!(parse(0x8006, &state(b"station", &malformed)).is_none());
+        }
+    }
+
+    #[test]
+    fn step_directory_preserves_both_raw_directions_and_projected_tokens() {
+        let lane = msg(3, &[msg(1, &num(1, 4)), msg(1, &[num(1, 5),num(2, 1)].concat())].concat());
+        let raw = [msg(1, &lane), msg(2, &[]), msg(1, &[])].concat();
+        let mut words = detail::parse_words(0x8006, &raw).unwrap();
+        let raw_len = words.len();
+        let before = words.as_slice().to_vec();
+        identity::append(&mut words, &raw).unwrap();
+        assert_eq!(&words[..raw_len], &before);
+        let entries = &words[raw_len..*words.last().unwrap() as usize];
+        assert_eq!(&entries[4..10], &[1, 2, 0, (1<<4) | (1<<5), 1, 0]);
+        assert_eq!(entries[11], 3);
+        assert_eq!(words[entries[12] as usize], 1);
+        assert_eq!(entries[14], entries[3]);
+        assert_eq!(entries[23], 0);
+        assert_eq!(entries[24].to_le_bytes(), [2,4,0x25,0]);
+        assert_eq!(words[entries[25] as usize], 2);
+        assert_eq!(entries.len(), 26 + 8);
     }
 
     #[test]

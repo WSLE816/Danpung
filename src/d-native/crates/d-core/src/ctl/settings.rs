@@ -135,7 +135,7 @@ fn valid(k: &str, v: &str) -> bool {
         "aa_roundabout" => matches!(v, "auto" | "cw" | "ccw"),
         "ar_speed" | "dist_round" | "warn_guard" | "arrival_hold" | "boot_confirm" | "tunnel_guide"
         | "cp_demo" | "music_resume" | "nav_focus" | "aa_split_cc" | "projection_climate"
-        | "log" | "switch_autoplay" | "media_auto_popup" => matches!(v, "on" | "off"),
+        | "log" | "switch_autoplay" | "media_auto_popup" | "knob_focus" => matches!(v, "on" | "off"),
         _ => false,
     }
 }
@@ -618,7 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn active_retired_and_alias_cover_61_distinct_properties() {
+    fn active_retired_and_alias_cover_62_distinct_properties() {
         let active: Vec<_> = public().chain(schema::INTERNAL.iter()).collect();
         let retired_section = include_str!("../../../../schema/danpung_contract.toml")
             .split_once("[settings.retired]")
@@ -629,7 +629,7 @@ mod tests {
             .take_while(|l| !l.starts_with('['))
             .filter_map(|l| l.split_once(" = ").map(|p| p.0))
             .collect::<Vec<_>>();
-        assert_eq!(active.len(), 36);
+        assert_eq!(active.len(), 37);
         assert_eq!(retired.len(), 24);
         assert!(configured("detail_log").is_none());
         assert!(configured("cp_vehicle").is_none());
@@ -647,7 +647,7 @@ mod tests {
             .chain(retired.into_iter().map(|s| retired_property(s).unwrap()))
             .chain([schema::CLEANUP_ALIAS])
             .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(all.len(), 61);
+        assert_eq!(all.len(), 62);
     }
 
     #[test]
@@ -689,9 +689,30 @@ mod tests {
     }
 
     #[test]
+    fn focus_is_an_independent_ordinary_preference() {
+        let k = "knob_focus";
+        assert_eq!(defaults()[k], "off");
+        assert_eq!(configured(k).unwrap().property, "persist.danpung.knob.focus");
+        for bad in ["1", "yes", "test", "3", "on "] {
+            assert!(!valid(k, bad));
+        }
+        for dev in [false, true] {
+            for value in ["on", "off"] {
+                assert!(valid(k, value));
+                let mut c = defaults();
+                c.insert(k, value.into());
+                nondev(&mut c, dev);
+                assert_eq!(c[k], value);
+                assert_eq!(c["nav_focus"], "off");
+                assert!(conf_bytes(&c).contains(&format!("knob_focus={value}\n")));
+            }
+        }
+    }
+
+    #[test]
     fn internal_flags_cannot_be_set_or_serialized() {
         let mut c = defaults();
-        assert_eq!(c.len(),30);
+        assert_eq!(c.len(),31);
         for key in schema::INTERNAL.iter().map(|flag|flag.key).chain(["cp_climate_theme", "cp_vehicle"]) {
             assert!(configured(key).is_none());
             assert!(!c.contains_key(key));

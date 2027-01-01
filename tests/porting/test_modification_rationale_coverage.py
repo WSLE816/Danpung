@@ -237,7 +237,8 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         pkg_files = _load_json(ROOT / "packaging" / "files.json")
         assert isinstance(pkg_files, dict)
         pkg_keys = list(pkg_files.keys())
-        self.assertEqual(len(pkg_keys), 23)
+        self.assertEqual(len(pkg_keys), 24)
+        self.assertEqual(pkg_files["dp-manager/DEvBinder.jar"], "packaging/runtime/dp-manager/DEvBinder.jar")
         self.assertEqual(pkg_files["dp-manager/DClimateBinder.jar"],
                          "packaging/runtime/dp-manager/DClimateBinder.jar")
         self.assertEqual(pkg_files["dp-manager/DTbtBinder.jar"],
@@ -248,7 +249,8 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         self._assert_all_present(pkg_keys, "packaging/files.json key")
 
         src_dirs = sorted(p.name for p in (ROOT / "src").iterdir() if p.is_dir())
-        self.assertEqual(len(src_dirs), 19)
+        self.assertEqual(len(src_dirs), 20)
+        self.assertIn("dp-ev-binder", src_dirs)
         self.assertIn("dp-climate-binder", src_dirs)
         self.assertIn("dp-tbt-binder", src_dirs)
         self._assert_all_present(src_dirs, "src/* directory")
@@ -359,14 +361,21 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         assert isinstance(data, dict)
         hooks = data["hooks"]
         self.assertEqual(Counter(h["app"] for h in hooks),
-                         {"HKMC_GPM": 30, "PhoneProjection": 30, "HKMC_DiPO": 3, "Iap2ServerApp": 3})
+                         {"HKMC_GPM": 33, "PhoneProjection": 33, "HKMC_DiPO": 9, "Iap2ServerApp": 3})
 
         for idx, hook in enumerate(hooks):
             self.assertIn("fragment", hook, f"Missing fragment in hooks[{idx}]")
             self.assertTrue(hook["fragment"], f"Empty fragment in hooks[{idx}]")
 
         fragments = [Path(h["fragment"]).name for h in hooks]
-        self.assertEqual(len(set(fragments)), 65)
+        self.assertEqual(len(set(fragments)), 76)
+        guard = [h for h in hooks if h["fragment"] == "hooks/pp-switch-timeout-cancel.smali.inc"]
+        self.assertEqual({h["method"] for h in guard}, {
+            "a(Ljava/lang/String;IIZI)V",
+            "a(Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;Ljava/lang/String;IIZI)V",
+        })
+        self.assertNotIn("map-aa-touch.smali.inc", fragments)
+        self.assertFalse(any("nativeSendTouchEvent" in h["split"] for h in hooks))
         self.assertFalse({"gpm-ip.smali.inc", "gpm-bssid.smali.inc"} & set(fragments))
         self.assertIn("gpm-fill.smali.inc", fragments)
         self.assertFalse({"pp-spp-before.smali.inc", "pp-spp-result.smali.inc"} & set(fragments))
@@ -407,6 +416,12 @@ class ModificationRationaleCoverageTest(unittest.TestCase):
         self.assertFalse(active & retired)
         # r1 Git 트리에 있던 196개 경로를 복원한다. 개수가 같은 경로 교체도 검출한다.
         added = {"src/kr-lanes/hooks/" + name for name in AA_CLINIT_HOOKS.values()}
+        added.update("src/kr-usbwifi-existing/hooks/map-" + name + ".smali.inc" for name in (
+            "aa-end", "aa-key", "aa-register", "cp-created", "cp-failed",
+            "cp-finalized", "cp-key", "cp-register", "cp-start",
+        ))
+        added.update("src/kr-usbwifi-existing/hooks/pp-switch-connected-" + name + ".smali.inc"
+                     for name in ("cancel", "keep"))
         self.assertTrue(added <= active)
         inventory = ("\n".join(sorted((active - added) | retired)) + "\n").encode("utf-8")
         self.assertEqual(hashlib.sha256(inventory).hexdigest(),

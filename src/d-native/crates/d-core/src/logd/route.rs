@@ -45,7 +45,7 @@ const fn exact_tag(left: &[u8], right: &[u8]) -> bool {
     true
 }
 
-static TAGS: [Levels; 256] = {
+const BUCKETS: [Levels; 256] = {
     assert!(BASIC_TAG_SPEC.len() + DETAIL_TAG_SPEC.len() < 256);
     let mut tags = [EMPTY; 256];
     let mut i = 0;
@@ -79,6 +79,42 @@ static TAGS: [Levels; 256] = {
     tags
 };
 
+// Keep the original 256-way probe sequence. Most buckets have no tag;
+// an empty slot needs just a single byte rather than a full slice and
+// two priority thresholds. The compiler builds both arrays, not logd.
+const LABELS: usize = {
+    let mut n = 0;
+    let mut i = 0;
+    while i < BUCKETS.len() {
+        if !BUCKETS[i].tag.is_empty() {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+};
+
+struct Index {
+    slot: [u8; 256],
+    entries: [Levels; LABELS],
+}
+
+static TAGS: Index = {
+    let mut index = Index { slot: [u8::MAX; 256], entries: [EMPTY; LABELS] };
+    let mut n = 0;
+    let mut i = 0;
+    while i < BUCKETS.len() {
+        let level = BUCKETS[i];
+        if !level.tag.is_empty() {
+            index.slot[i] = n as u8;
+            index.entries[n] = level;
+            n += 1;
+        }
+        i += 1;
+    }
+    index
+};
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Route {
     pub basic: bool,
@@ -98,10 +134,9 @@ impl Route {
         }
         let mut slot = bucket(tag);
         loop {
-            let entry = TAGS[usize::from(slot)];
-            if entry.tag.is_empty() {
+            let Some(entry) = TAGS.entries.get(usize::from(TAGS.slot[usize::from(slot)])) else {
                 return Self::default();
-            }
+            };
             if tag == entry.tag {
                 return Self {
                     basic: priority >= entry.basic,
@@ -190,6 +225,25 @@ pub(super) fn embedded(tag: &[u8], msg: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::sys::logger::RingId;
+    #[test]
+    fn compact_table_retains_empty_buckets_and_every_collision() {
+        let mut visited = 0;
+        for (expected, slot) in BUCKETS.iter().zip(TAGS.slot) {
+            let actual = TAGS.entries.get(usize::from(slot));
+            if expected.tag.is_empty() {
+                assert!(actual.is_none());
+            } else {
+                assert_eq!(
+                    actual.map(|v| (v.tag, v.basic, v.detail)),
+                    Some((expected.tag, expected.basic, expected.detail))
+                );
+                visited += 1;
+            }
+        }
+        assert_eq!(visited, LABELS);
+        assert!(std::mem::size_of_val(&TAGS) < std::mem::size_of_val(&BUCKETS));
+    }
+
     #[test]
     fn embedded_records_match_the_independent_substring_rules() {
         let keys: &[&[u8]] = &[

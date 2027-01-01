@@ -561,6 +561,7 @@ pub fn install_signals() -> bool {
         .all(|&sig| unsafe { signal(sig, terminate) } != usize::MAX)
 }
 
+#[inline(never)]
 pub fn run(args: &[String]) -> i32 {
     let stdin = match args {
         [] => false,

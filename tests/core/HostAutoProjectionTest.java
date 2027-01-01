@@ -43,17 +43,17 @@ public final class HostAutoProjectionTest {
         public int requestAudioFocus() { call("request"); return 1; }
         public void onStartMusicPlay() { call("play"); }
     }
-    private static final DanpungAutoProjection.ReflectRuntime REAL = new DanpungAutoProjection.ReflectRuntime();
+    private static final DanpungAutoProjection.Runtime REAL = new DanpungAutoProjection.Runtime();
 
     static int facts() {
         try {
-            java.lang.reflect.Field f = DanpungAutoProjection.class.getDeclaredField("sessionFacts");
+            java.lang.reflect.Field f = DanpungAutoProjection.class.getDeclaredField("history");
             f.setAccessible(true);
-            return f.getInt(null);
+            return ((int[])f.get(null))[4];
         } catch (Exception error) { throw new AssertionError(error); }
     }
 
-    static final class Fake implements DanpungAutoProjection.Runtime {
+    static final class Fake extends DanpungAutoProjection.Runtime {
         final Service a = new Service(), b = new Service();
         final Map<Long, Runnable> tasks = new LinkedHashMap<Long, Runnable>();
         final ArrayList<Runnable> raced = new ArrayList<Runnable>();
@@ -63,12 +63,16 @@ public final class HostAutoProjectionTest {
         boolean developer, resume;
         String interrupt;
         String blockAt;
+        int changeAtEntry, entryReads;
+        boolean startOnProperty, loseFocus, stopInFocus;
         int blockReason;
         Object stock;
+        String buffer = "0";
+        int audioMode = 2;
 
         Fake() {
             SystemClock.T = 10000L;
-            DanpungAutoProjection.useRuntime(this);
+            kr.danpung.test.RuntimeFixture.replaceAutoRuntime(this);
         }
         void signal(String point) {
             CALLS.append(point).append(' ');
@@ -83,8 +87,21 @@ public final class HostAutoProjectionTest {
         public String prop(String key) {
             reads++;
             CALLS.append("prop ");
-            if (DanpungAutoProjection.PROP_AUTOPLAY.equals(key)) return noPlay ? "0" : "1";
-            if (DanpungAutoProjection.PROP_AUTOENTER.equals(key)) return noEnter ? "0" : "1";
+            if (DanpungAutoProjection.PROP_AA_BUFFER.equals(key)) return buffer;
+            if (DanpungAutoProjection.PROP_AUTOPLAY.equals(key)) {
+                if (startOnProperty && handoffs != 0) playing = true;
+                return noPlay ? "0" : "1";
+            }
+            if (DanpungAutoProjection.PROP_AUTOENTER.equals(key)) {
+                if (changeAtEntry != 0 && ++entryReads == 2) {
+                    if (changeAtEntry == 1) foreground = true;
+                    if (changeAtEntry == 2) blocked = 4;
+                    if (changeAtEntry == 3) a.peer = "12:34:56:78:9A:BD";
+                    if (changeAtEntry == 4) DanpungAutoProjection.onVideoFocusMode(a, 0);
+                    if (changeAtEntry == 5) DanpungAutoProjection.criticalUi(a,DanpungAutoProjection.currentGen(),4);
+                }
+                return noEnter ? "0" : "1";
+            }
             if ("sys.danpung.diag".equals(key)) return developer ? "1" : "0";
             if ("persist.danpung.music.resume".equals(key)) return resume ? "1" : "0";
             return "0";
@@ -104,18 +121,23 @@ public final class HostAutoProjectionTest {
             check(r != null, "no task at " + ms);
             r.run();
         }
-        public boolean isGpmActivated(Object s) { return blocked != 1; }
-        public boolean isPowerOff(Object s) { return blocked == 2; }
-        public boolean isDisplayOff(Object s) { return blocked == 3; }
-        public boolean isRearViewOn(Object s) { return blocked == 4; }
-        public boolean isModemCalling(Object s) { return blocked == 5; }
-        public boolean isSosActive(Object s) { return blocked == 6; }
-        public boolean isConfirmDismissed(Object s) { return blocked != 7; }
-        public boolean isSoundSettingsFocused(Object s) { return blocked == 8; }
-        public boolean isGpmForeground(Object s) { signal("foreground"); return foreground; }
-        public boolean isMediaPlaying(Object s) { signal("media"); return playing; }
+        @Override int read(Object s,int query) {
+            switch(query) {
+                case 0: return blocked!=1?1:0;
+                case 6: return blocked!=7?1:0;
+                case 1: case 2: case 3: case 4: case 5: case 7: return blocked==query+1?1:0;
+                case 8: signal("foreground"); return foreground ? 1 : 0;
+                case 11: signal("regulation"); return 0;
+                case 9: signal("media"); return playing ? 1 : 0;
+                case 10:
+                    CALLS.append("held ");
+                    if (stopInFocus) DanpungAutoProjection.onServiceDestroy(s);
+                    return held ? 1 : 0;
+                default: throw new AssertionError("unexpected OEM query "+query);
+            }
+        }
         public int videoFocusProjected() { signal("video"); return 1; }
-        public int audioFocusStateGain() { signal("gain"); return 1; }
+        public int audioFocusStateGain() { signal("gain"); if(loseFocus)held=false; return 1; }
         public boolean startMainActivity(Object s) {
             CALLS.append("enter ");
             if (rejectEntry) return false;
@@ -123,18 +145,18 @@ public final class HostAutoProjectionTest {
             enters++;
             return true;
         }
-        public void cancelTryGetAudioFocus(Object s) { cancels++; signal("cancel"); }
+        public int cancelTryGetAudioFocus(Object s) { cancels++; signal("cancel"); return 0; }
         public int requestAudioFocus(Object s) {
             requests++;
             signal("request");
             if (startsOnFocus) playing = true;
             return stock != null ? REAL.requestAudioFocus(stock) : denied ? 0 : 1;
         }
-        public boolean hasAudioFocus(Object s) { CALLS.append("held "); return held; }
-        public void setPhoneFocusState(Object s, int state, boolean unsolicited) {
+        public int setPhoneFocusState(Object s, int state, boolean unsolicited) {
             wrongGain |= state != 1 || !unsolicited;
             handoffs++;
             signal("handoff");
+            return 0;
         }
         public boolean onStartMusicPlay(Object s) {
             CALLS.append("play ");
@@ -142,7 +164,7 @@ public final class HostAutoProjectionTest {
             plays++;
             return stock == null || REAL.onStartMusicPlay(stock);
         }
-        public int audioStartMode(Object sink) { return 2; }
+        public int audioStartMode(Object sink) { return audioMode; }
         public boolean laneLogOn() { locked |= Thread.holdsLock(DanpungAutoProjection.class); return logging; }
         public void noteAudio(String line) {
             locked |= Thread.holdsLock(DanpungAutoProjection.class);
@@ -249,6 +271,13 @@ public final class HostAutoProjectionTest {
     }
 
     static void shortAbsence() {
+        for (String value : new String[]{"000000000000","FF:ff:FF:FF:FF:FF","020000000000","02:00:00:00:00:00",
+                "12-34-56-78-9A-bc","123456789abＣ","123456789abz",":123456789ABC"}) {
+            check(kr.danpung.usbexisting.WirelessPolicy.peerKey(value,1)==null, "reject placeholder or bad shape");
+        }
+        check("123456789Abc".equals(kr.danpung.usbexisting.WirelessPolicy.peerKey("12-34-56-78-9A-bc",2)),
+                "diagnostic spelling");
+        check(kr.danpung.usbexisting.WirelessPolicy.peerKey("123456789abc",2)==null, "diagnostic pairs");
         String a = "12:34:56:78:9A:BC", b = "12:34:56:78:9A:BD";
         for (int seconds : new int[]{60, 300, 900}) {
             for (int reason : new int[]{1, 7, 0}) {
@@ -335,7 +364,88 @@ public final class HostAutoProjectionTest {
         check(f.enters == 1 && f.tasks.isEmpty(), "ordinary deadline on same-phone return");
     }
 
+    static void sampledDisplay() {
+        for (int reason=0; reason<=7; reason++) {
+            Fake f=new Fake();
+            DanpungAutoProjection.onGpmStatus(f.a,6);
+            f.foreground=true;
+            f.blockAt="regulation"; f.blockReason=reason;
+            int[] data=new int[32];
+            java.util.Arrays.fill(data,-19);
+            DanpungAutoProjection.readDisplay(f.a,DanpungAutoProjection.currentGen(),data);
+            check(data[2]==0 && data[3]==1 && data[4]==1 && data[5]==-19 && data[20]==-19,
+                    "parked receiver sample boundaries");
+            for (int i=0; i<7; i++) {
+                int normal=i==0||i==6?1:0;
+                check(data[6+i]==normal && data[13+i]==(reason==i+1?1-normal:normal),
+                        "independent before/after observer "+i);
+            }
+            f.interrupt="foreground";
+            DanpungAutoProjection.readDisplay(f.a,DanpungAutoProjection.currentGen(),data);
+            check(data[3]==-1,"service changed in parked check");
+            DanpungAutoProjection.readDisplay(f.a,DanpungAutoProjection.currentGen(),data);
+            check(data[3]==-1 && data[2]==-1,"retired service cannot renew");
+        }
+    }
+
+    static void critical() {
+        Fake f = new Fake();
+        DanpungAutoProjection.onGpmStatus(f.a, 6);
+        long first = DanpungAutoProjection.currentGen();
+        DanpungAutoProjection.onGpmStatus(f.a, 1);
+        DanpungAutoProjection.onGpmStatus(f.a, 6);
+        Runnable fresh = f.tasks.get(350L);
+        check(first != DanpungAutoProjection.currentGen() && fresh != null, "fresh GPM connection");
+        // GAL dequeued the previous hint before the service object was reused.
+        DanpungAutoProjection.criticalUi(f.a,first,4);
+        int[] sample = new int[32];
+        DanpungAutoProjection.readDisplay(f.a,first,sample);
+        check(sample[2]==-1 && sample[3]==-1, "unusable pre-reconnect park read");
+        check(f.tasks.get(350L)==fresh,"an old native hint cancelled the new connection");
+        f.fire(350);
+        check(f.enters==1,"old hint cannot veto another connection's screen");
+        f = new Fake();
+        DanpungAutoProjection.onGpmStatus(f.a, 6);
+        Runnable entry = f.tasks.get(350L);
+        Runnable play = f.tasks.get(1600L);
+        DanpungAutoProjection.criticalUi(f.b,DanpungAutoProjection.currentGen(),4);
+        DanpungAutoProjection.criticalUi(f.a,DanpungAutoProjection.currentGen(),2);
+        check(f.tasks.get(350L) == entry && f.tasks.get(1600L) == play && f.tasks.size()==2,
+                "a foreign request or hint without video focus cannot act");
+        DanpungAutoProjection.criticalUi(f.a,DanpungAutoProjection.currentGen(),4);
+        entry.run();
+        check(f.enters == 0 && f.tasks.get(1600L)==play && !f.tasks.containsKey(350L),
+                "native critical UI revokes pending entry only");
+        DanpungAutoProjection.onVideoFocusMode(f.a,1);
+        DanpungAutoProjection.criticalUi(f.a,DanpungAutoProjection.currentGen(),2);
+        check(!f.tasks.containsKey(0L) && f.enters==0,"a hint cannot recreate a cancelled entry");
+        f=new Fake();
+        DanpungAutoProjection.onGpmStatus(f.a,6);
+        DanpungAutoProjection.onVideoFocusMode(f.a,1);
+        Runnable early=f.tasks.get(0L);
+        DanpungAutoProjection.criticalUi(f.a,DanpungAutoProjection.currentGen(),4);
+        early.run();
+        check(f.enters==0 && !f.tasks.containsKey(0L),"queued wake must honor native focus");
+        for (int delay : new int[]{350,0}) {
+            f=new Fake();
+            DanpungAutoProjection.onGpmStatus(f.a,6);
+            if (delay==0) DanpungAutoProjection.onVideoFocusMode(f.a,1);
+            f.changeAtEntry=5;
+            f.fire(delay);
+            check(f.enters==0 && !f.tasks.containsKey(350L),
+                    "native focus in final foreground check lost to detached entry "+delay);
+            f.fire(delay==0?800:1600);
+            check(f.plays==1,"a screen veto must leave audio reservations alone");
+            DanpungAutoProjection.onGpmStatus(f.a,1);
+            DanpungAutoProjection.onGpmStatus(f.a,6);
+            f.fire(350);
+            check(f.enters==1,"a new session cannot inherit a native UI indication");
+        }
+    }
+
     static void focus() {
+        sampledDisplay();
+        critical();
         Fake f = new Fake();
         DanpungAutoProjection.onGpmStatus(f.a, 6);
         int reads = f.reads;
@@ -435,6 +545,21 @@ public final class HostAutoProjectionTest {
     }
 
     static void guards() {
+        String late = "";
+        for (int when = 0; when < 2; ++when) for (int guard = 1; guard <= 7; guard++) {
+            Fake changed = new Fake();
+            changed.blockAt = "foreground";
+            changed.blockReason = guard;
+            DanpungAutoProjection.onGpmStatus(changed.a, 6);
+            if (when == 0) changed.fire(350);
+            else {
+                DanpungAutoProjection.onVideoFocusMode(changed.a, 1);
+                changed.fire(0);
+                if (changed.tasks.containsKey(350L)) changed.fire(350);
+            }
+            if (changed.enters != 0) late += " " + when + "/" + guard;
+        }
+        check(late.isEmpty(), "late AA guard during foreground read" + late);
         for (int block = 1; block <= 8; block++) {
             Fake f = new Fake();
             f.blocked = block;
@@ -475,11 +600,20 @@ public final class HostAutoProjectionTest {
         DanpungAutoProjection.onGpmStatus(f.a, 6);
         f.fire(1600);
         check(f.handoffs == 1 && f.plays == 1, "already held focus");
-        for (int channel : new int[]{4, 20, 21}) {
-            check(DanpungAutoProjection.selectAudioFrames(2, channel, 24, "large") == (channel == 21 ? 24 : 36), "wireless");
-            check(DanpungAutoProjection.selectAudioFrames(1, channel, 24, "1") == 24, "wired");
-            check(DanpungAutoProjection.selectAudioFrames(2, channel, 24, "0") == 24, "normal");
-        }
+        loggingBuffer(f);
+    }
+
+    private static void loggingBuffer(Fake f) {
+        boolean old=logging;
+        logging=false;
+        for (int channel : new int[]{4,20,21,3}) for(int transport:new int[]{1,2})
+            for(String buf:new String[]{"large","1","0","","large ","LARGE",null,"large1"}) {
+                f.buffer=buf;f.audioMode=transport;
+                int expected=transport==2 && (channel==4 || channel==20)
+                        && ("1".equals(buf) || "large".equals(buf)) ? 36 : 24;
+                check(DanpungAutoProjection.aaAudioFrames(null,channel,24)==expected,"audio buffer "+channel);
+            }
+        logging=old;
     }
 
     static void musicResume() {
@@ -609,6 +743,7 @@ public final class HostAutoProjectionTest {
             ended("vehicle call " + broken, "try=1 res=" + (broken.isEmpty() ? 1 : 0)
                     + " step=4 ms=0 wl=1 guard=65 focus=1 held=0 play=0");
             check(f.plays == 1 && !f.tasks.containsKey(1500L), "failed play must not be repeated");
+            check(((facts() & 64)!=0)==broken.isEmpty(), "only successful play request is published");
         }
         for (Object stock : new Object[]{new Stock("request"), new Object()}) {
             f = new Fake();
@@ -620,10 +755,107 @@ public final class HostAutoProjectionTest {
                     "try=2 res=10 step=2 ms=0 wl=1 guard=65 focus=-1 held=0 play=0");
             check(f.requests == 2 && f.handoffs + f.plays == 0, "failed focus call changed the attempt");
         }
-        DanpungAutoProjection.useRuntime(null);
+        kr.danpung.test.RuntimeFixture.replaceAutoRuntime(REAL);
+    }
+
+    static void finalGate() {
+        StringBuilder bad=new StringBuilder();
+        String a="12:34:56:78:9A:BC";
+        for (int change=1;change<=4;change++) {
+            Fake f=returning(60,true,a,a,2);
+            f.changeAtEntry=change;
+            f.fire(350);
+            if (f.tasks.containsKey(500L)) f.fire(500);
+            if (f.enters!=0 || f.entryReads<2)bad.append(" return=").append(change);
+        }
+        Fake f=new Fake();
+        f.startOnProperty=true;
+        DanpungAutoProjection.onGpmStatus(f.a,6);
+        f.fire(1600);
+        if (!f.playing || f.plays!=0) bad.append(" already-playing");
+        f=new Fake();
+        f.denied=f.held=f.loseFocus=true;
+        DanpungAutoProjection.onGpmStatus(f.a,6);
+        f.fire(1600);
+        if(f.held || f.plays!=0 || f.handoffs!=0) bad.append(" lost-held-focus");
+        f=new Fake();
+        f.a.peer=a;
+        DanpungAutoProjection.onGpmStatus(f.a,6);
+        Runnable enter=f.tasks.get(350L), play=f.tasks.get(1600L);
+        DanpungAutoProjection.beforeWirelessLeave(f.a,true);
+        enter.run();play.run();
+        if (f.enters + f.plays + f.requests != 0) bad.append(" leaving");
+        f=new Fake();
+        f.held=true;
+        DanpungAutoProjection.onGpmStatus(f.a,6);
+        check(DanpungAutoProjection.mediaPopupActive(f.a),"live popup");
+        f.stopInFocus=true;
+        if(DanpungAutoProjection.mediaPopupActive(f.a)) bad.append(" retired popup");
+        f.stopInFocus=false;
+        DanpungAutoProjection.onGpmStatus(f.b,6);
+        if(DanpungAutoProjection.mediaPopupActive(f.a) || !DanpungAutoProjection.mediaPopupActive(f.b))
+            bad.append(" replaced owner popup");
+        check(bad.length()==0, "stale auto permission"+bad);
+    }
+
+    /** Both stock services expose these exact public signatures. */
+    public static final class Projection {
+        private final Projection mUtils=this, mAudioFocusManager=this, mMediaPlaybackInfo=this, mModeManager=this;
+        int bad, starts, cancels, plays, grants;
+        boolean fact(int id, boolean value) {
+            if (bad==id) throw new IllegalStateException("read");
+            return value;
+        }
+        public int getGpmStartMode() {return 2;}
+        public boolean isGpmActivated(){return fact(1,true);}
+        public boolean isPowerOff(){return fact(2,false);}
+        public boolean isDisplayOff(){return fact(3,false);}
+        public boolean isRearViewOn(){return fact(4,false);}
+        public boolean cr(){return fact(5,false);}
+        public boolean cB(){return fact(6,false);}
+        public boolean bD(){return fact(7,true);}
+        public boolean dO(){return fact(8,false);}
+        public boolean cd(){return fact(9,false);}
+        public boolean isMediaPlaying(){return fact(10,false);}
+        public String hasAudioFocusPackageNameFromAudioFocusManager(){fact(11,false);return "";}
+        public void startMainActivity(){starts++;}
+        public void cancelTryGetAudioFocus(){cancels++;fact(12,true);}
+        public int requestAudioFocus(){grants++;return 1;}
+        public boolean hasAudioFocus(){return false;}
+        public void setPhoneFocusState(int state,boolean unsolicited){fact(13,true);}
+        public void onStartMusicPlay(){plays++;}
+    }
+
+    static void platformFailures() {
+        StringBuilder bad=new StringBuilder();
+        for(int failure=0;failure<=13;failure++){
+            android.os.Handler.Q.clear();
+            kr.danpung.test.RuntimeFixture.replaceAutoRuntime(REAL);
+            android.os.SystemProperties.set(DanpungAutoProjection.PROP_AUTOENTER,"1");
+            android.os.SystemProperties.set(DanpungAutoProjection.PROP_AUTOPLAY,"1");
+            Projection p=new Projection();
+            p.bad=failure;
+            DanpungAutoProjection.onGpmStatus(p,6);
+            android.os.Handler.runAll();
+            android.os.Handler.runAll();
+            int screen = failure==0 || failure==8 || failure>=10 ? 1 : 0;
+            int music = failure==0 || failure==9 ? 1 : 0;
+            int requests = failure==13 ? 1 : music;
+            int cancels = failure==12 ? 1 : requests;
+            if (p.starts!=screen || p.plays!=music || p.grants!=requests || p.cancels!=cancels) {
+                bad.append(" #").append(failure).append('=').append(p.starts).append('/').append(p.plays);
+            }
+            DanpungAutoProjection.onServiceDestroy(p);
+        }
+        android.os.Handler.Q.clear();
+        android.os.SystemProperties.S.remove(DanpungAutoProjection.PROP_AUTOENTER);
+        android.os.SystemProperties.S.remove(DanpungAutoProjection.PROP_AUTOPLAY);
+        check(bad.length()==0,"OEM read failed and granted automation"+bad);
     }
 
     private static void all() {
+        platformFailures();
+        finalGate();
         for (String point : new String[]{"cancel", "request", "gain"}) {
             for (int reason : new int[]{2, 3, 4, 5, 6, 8}) {
                 Fake f = new Fake();
@@ -647,16 +879,45 @@ public final class HostAutoProjectionTest {
                 else interrupt(part);
             } catch (AssertionError failure) { errors += " " + part + "(" + failure.getMessage() + ")"; }
         }
-        DanpungAutoProjection.useRuntime(null);
+        kr.danpung.test.RuntimeFixture.replaceAutoRuntime(REAL);
         check(!locked && !wrongGain, "external call under lock or wrong gain");
         if (!errors.isEmpty()) throw new AssertionError(errors);
         observed();
         shortAbsence();
         musicResume();
-        DanpungAutoProjection.useRuntime(null);
+        kr.danpung.test.RuntimeFixture.replaceAutoRuntime(REAL);
+    }
+
+    public static final class Replaceable {
+        Object mUtils, mModeManager;
+        boolean call;
+        int reads;
+        public boolean cr() { reads++; return call; }
+        public boolean isRearViewOn() { reads++; return call; }
+    }
+
+    private static void liveLookups() {
+        Replaceable live = new Replaceable();
+        Projection other = new Projection();
+        live.mUtils = live.mModeManager = live;
+        check(REAL.read(live, 4) == 0 && REAL.read(live, 3) == 0, "initial call and rear flags");
+        live.call = true;
+        check(REAL.read(live, 4) == 1 && REAL.read(live, 3) == 1 && live.reads == 4,
+                "never reuse an earlier vehicle answer");
+        live.mUtils = live.mModeManager = other;
+        check(REAL.read(live, 4) == 0 && REAL.read(live, 3) == 0, "new targets on the same service");
+        other.bad = 5;
+        check(REAL.read(live, 4) == -1, "newly unavailable target remains unknown");
+        other.bad = 0;
+        live.mUtils = null;
+        check(REAL.read(live, 4) == -1 && REAL.read(other, 4) == 0, "service replacement after null");
+        check(REAL.read(live, 12) == -1 && REAL.read(live, -1) == -1, "adapter slots are not vehicle queries");
+        live.mUtils = live;
+        check(REAL.read(live, 4) == 1 && live.reads == 5, "replacement did not retain previous fields");
     }
 
     public static void main(String[] args) {
+        liveLookups();
         all();
         String quiet = CALLS.toString();
         CALLS.setLength(0);
@@ -673,6 +934,14 @@ public final class HostAutoProjectionTest {
         for (Map.Entry<String, Integer> entry : connections.entrySet())
             check(entry.getValue() <= 2, "more than two rows " + entry);
         outcomes();
+        logging=true;
+        Fake sink=new Fake();
+        sink.buffer="large";
+        check(DanpungAutoProjection.aaAudioFrames(sink,20,24)==36,"AAC media return");
+        check(DanpungAutoProjection.aaAudioFrames(sink,21,24)==24,"AAC guidance return");
+        check(ROWS.size()==2 && ROWS.get(0).endsWith(" ch=20 mode=2 frames=36 aac=1 buf=1")
+                && ROWS.get(1).endsWith(" ch=21 mode=2 frames=24 aac=1 buf=1"), "actual audio row "+ROWS);
+        ROWS.clear();
         check(!locked, "row written under lock");
         System.out.println("HostAutoProjectionTest passed " + checks);
     }

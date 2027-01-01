@@ -57,13 +57,13 @@ impl AaShutdown {
         // The service drops its power listener when it is cleaned up. A new
         // session counts as in use even if no status row says so.
         let resumed = match tag {
-            b"AAProjection" => {
+            part if part == b"AAProjection" => {
                 msg == b"GalReceiver : start"
                     || msg == b"GalReceiverService : mScreenReceiver = ACTION_SCREEN_ON"
                     || msg.starts_with(b"GalReceiverService : ==> onStartCommand")
                     || msg.starts_with(b"GalConnectionSession : Wireless << setGpmStatus: 6")
             }
-            b"GalReceiver" => msg == b"[VideoSink]playbackStart()",
+            part if part == b"GalReceiver" => msg == b"[VideoSink]playbackStart()",
             _ => false,
         };
         if resumed {

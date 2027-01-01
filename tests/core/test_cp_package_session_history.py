@@ -39,6 +39,7 @@ def compile_sessions(work,sdk):
     src=work/"src";sources=[]
     for f,content in stubs.items():
         path=src/f;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(content,encoding="utf-8");sources.append(path)
+    sources.append(ROOT/"src/kr-lanes/NativeFiles.java")
     sources += [b.CPTHEME_JAVA/n for n in ("StartSession.java","DanpungTheme.java","CpLayoutDiag.java")]
     sources += [ROOT/"src/kr-cpclimate/java/kr/danpung/cpc"/n for n in ("AaDiag.java","CrashGuard.java")]
     sources += [b.CPTHEME_TEST,HERE/"AttachHistory.java",HERE/"PackageSession.java"]

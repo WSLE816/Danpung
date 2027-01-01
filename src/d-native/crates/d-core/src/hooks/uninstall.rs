@@ -603,6 +603,7 @@ fn finalize() -> io::Result<()> {
         )?;
     }
     if let Ok(nem) = Dir::open(&path("/data/nemesis")) {
+        let _ = super::install::adapter_mailbox(&nem, false);
         unlink(&nem.child("danpung-storage.key"))?;
         if let Ok(native) = Dir::open(&path(NATIVE)) {
             native.remove_matching(
@@ -722,7 +723,7 @@ mod tests {
             .chain(settings::retired::ALL)
             .chain([settings::CLEANUP_ALIAS])
             .collect();
-        assert_eq!(names.len(), 61);
+        assert_eq!(names.len(), 62);
         for &name in &names {
             fs::write(disk.join(name), "1").unwrap();
             if name.len() <= 31 {

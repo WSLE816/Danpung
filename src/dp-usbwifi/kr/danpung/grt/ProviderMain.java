@@ -7,9 +7,9 @@ import android.net.LocalSocketAddress;
 import android.os.SystemClock;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import kr.danpung.usbexisting.WirelessPolicy;
+import java.nio.ByteBuffer;
 import java.io.FileDescriptor;
-import java.io.IOException;
-import java.lang.reflect.Method;
 import java.security.SecureRandom;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -87,8 +87,10 @@ public final class ProviderMain {
     // property read and does not sample the clock, the AP or the built-in radio.
     static final class Power {
         private static final String KEY = "sys.danpung.accstop";
-        private int cycle;
-        private boolean stopped, needsPark, wake;
+        private static final int BEFORE=0, AFTER=1, CLIENT=2;
+        private static final int HOLD=8, RESET=16;
+        private int cycle, state;
+        private boolean wake;
         private ProviderCore.Snapshot held;
 
         // A client may observe the power transition first. Latch that edge
@@ -103,82 +105,74 @@ public final class ProviderMain {
         synchronized boolean canPublish(ProviderCore.Snapshot s) {
             if (held != null) return s == held;
             // A rapid stop and resume can finish between a successful probe and publication.
-            if (s.candidate != null) stopped(true);
-            return !stopped && !needsPark;
+            if (s.candidate != null) observe(CLIENT);
+            return state==0;
         }
 
-        synchronized boolean parked() { return held != null || stopped || needsPark; }
+        synchronized boolean parked() { return held!=null||state!=0; }
 
-        private boolean changedCycle() {
-            String value = SystemProbe.property("sys.danpung.accgen");
-            if (value == null || value.length() == 0 || value.length() > 8) return false;
-            int current = 0;
-            for (int i = 0; i < value.length(); i++) {
-                int digit = value.charAt(i) - '0';
-                if (digit < 0 || digit > 9) return false;
-                current = current * 10 + digit;
+        private int observe(int phase) {
+            String power = SystemProbe.property(KEY);
+            int flags = state | (phase << 2);
+            ByteBuffer reply = WirelessPolicy.fields(422, flags, cycle, 0, power, null);
+            int next = reply == null ? -1 : reply.getInt();
+            if (next < 0) {
+                reply = WirelessPolicy.fields(422, flags, cycle, 1, power, SystemProbe.property("sys.danpung.accgen"));
+                if (reply == null) throw new IllegalStateException("AP power");
+                next = reply.getInt();
             }
-            if (current == cycle) return false;
-            cycle = current;
-            return true;
-        }
-
-        private boolean stopped(boolean client) {
-            boolean before = stopped;
-            String value = SystemProbe.property(KEY);
-            if ("0".equals(value)) stopped = false;
-            if ("1".equals(value)) stopped = true;
-            // No additional property reads on repeated OFF. A missing reading
-            // cannot resume a parked provider or revoke the last known cycle.
-            boolean crossed = !stopped && changedCycle();
-            if (before != stopped || crossed) {
-                if (stopped || crossed) needsPark = true;
-                if (client) {
-                    wake = true;
-                    notifyAll();
-                }
-            }
-            return stopped;
+            cycle = reply.getInt();
+            state = next & 3;
+            if ((next & 4) != 0) { wake = true; notifyAll(); }
+            return next & (HOLD|RESET);
         }
 
         ProviderCore.Snapshot poll(ProviderCore core) {
             synchronized (core) {
                 synchronized (this) {
                     wake = false;
-                    if (stopped(false)) return park(core);
-                    if (needsPark) park(core);
+                    int plan=observe(BEFORE);
+                    if(plan==HOLD)return park(core);
+                    if(plan==RESET)park(core);
                     held = null;
                 }
                 ProviderCore.Snapshot result = core.refresh();
                 synchronized (this) {
                     // A slow source or kernel probe can span OFF, even OFF→ON.
-                    if (stopped(false)) return park(core);
-                    if (needsPark) {
-                        wake = true;
-                        return park(core);
-                    }
-                    return result;
+                    return observe(AFTER)==HOLD?park(core):result;
                 }
             }
         }
 
         private ProviderCore.Snapshot park(ProviderCore core) {
             if (held == null) held = core.park();
-            needsPark = false;
+            state &= 1;
             return held;
         }
 
+        private ProviderCore.Snapshot sample(ProviderCore core) {
+            if(observe(CLIENT)==HOLD)return held;
+            ProviderCore.Snapshot next=core.snapshot();
+            return next.candidate!=null&&observe(CLIENT)==HOLD?held:next;
+        }
+
         ProviderCore.Snapshot client(ProviderCore core) {
-            // Healthy requests remain lock-free with respect to a slow AP probe.
-            synchronized (this) {
-                if (!stopped(true) && !needsPark) return core.snapshot();
-                if (held != null) return held;
+            // A healthy reader never waits for the slow AP probe. Only a
+            // revoked sample can require the same lock order as the poller.
+            synchronized(this){
+                ProviderCore.Snapshot s=sample(core);
+                if(s!=null)return s;
             }
-            synchronized (core) {
-                synchronized (this) {
-                    return stopped || needsPark ? park(core) : core.snapshot();
+            synchronized(core){
+                synchronized(this){
+                    return state!=0?park(core):sampleOrPark(core);
                 }
             }
+        }
+
+        private ProviderCore.Snapshot sampleOrPark(ProviderCore core) {
+            ProviderCore.Snapshot s=sample(core);
+            return s!=null?s:park(core);
         }
     }
 
@@ -202,91 +196,12 @@ public final class ProviderMain {
         }
     }
 
-    interface AcceptedSocket {
-        FileDescriptor getFileDescriptor();
-        void close() throws IOException;
-    }
-
-    interface FdCloser {
-        void close(FileDescriptor fd) throws Exception;
-    }
-
-    static final FdCloser DEFAULT_FD_CLOSER = new FdCloser() {
-        public void close(FileDescriptor fd) throws Exception {
-            closeRawFd(fd);
-        }
-    };
-
-    /**
-     * Android 4.4.2 (API 19) LocalSocketImpl.accept() omits mFdCreatedInternally = true, so
-     * LocalSocket.close() nulls the reference without closing the kernel FD. Capture the FD
-     * before close() and explicitly close it only when close() leaves it valid.
-     */
-    static void closeAccepted(final LocalSocket socket) {
-        if (socket == null) return;
-        closeAccepted(new AcceptedSocket() {
-            public FileDescriptor getFileDescriptor() { return socket.getFileDescriptor(); }
-            public void close() throws IOException { socket.close(); }
-        }, DEFAULT_FD_CLOSER);
-    }
-
-    static void closeAccepted(AcceptedSocket socket, FdCloser closer) {
+    static void closeAccepted(LocalSocket socket) {
         if (socket == null) return;
         FileDescriptor fd = null;
         try { fd = socket.getFileDescriptor(); } catch (Throwable ignored) { }
         try { socket.close(); } catch (Throwable ignored) { }
-        if (fd != null && fd.valid() && closer != null) {
-            try { closer.close(fd); } catch (Throwable ignored) { }
-        }
-    }
-
-    private static final Method IO_UTILS_CLOSE_QUIETLY;
-    private static final Object LIBCORE_OS;
-    private static final Method LIBCORE_OS_CLOSE;
-    private static final Method ANDROID_OS_CLOSE;
-
-    static {
-        Method ioClose = null;
-        try {
-            ioClose = Class.forName("libcore.io.IoUtils")
-                    .getMethod("closeQuietly", FileDescriptor.class);
-        } catch (Throwable ignored) { }
-        IO_UTILS_CLOSE_QUIETLY = ioClose;
-
-        Object osObj = null;
-        Method osClose = null;
-        try {
-            Object os = Class.forName("libcore.io.Libcore").getField("os").get(null);
-            if (os != null) {
-                osClose = Class.forName("libcore.io.Os")
-                        .getMethod("close", FileDescriptor.class);
-                osObj = os;
-            }
-        } catch (Throwable ignored) { }
-        LIBCORE_OS = osObj;
-        LIBCORE_OS_CLOSE = osClose;
-
-        Method api21Close = null;
-        try {
-            api21Close = Class.forName("android.system.Os")
-                    .getMethod("close", FileDescriptor.class);
-        } catch (Throwable ignored) { }
-        ANDROID_OS_CLOSE = api21Close;
-    }
-
-    static void closeRawFd(FileDescriptor fd) {
-        if (fd == null || !fd.valid()) return;
-        if (IO_UTILS_CLOSE_QUIETLY != null) {
-            try { IO_UTILS_CLOSE_QUIETLY.invoke(null, fd); } catch (Throwable ignored) { }
-        }
-        if (!fd.valid()) return;
-        if (LIBCORE_OS != null && LIBCORE_OS_CLOSE != null) {
-            try { LIBCORE_OS_CLOSE.invoke(LIBCORE_OS, fd); } catch (Throwable ignored) { }
-        }
-        if (!fd.valid()) return;
-        if (ANDROID_OS_CLOSE != null) {
-            try { ANDROID_OS_CLOSE.invoke(null, fd); } catch (Throwable ignored) { }
-        }
+        WirelessPolicy.finishSocketClose(fd);
     }
 
     private synchronized void stop() {
@@ -343,10 +258,8 @@ public final class ProviderMain {
         try {
             while (SystemClock.elapsedRealtime() < deadline) {
                 ProviderCore.Snapshot snapshot = check.refresh();
-                if (snapshot.status == ProviderCore.READY) System.exit(0);
-                if (snapshot.status == ProviderCore.BUILTIN_PRESENT || snapshot.status == ProviderCore.GRT_ABSENT
-                        || snapshot.status == ProviderCore.STA_MODE || snapshot.status == ProviderCore.INVALID_SOURCE
-                        || snapshot.status == ProviderCore.UNSUPPORTED) System.exit(2);
+                int result=WirelessPolicy.decide(416,snapshot.status,0,0,0,0,0);
+                if(result>=0)System.exit(result);
                 Thread.sleep(ProviderCore.POLL_MS);
             }
         } catch (Throwable ignored) { }

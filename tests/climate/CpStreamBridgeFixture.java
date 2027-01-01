@@ -11,13 +11,14 @@ import java.util.List;
 import java.util.Map;
 
 import kr.danpung.dnative.DCarPlayBridge;
+import kr.danpung.dnative.HostDCarPlayBridgeTest;
 
 /**
  * Host-only stream AEAD (RFC 8439 ChaCha20-Poly1305) and uiSync protocol engine
  * mirroring {@code d-danpung-cp} ({@code chacha_poly.rs}, {@code bplist.rs}, {@code ui_sync.rs}).
  * Compiled only in {@code tests/}; never included in production DEX builds.
  */
-public final class CpStreamBridgeFixture implements DCarPlayBridge.StreamEngine {
+public final class CpStreamBridgeFixture implements HostDCarPlayBridgeTest.StreamEngine {
     public static final int MAX_PAYLOAD = 0x4000;
     public static final int HEADER_BYTES = 2;
     public static final int TAG_BYTES = 16;
@@ -146,11 +147,11 @@ public final class CpStreamBridgeFixture implements DCarPlayBridge.StreamEngine 
     private final UiSync uiSync = new UiSync();
 
     public static void install() {
-        DCarPlayBridge.setHostStreamEngine(new CpStreamBridgeFixture());
+        HostDCarPlayBridgeTest.installStreams(new CpStreamBridgeFixture());
     }
 
     public static void uninstall() {
-        DCarPlayBridge.setHostStreamEngine(null);
+        HostDCarPlayBridgeTest.installStreams(null);
     }
 
     private SlotState slot(int id) {

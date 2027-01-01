@@ -58,7 +58,9 @@ MEMBER_CLASSES = "Ldalvik/annotation/MemberClasses;"
 # libD*.so `DPJNI01` RegisterNatives 표가 FindClass하는 브리지 클래스. 네이티브가 이름으로 찾으므로 바이트코드
 # 간선이 없어도 반드시 남긴다. 키 집합은 dalvik_verify.JNI_DSOS_BY_APP과 같아야 한다(test_dex_closure 대조).
 WIRELESS = "Lkr/danpung/usbexisting/WirelessPolicy;"
+DELETE_OWNER = "Lcom/android/settings2/bluetooth/DanpungProjectionDelete;"
 JNI_ROOTS: dict[str, tuple[str, ...]] = {
+    "HKMC_BtSettings": (DELETE_OWNER,),
     "PhoneProjection": (WIRELESS,),
     "HKMC_GPM": ("Lkr/danpung/dnative/DLanesBridge;", "Lkr/danpung/dnative/DLanesCodec;",
                  "Lkr/danpung/dnative/DAaBridge;", WIRELESS),
@@ -84,6 +86,7 @@ _V040_HELPERS = tuple(f"Lkr/danpung/{n};" for n in (
 # The two submitters refer directly to the bridge of their own process.
 # Select the entire compiler-generated family, never a similarly prefixed helper.
 _PROCESS = {
+    DELETE_OWNER: "HKMC_BtSettings",
     **{d.partition("$")[0].removesuffix(";") + ";": "HKMC_DiPO" for d in _V040_HELPERS},
     "Lkr/danpung/DanpungNav;": "HKMC_GPM",
     "Lkr/danpung/DanpungNavBridge;": "HKMC_GPM",
@@ -95,6 +98,7 @@ _PROCESS = {
     "Lkr/danpung/dnative/DAaBridge;": "HKMC_GPM",
     "Lkr/danpung/dnative/DCarPlayBridge;": "HKMC_DiPO",
     "Lkr/danpung/dnative/DIap2Bridge;": "Iap2ServerApp",
+    "Lkr/danpung/DanpungIapMetric;": "Iap2ServerApp",
 }
 
 
@@ -122,11 +126,12 @@ FROZEN_APPS: dict[str, str] = {}
 # 인터페이스·인스턴스 디스패치, 생성자와 클래스 초기화는 기존 클래스 단위 보존 정책을 따른다.
 # 호출부가 없는 다른 앱의 기능이라도 이름 문자열, 시험 진입점, 펌웨어 이식 계약이 있으면 보존한다.
 _AP = "Lkr/danpung/usbexisting/DanpungExistingAp;"
+_STORAGE = "Lkr/danpung/dnative/NativeFiles$Store;"
 _SHARED = frozenset(f"Lkr/danpung/Danpung{suffix};" for suffix in (
     "AaLink", "Guide", "Junction", "JunctionLog", "Lane", "MainOwner", "MediaPopup", "PhoneFrame",
     "Resend", "Standard", "StockCluster", "TrapBar", "Turn",
     "StockLanes", "LaneEstimate", "LaneOffer", "MapTheme", "StockArrival", "Tunnel", "ProjectionNight", "Log",
-))
+)) | {_STORAGE}
 _CP = frozenset(("Lkr/danpung/DanpungCpRoute;", "Lkr/danpung/DanpungCpInput;"))
 
 
@@ -143,26 +148,37 @@ _CP_INTERNAL = frozenset(f"Lkr/danpung/cpc/{name};" for name in (
     "CarPlayPolicy", "CpAppearance", "CpDemoPage", "CpLayoutDiag", "CpVehicleTelemetry",
     "CpVehicleTelemetry$Readings", "DanpungClimate", "DanpungTheme", "StartSession",
     "ThemeChannels", "VehicleState", "VsChannel",
+    "AaClimateMap", "CpClimateCatalog", "DCoreCpMap", "Opack", "OpackCodec",
 ))
 _AA_INTERNAL = frozenset(f"Lkr/danpung/Danpung{name};" for name in (
     "AaClimateClient", "AaSide", "AutoProjection", "CarControl", "CcProto", "Nav", "NavBridge",
 ))
+# The two apps receive different stock hooks. Follow actual invocation
+# descriptors in each DEX, never a list of callbacks presumed foreign.
+_MAP = frozenset(("Lkr/danpung/usbexisting/MapActions;",))
 STATIC_HELPERS = {
-    "HKMC_GPM": _SHARED | _NETWORK | _AA_INTERNAL,
-    "HKMC_DiPO": _SHARED | _CP | _NETWORK | _CP_INTERNAL,
+    "HKMC_GPM": _SHARED | _NETWORK | _AA_INTERNAL | _MAP,
+    "HKMC_DiPO": _SHARED | _CP | _NETWORK | _CP_INTERNAL | _MAP,
     "HKMC_Navi_ExSL": _SHARED,
     "PhoneProjection": _NETWORK,
-    "Iap2ServerApp": _CP | _NETWORK | {"Lkr/danpung/DanpungLog;"},
+    "Iap2ServerApp": _CP | _NETWORK | {"Lkr/danpung/DanpungLog;", _STORAGE},
 }
 
 # 호출자와 펌웨어가 찾는 메서드는 모두 보존한다. 이 목록에만 있는 클래스는 필드만 검토한다.
 # 이름을 동적으로 합성해 조회하는 코드와 JNI 브리지는 포함하지 않는다.
 INLINE_ONLY = {
     "HKMC_GPM": frozenset(("Lkr/danpung/DanpungAaAudio;", "Lkr/danpung/DanpungNav$Diagnostics;",
-                           "Lkr/danpung/DanpungTunnelDistance;", "Lkr/danpung/DanpungTrapBar$Warning;")),
+                           "Lkr/danpung/DanpungTunnelDistance;", "Lkr/danpung/DanpungTrapBar$Warning;",
+                           "Lkr/danpung/DanpungAaRoute;", "Lkr/danpung/DanpungArrival$Held;",
+                           "Lkr/danpung/DanpungCcGuard;", "Lkr/danpung/DanpungRouteFilter;")),
     "HKMC_DiPO": frozenset(("Lkr/danpung/DanpungCpLaneSet;", "Lkr/danpung/DanpungCpStandard;",
                             "Lkr/danpung/DanpungCpTurn;", "Lkr/danpung/cpc/DCoreClimateClient;",
-                            "Lkr/danpung/DanpungTunnelDistance;", "Lkr/danpung/DanpungTrapBar$Warning;")),
+                            "Lkr/danpung/DanpungTunnelDistance;", "Lkr/danpung/DanpungTrapBar$Warning;",
+                            "Lcom/ev6/cpwl/DanpungProjectionOwner;",
+                            "Lcom/ev6/cpwl/DanpungProjectionOwner$AutoCarPlay;",
+                            "Lkr/danpung/cpc/CpMusicPanel$Port;", "Lkr/danpung/cpc/CpVolumeLink;",
+                            "Lkr/danpung/cpc/CrashGuard;", "Lkr/danpung/cpc/DanpungTheme$Worker;")),
+    "PhoneProjection": frozenset(("Lkr/danpung/usbexisting/DanpungPendingSwitch;",)),
     "HKMC_Navi_ExSL": frozenset(("Lkr/danpung/DanpungStockJunction;", "Lkr/danpung/DanpungTrapBar$Warning;")),
     "Iap2ServerApp": frozenset(("Lkr/danpung/DanpungThemeGate;",)),
 }
@@ -192,17 +208,56 @@ _INLINE_FLAGS = dv.ACC_PRIVATE | dv.ACC_STATIC | dv.ACC_FINAL
 # The descriptor is part of the contract. New overloads stay rooted by default.
 _JAVA_WRAPPERS = {
     "Lkr/danpung/dnative/DLanesBridge;": frozenset((
-        ("aaFrame", "([BIZZ)[B"), ("aaStepHint", "(III)I"), ("encodeLane", "([BIIII)Z"),
+        ("aaFrame", "([IIIII)[B"), ("aaStepHint", "(III)I"), ("encodeLane", "([BIIII)Z"),
         ("recolourFrame", "([BIIZ[B)I"), ("cpExitScores", "([I)I"),
+        ("laneEstimate", "(I[B[IJJ)I"),
+        ("stockDirections", "([B)I"),
+        ("renderJunction", "([BI)[B"),
+        ("compareJunction", "(IIIIIIII)I"),
+        ("tunnelMotion", "([IIIJJ)I"),
+        ("cpAngles", "([II[I[I)[I"),
+        ("cpJunction", "([I[I)Z"),
+        ("laneInfo", "([B[B[I)I"),
         ("cpLaneBuffer", "()[I"), ("cpLaneRecord", "([B[I)I"),
     )),
     "Lkr/danpung/dnative/DLanesCodec;": frozenset((
+        ("arrivalFrame", "(I)[B"),
+        ("observation", "([I[BI)Ljava/lang/String;"),
+        ("icon", "(I)I"),
+        ("summary", "([B)I"),
+        ("legacy", "([B[B)I"),
         ("aaArrow", "(I)I"), ("aaStepHint", "(III)I"), ("encodeAaFrame", "([BIZZ[B)Z"),
         ("encodeLane", "([BIIII)Z"), ("known", "(I)Z"),
     )),
     WIRELESS: frozenset((
+        ("decide", "(II)I"), ("decide", "(III)I"), ("decide", "(IIII)I"), ("decide", "(IIIII)I"),
+        *(("bits", "(" + "Z" * n + ")I") for n in range(2, 9)),
+        ("bits", "([Z)I"),
         ("buttons", "(IIII)V"), ("permitsAuto", "(I)Z"), ("permitsAuto", "(II)Z"),
         ("powerInterrupted", "(I)Z"), ("trace", "(IJI)V"),
+        # Android adapters are direct static callers. A literal reflection name
+        # roots every overload. The class, loader and JNI methods stay rooted.
+        ("builtInCredentials", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;"
+                               "Ljava/lang/String;Ljava/lang/String;[I)[Ljava/lang/String;"),
+        ("configuredChannel", "(Ljava/lang/Object;Ljava/lang/String;)I"),
+        ("cpObservation", "([II[I)Ljava/lang/String;"), ("themeRecord", "(I[BIJ)J"),
+        ("property", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+        ("property", "(Ljava/lang/String;)Ljava/lang/String;"),
+        ("putProperty", "(Ljava/lang/String;Ljava/lang/String;)V"),
+        ("field", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;"),
+        ("hasField", "(Ljava/lang/Object;Ljava/lang/String;)Z"),
+        ("intField", "(Ljava/lang/Object;Ljava/lang/String;)I"),
+        ("rawField", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;"),
+        ("liveWifiApMode", "(Ljava/lang/Object;)I"), ("mapAction", "(IIIIIJJ)I"),
+        ("nonempty", "(Ljava/lang/String;)Z"), ("unquote", "(Ljava/lang/String;)Ljava/lang/String;"),
+        ("needsResync", "(I)Z"), ("publish", "(IJI)V"), ("autoOption", "(Ljava/lang/String;)I"),
+        ("bounded", "(JII)I"), ("nextSequence", "(JI)I"),
+        ("fields", "(IIII[Ljava/lang/String;)Ljava/nio/ByteBuffer;"),
+        ("field", "(Ljava/nio/ByteBuffer;)Ljava/lang/String;"),
+        ("packet", "(IIII[B)[B"),
+        ("lineBuffers", "()Ljava/lang/ThreadLocal;"),
+        ("line", "(I[I)Ljava/lang/String;"), ("renderNumeric", "([II[I)Ljava/lang/String;"),
+        ("peerKey", "(Ljava/lang/String;I)Ljava/lang/String;"), ("videoSetup", "([I)[I"),
     )),
 }
 
@@ -547,15 +602,41 @@ def verify_ap_entries(img: dv.DexImage, plan: ClosurePlan) -> None:
     helper = img.classes.get(_AP)
     if helper is None or _AP not in plan.retained:
         raise ClosureError(f"{plan.app}: AP client absent")
-    for role, entry in _AP_ENTRIES.items():
-        method = helper.methods.get(entry)
+    wait = ("waitForAp", "(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;I)Z")
+    route = ("requestAp", "(I)Z")
+    wake = _AP[:-1] + "$PendingWake;"
+    state = ("Lkr/danpung/usbexisting/ExistingApClient;", "state", "()I")
+    signal = (_AP, "signalPending", "()V")
+
+    def targets(key):
+        method = helper.methods.get(key)
         if not method or not method.code_off:
-            raise ClosureError(f"{plan.app}: no AP entry {entry} in full input")
-        calls = dv._iter_method_ops(img, method.code_off)[1]
-        reads = [pc for pc, _, ref in calls
-                 if ref == ("Lkr/danpung/usbexisting/ExistingApClient;", "state", "()I")]
-        signals = [pc for pc, _, ref in calls if ref == (_AP, "signalPending", "()V")]
-        if len(reads) < 2 or not signals or max(signals) <= reads[1]:
+            raise ClosureError(f"{plan.app}: no AP entry {key} in full input")
+        return [ref for _, _, ref in dv._iter_method_ops(img, method.code_off)[1]]
+
+    shared = wait in helper.methods or route in helper.methods
+    if shared:
+        checks = targets(wait)
+        # ACC_SYNCHRONIZED in class files becomes DECLARED_SYNCHRONIZED in DEX.
+        ordered = [(wake, "step", "(IJ)Z"), state, (wake, "valid", "(Ljava/lang/Object;JJ)Z"), signal]
+        if (not helper.methods[wait].access_flags & (0x20 | 0x20000)
+                or any(x not in checks for x in ordered)
+                or [checks.index(x) for x in ordered] != sorted(checks.index(x) for x in ordered)
+                or (_AP, *wait) in plan.pruned_methods):
+            raise ClosureError(f"{plan.app}: incomplete AP recheck or notification in {wait}")
+    for role, entry in _AP_ENTRIES.items():
+        calls = targets(entry)
+        if shared:
+            if role != "Iap2ServerApp":
+                if calls.count((_AP, *route)) != 1 or (role == plan.app and (_AP, *route) in plan.pruned_methods):
+                    raise ClosureError(f"{plan.app}: missing AP request in {entry}")
+                calls = targets(route)
+            valid = (calls.count((_AP, *wait)) == 1 and state in calls
+                     and calls.index(state) < calls.index((_AP, *wait)))
+        else:
+            # Before the shared helper, each role reserved and re-read in its own method.
+            valid = any(ref == signal and calls[:i].count(state) >= 2 for i, ref in enumerate(calls))
+        if not valid:
             raise ClosureError(f"{plan.app}: incomplete AP recheck or notification in {entry}")
         if ((_AP, *entry) in plan.pruned_methods) != (plan.app != role):
             raise ClosureError(f"{plan.app}: unexpected AP call graph for {entry}")

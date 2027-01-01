@@ -21,7 +21,7 @@ public final class SystemProbeExternalTest {
             this.external = external;
         }
         public int builtin() {
-            return SystemProbe.resolveBuiltinClassWithExternal(wlan0, this != BUILTIN,
+            return classify(wlan0, this != BUILTIN,
                     this == SOFT_AP, this == GRT, Boolean.FALSE, "NONE", "1");
         }
         public ProviderCore.Sample ap() {
@@ -30,6 +30,22 @@ public final class SystemProbeExternalTest {
                     "02:11:22:33:44:55", "192.168.43.1", 24, this == GRT ? 5220 : 2437,
                     this == GRT ? 44 : 6, "1:1/2:2/3:3/5"));
         }
+    }
+
+    private static int classify(int kind, boolean usb, boolean host, boolean daemon,
+                                Boolean supported, String module, String boot) {
+        int step=SystemProbe.initial(kind,supported,module,boot);
+        for(int n=0; n<3 && step>=SystemProbe.USB; n++) {
+            switch(step) {
+                case SystemProbe.USB: step=SystemProbe.observe(step,usb); break;
+                case SystemProbe.HOST_USB:
+                case SystemProbe.HOST: step=SystemProbe.observe(step,host); break;
+                case SystemProbe.DAEMON: step=SystemProbe.observe(step,daemon); break;
+                default: throw new AssertionError("unexpected system read " + step);
+            }
+        }
+        if (step>=SystemProbe.USB) throw new AssertionError("non-terminal system probe");
+        return step;
     }
 
     private static void check(String name, boolean pass) {
@@ -41,46 +57,46 @@ public final class SystemProbeExternalTest {
         projectionWatch();
         // Class 1 built-in Wi-Fi always returns BUILTIN_YES with zero delay, even if external signals exist.
         check("class1-non-usb-wlan0",
-                SystemProbe.resolveBuiltinClassWithExternal(
+                classify(
                         SystemProbe.WLAN0_BUILTIN, true, true, true, Boolean.FALSE, "NONE", "1") == ProviderCore.BUILTIN_YES);
         check("class1-supported-true",
-                SystemProbe.resolveBuiltinClassWithExternal(
+                classify(
                         SystemProbe.WLAN0_NONE, true, true, true, Boolean.TRUE, "NONE", "1") == ProviderCore.BUILTIN_YES);
         check("class1-wifi-module",
-                SystemProbe.resolveBuiltinClassWithExternal(
+                classify(
                         SystemProbe.WLAN0_NONE, true, true, true, Boolean.FALSE, "WIFI_BCM", "1") == ProviderCore.BUILTIN_YES);
 
         // Class 2 stock-managed USB wlan0 (no active external hostapd) returns BUILTIN_YES with zero delay.
         check("class2-stock-usb-wlan0",
-                SystemProbe.resolveBuiltinClassWithExternal(
+                classify(
                         SystemProbe.WLAN0_USB, true, false, true, Boolean.FALSE, "NONE", "1") == ProviderCore.BUILTIN_YES);
 
         // Class 3 GRT on rtwlan0 (supported USB wireless + active GRT daemon, no external hostapd yet) -> BUILTIN_NO_EXTERNAL.
         check("class3-grt-rtwlan0-external-hold",
-                SystemProbe.resolveBuiltinClassWithExternal(
+                classify(
                         SystemProbe.WLAN0_NONE, true, false, true, Boolean.FALSE, "NONE", "1") == ProviderCore.BUILTIN_NO_EXTERNAL);
 
         // Class 3 standalone external hostapd (no GRT daemon / no hotspot prop!) on ap0 or usb wlan0 -> BUILTIN_NO_EXTERNAL.
         check("class3-standalone-hostapd-ap0-external-hold",
-                SystemProbe.resolveBuiltinClassWithExternal(
+                classify(
                         SystemProbe.WLAN0_NONE, true, true, false, Boolean.FALSE, "NONE", "1") == ProviderCore.BUILTIN_NO_EXTERNAL);
         check("class3-standalone-hostapd-usb-wlan0-external-hold",
-                SystemProbe.resolveBuiltinClassWithExternal(
+                classify(
                         SystemProbe.WLAN0_USB, true, true, false, Boolean.FALSE, "NONE", "1") == ProviderCore.BUILTIN_NO_EXTERNAL);
 
         // No active external management (e.g. stale hotspot prop without running daemon) -> plain BUILTIN_NO (0 hold).
         check("no-active-external-manager-no-hold",
-                SystemProbe.resolveBuiltinClassWithExternal(
+                classify(
                         SystemProbe.WLAN0_NONE, true, false, false, Boolean.FALSE, "NONE", "1") == ProviderCore.BUILTIN_NO);
 
         // No supported USB wireless sysfs interface (unplugged dongle) -> plain BUILTIN_NO (0 hold).
         check("no-usb-wireless-sysfs-no-hold",
-                SystemProbe.resolveBuiltinClassWithExternal(
+                classify(
                         SystemProbe.WLAN0_NONE, false, true, true, Boolean.FALSE, "NONE", "1") == ProviderCore.BUILTIN_NO);
 
         // Boot incomplete -> BUILTIN_UNCERTAIN (0 hold).
         check("boot-incomplete-uncertain",
-                SystemProbe.resolveBuiltinClassWithExternal(
+                classify(
                         SystemProbe.WLAN0_NONE, true, true, true, Boolean.FALSE, "NONE", "0") == ProviderCore.BUILTIN_UNCERTAIN);
 
         // Non-existent dirs return false safely.

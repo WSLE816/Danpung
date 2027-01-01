@@ -114,7 +114,12 @@ def build(output, imports, musl_root, *, lint=True, wave=DEFAULT_WAVE, guest=Fal
         def run(*args):
             subprocess.run([cargo, *args], cwd=cwd, env=env, check=True, timeout=300)
 
-        common = ["-Clinker-flavor=ld.lld", f"-Clinker={lld}", "-Clto=fat", "-Ccodegen-units=1",
+        # Pinned LLVM 22 folds repeated ARM instruction sequences after LTO.
+        # Use the same deterministic passes for both hosts and both product tiers.
+        # A second outliner pass breaks ARM startup on this toolchain.
+        common = ["-Cllvm-args=--enable-machine-outliner=always", "-Cllvm-args=--machine-outliner-reruns=0",
+                  "-Cllvm-args=--inline-threshold=10", "-Cllvm-args=--inlinehint-threshold=15",
+                  "-Clinker-flavor=ld.lld", f"-Clinker={lld}", "-Clto=fat", "-Ccodegen-units=1",
                   "-Clink-arg=--build-id=none", "-Clink-arg=-z", "-Clink-arg=noexecstack",
                   f"--remap-path-prefix={base}=/build"]
         # DCore는 코어 하나로 가장 오래 걸리므로 나머지 단계와 함께 컴파일한다.
@@ -165,7 +170,7 @@ def build_dcore(output, base, cwd, env, rustc, musl_root, metadata, common):
                      for p in (cwd / "crates" / crate / "src").rglob("*.rs"))
     remaps = [f"--remap-path-prefix={p}=/src/{p.as_posix()}" for p in sources]
     compiler = [rustc, "--edition=2021", "--target", MUSL, "--sysroot", musl_root, metadata,
-                "-Copt-level=z", "-Cpanic=abort", "-Cembed-bitcode=yes", *common, *remaps]
+                "-Ctarget-feature=+crt-static,+thumb-mode", "-Copt-level=z", "-Cpanic=abort", "-Cembed-bitcode=yes", *common, *remaps]
     contract = base / "libd_common.rlib"
     subprocess.run([*compiler, "--crate-name", "d_common", "--crate-type=rlib",
                     "crates/d-common/src/lib.rs", "-o", contract], cwd=cwd, env=env, check=True, timeout=300)
@@ -179,7 +184,7 @@ def build_dcore(output, base, cwd, env, rustc, musl_root, metadata, common):
         "crates/d-core/src/main.rs", "--extern", f"d_common={contract}",
         "--extern", f"d_climate_wire={wire}", f"-Ldependency={base}", "-Cstrip=symbols",
         # 정적 ARMv7 EABI는 유지하고 감독기와 필터의 코드 크기를 Thumb-2로 줄인다.
-        "-Clink-self-contained=yes", "-Ctarget-feature=+crt-static,+thumb-mode", "-Crelocation-model=static",
+        "-Clink-self-contained=yes", "-Crelocation-model=static",
         "-Clink-arg=--gc-sections", "-Clink-arg=--icf=safe",
         "-Clink-arg=-T" + str(cwd / "crates/d-core/link.ld"),
         "-o", executable], cwd=cwd, env=env, check=True, timeout=300)

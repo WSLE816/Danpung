@@ -82,6 +82,7 @@ dependencies = [
 name = "d-wireless"
 version = "0.1.0"
 dependencies = [
+ "d-climate-wire",
  "d-common",
  "d-kitkat-rt",
 ]

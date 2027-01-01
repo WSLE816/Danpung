@@ -60,7 +60,7 @@ public final class PacketWalkthrough {
                     exit && highlight ? new int[] {90} : new int[0], exit ? 2 : 1);
             System.arraycopy(row, 0, set, 2 + 4*i, 4);
         }
-        int[] result = DanpungJunction.select(23, nextType, set);
+        int[] result = JunctionProbe.select(23, nextType, set);
         check(result[0] == expectedA && result[1] == expectedB, "junction template selection");
         System.out.printf("CP/junction  highlight=%s next=%d picture=[%d,%d] reason=%d%n",
                 highlight, nextType, result[0], result[1], result[5]);
@@ -78,11 +78,13 @@ public final class PacketWalkthrough {
             accepted++;
             if (s.laneIndex() < 0) continue;
             withLanes++;
-            DanpungNav.Step step = s.steps.get(s.laneIndex());
-            byte[] frame = DanpungNavBridge.frame(step);
+            int step = s.laneIndex();
+            byte[] frame = DanpungNavBridge.frame(s, step);
             if (frame != null && frame[1] != 0) withFrame++;
-            maxLanes = Math.max(maxLanes, step.lanes.size());
-            maxRecommended = Math.max(maxRecommended, DanpungNavBridge.counts(step)[DanpungNavBridge.C_REC]);
+            int[] trace = new int[6 * s.stepCount];
+            s.trace(trace, 0);
+            maxLanes = Math.max(maxLanes, s.laneCount(step));
+            maxRecommended = Math.max(maxRecommended, trace[6 * step + 4]);
         }
         System.out.printf("STATE=%d accepted=%d withLane=%d withFrame=%d maxLanes=%d maxRecommended=%d%n",
                 total, accepted, withLanes, withFrame, maxLanes, maxRecommended);
@@ -95,9 +97,9 @@ public final class PacketWalkthrough {
         }
         Object aa = new Object();
         DanpungNav.Snapshot s = deliver(aa, DanpungNav.STATE_KIND, CURRENT, 1000);
-        show("AA/explicit", DanpungNavBridge.frame(s.steps.get(0)), 1, 0x09, 0x09, 0x0c);
+        show("AA/explicit", DanpungNavBridge.frame(s,0), 1, 0x09, 0x09, 0x0c);
         s = deliver(aa, DanpungNav.STATE_KIND, UNKNOWN, 1010);
-        show("AA/absent", DanpungNavBridge.frame(s.steps.get(0)), 1, 0x09, 0x09, 0x0c);
+        show("AA/absent", DanpungNavBridge.frame(s,0), 1, 0x09, 0x09, 0x0c);
         s = deliver(aa, DanpungNav.STATE_KIND, NO_LANE, 1020);
         check(s.laneIndex() == -1 && s.primaryIndex() == 0, "lane absent, maneuver present");
         System.out.printf("AA/no-lane  primary=%d lane=%d%n",s.primaryIndex(),s.laneIndex());
@@ -118,10 +120,10 @@ public final class PacketWalkthrough {
         byte[] blob = bytes("000500010200060002000000060003ffa6");
         int[] row = new int[18];
         check(kr.danpung.dnative.DLanesBridge.cpLaneRecord(blob, row) == 0, "CP lane");
-        int[] status = {row[0]}, a = {row[1]}, b = {row[2]}, c = {row[3]};
-        byte[] frame = DanpungCpLaneSet.frame(1, status, a, b, c);
-        byte[] encoded = DanpungLane.encodeCp(frame, status, a, b, c);
-        show("CP/union", encoded == null ? frame : encoded, 1, 0x09, 0x09, 0x0c);
+        int[] plan = new int[81];
+        plan[2] = 1;
+        System.arraycopy(row, 0, plan, 4, 4);
+        show("CP/union", DanpungCpLaneSet.compose(plan), 1, 0x09, 0x09, 0x0c);
         junction(true, -1, 10193, 10194);
         junction(true, 23, 10168, 10170);
         junction(false, -1, -1, -1);

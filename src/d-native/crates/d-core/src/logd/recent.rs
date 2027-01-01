@@ -86,6 +86,10 @@ impl Replay {
         Ok(())
     }
 
+    pub(crate) fn append_pre_stop(&self, text: &mut String) {
+        self.basic.append_pre_stop(text);
+    }
+
     pub(crate) fn finish(self) -> io::Result<Rows> {
         let primary = self.basic.into_rows().ok_or(io::ErrorKind::InvalidData)?;
         let more = self.detail.into_rows().ok_or(io::ErrorKind::InvalidData)?;
@@ -110,6 +114,30 @@ impl Replay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nav_reader_stop_survives_an_incident_without_a_live_segment() {
+        let mut replay = Replay::new();
+        for (time, tid, row) in [
+            ("28.160", 8, "I GalReceiver: [AudioPlayer]OnStart streamType=14"),
+            ("28.170", 7, "I GalReceiver: [PcmPlayThread]run - start StreamType=14,mShouldQuit=0"),
+            ("29.110", 8, "I GalReceiver: [AudioPlayer]OnStop streamType=14"),
+            ("30.010", 6, "D AAProjection: GalConnectionSession : playbackStopCallback: 6"),
+            ("31.370", 7, "I GalReceiver: [PcmPlayThread]run - stop , StreamType=14"),
+            ("31.520", 8, "D AAProjection: GalConnectionSession : playbackStopCallback: 2"),
+        ] {
+            let text = format!("12-31 08:37:{time} 10 {tid} {row}");
+            replay.feed(Route { basic: true, detail: true }, text.as_bytes()).unwrap();
+        }
+        let mut text = String::new();
+        replay.append_pre_stop(&mut text);
+        assert_eq!(text, concat!(
+            "pre_aa_nav_stop_callback_pairs=1\npre_aa_nav_stop_callback_max_ms=2410\n",
+            "pre_aa_nav_stop_callback_ge2s=1\npre_aa_nav_stop_pcm_pairs=1\n",
+            "pre_aa_nav_stop_pcm_max_ms=2260\npre_aa_nav_pcm_callback_max_ms=150\n",
+        ));
+        replay.finish().unwrap();
+    }
+
     #[test]
     fn ordinary_and_retrospective_filters_render_the_same_typed_rows() {
         use std::fs;

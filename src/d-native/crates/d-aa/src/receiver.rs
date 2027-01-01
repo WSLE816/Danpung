@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! AA 생산자와 공유하는 ARM32 C ABI. 호스트의 C++ 객체는 Rust에서 역참조하지 않는다.
 #![deny(unsafe_op_in_unsafe_fn)]
-use super::{nav, BUILD, VM};
+use super::{media::arm, nav, BUILD, VM};
 use core::{
     cell::UnsafeCell,
     mem::MaybeUninit,
     ptr,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicU8, AtomicU32, Ordering},
 };
 use d_kitkat_rt::{
     binding::{BindConflict, BindStatus, Binding},
@@ -36,12 +36,21 @@ struct DEngineCtxV2 {
     vm: JavaVm,
     emit: nav::Emit,
     original: nav::Original,
+    packet: unsafe extern "C" fn(u32, u32, *const u8, u32),
+    frame: unsafe extern "C" fn(u32, usize, *const i64, usize) -> i32,
+    sensor: unsafe extern "C" fn(u32, usize, *mut u8, u32) -> u32,
+    media_active: &'static AtomicU8,
 }
 
 const _: () = {
     assert!(core::mem::size_of::<Packet>() == 48);
     assert!(core::mem::offset_of!(Packet, receiver) == 44);
-    assert!(core::mem::size_of::<DEngineCtxV2>() == 20);
+    assert!(core::mem::size_of::<DEngineCtxV2>() == 36);
+    assert!(core::mem::size_of::<AtomicU8>() == 1);
+    assert!(core::mem::offset_of!(DEngineCtxV2, media_active) == 32);
+    assert!(core::mem::offset_of!(DEngineCtxV2, packet) == 20);
+    assert!(core::mem::offset_of!(DEngineCtxV2, frame) == 24);
+    assert!(core::mem::offset_of!(DEngineCtxV2, sensor) == 28);
 };
 
 unsafe extern "C" fn dispatch(ctx: &DEngineCtxV2, packet: *mut Packet) -> i32 {
@@ -72,7 +81,7 @@ unsafe extern "C" fn dispatch(ctx: &DEngineCtxV2, packet: *mut Packet) -> i32 {
             ctx.original,
         )
     };
-    let high = if p.kind == 0x8008 && result == -253 && !p.high.is_null() && p.high.is_aligned() {
+    let high = if matches!(p.kind,0x8008|0x8009) && result == -253 && !p.high.is_null() && p.high.is_aligned() {
         // SAFETY: the transport shim supplies the session's aligned atomic
         // high-mode word. Read its current value after the OEM callback.
         unsafe { (*p.high).load(Ordering::Relaxed) as i32 }
@@ -112,7 +121,18 @@ pub(super) fn bind() -> i32 {
                 if (pair as u32 & 0xf800_f800) != 0xe000_e000 {
                     return None;
                 }
+                arm::install(
+                    module.symbol(c"_ZN7android10AudioTrack10latency_exEv"),
+                    module.symbol(c"_ZN7android10AudioTrack13IBFramesReadyEv"),
+                    module.symbol(c"_ZN7android10AudioTrack5writeEPKvj"),
+                    module.symbol(c"usleep"),
+                );
+                crate::gal::arm::install(module.symbol(c"_ZN13MessageRouter13queueOutgoingEhPvj"));
                 let ctx = (*CONTEXT.0.get()).write(DEngineCtxV2 {
+                    packet: arm::packet,
+                    frame: arm::frame,
+                    sensor: crate::gal::arm::sensor,
+                    media_active: &super::media::ACTIVE.0,
                     dispatch,
                     sink: nav::sink_result,
                     vm,

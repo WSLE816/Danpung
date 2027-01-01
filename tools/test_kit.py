@@ -292,6 +292,11 @@ def second_smali(output, stubs=None):
     """제품의 Java 세 모듈을 처음부터 다시 컴파일한 결과."""
     if using():
         return unpack(take(SECOND_SMALI), output)
+    build_second_smali(output, stubs)
+
+
+def build_second_smali(output, stubs):
+    """조립할 때는 Linux에서도 현재 소스와 스텁으로 새로 컴파일한다."""
     from tools.build import compile_smali
     compile_smali(output, stubs)
 
@@ -629,9 +634,12 @@ def record(targets):
 
 # 시험 단계가 돌리는 시험 가운데 안에서 컴파일하는 곳. 빠진 곳은 WSL의 그 시험이 이름을 들어 실패한다.
 RECORDED = (
-    "tools.check:host_tests", "tools.check:climate_tests*3", "tools.check:wifi_android_tests",
+    "tools.check:host_tests", "tools.check:climate_tests*4", "tools.check:wifi_android_tests",
     "docs.technical.examples.connection_replay:main",
+    "tests.wifi.test_map_actions:MapActionTest.test_android_bridge_with_rust_policy",
     "tests.wifi.test_builtin_ap:BuiltInApTest.test_builtin_ap_rules_parity_and_5703_items",
+    "tests.climate.test_cp_catalog:CarPlayCatalogTest.test_compact_payloads_restore_the_original_bytes",
+    "tests.climate.test_cp_catalog:CarPlayCatalogTest.test_native_info_and_opack_config_share_each_control_and_range",
     "tests.climate.test_manager_kitkat_drawables:ManagerKitKatDrawablesTest.test_kitkat_drawable_contract_and_main_activity_walk",
     "tests.climate.test_manager_kitkat_drawables:ManagerKitKatDrawablesTest.test_compile_against_api18_android_jar_if_present",
     "toolchain.manager.test_ui:main",
@@ -735,7 +743,7 @@ def make(chain, also=(), jobs=None, device_tests=None):
             def smali():
                 second = work / "smali"
                 second.mkdir()
-                second_smali(second, chain / "stubs")
+                build_second_smali(second, chain / "stubs")
                 kept = work / "smali-kept"
                 for name in ("java-lanes/compile", "java-owner", "java-delete"):
                     for part in ("smali", "dex"):

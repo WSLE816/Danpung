@@ -36,6 +36,7 @@ D_NATIVE_SUPPORT_FILES = (
     "packaging/binary-pins.json",
     "src/kr-lanes/DanpungAaClimateClient.java", "src/kr-cpclimate/java/kr/danpung/cpc/AaClimateMap.java",
     "src/kr-cpclimate/java/kr/danpung/cpc/DCoreClimateClient.java",
+    "src/kr-projection-delete/DanpungProjectionDelete.java",
     "src/kr-cpclimate/data/vspi.bplist", "src/kr-cpclimate/data/NOTICE", "src/kr-cpclimate/data/LIVI-COMMIT",
     "src/kr-cptheme/data/vspi-theme.bplist", "src/kr-cptheme/data/NOTICE",
     "LICENSE", "LICENSES/AGPL-3.0.txt", "NOTICE.md", "THIRD_PARTY.md",

@@ -235,7 +235,11 @@ public final class DanpungClimate {
     static boolean crashGuardTripped(File dir) { return false; }
     static void detach(Context context, boolean completed) { }
     static void panelChanged() {}
-    static void started(int transport) { startedCalls++; }
+    static Runnable onStarted;
+    static void started(int transport) {
+        startedCalls++;
+        if (onStarted != null) onStarted.run();
+    }
     static void reset() {
         themeGuarded = false;
         up = true;
@@ -265,8 +269,7 @@ import java.net.InetAddress;
 final class VsChannel {
     static volatile KeyReads keys = new KeyReads();
     static final class KeyReads {
-        int retries;
-        int unavailable;
+        final int[] counts = new int[2];
     }
     static void close(Closeable c) {
         if (c != null) try { c.close(); } catch (Throwable ignored) { }
@@ -465,7 +468,13 @@ public final class BootstrapGuardTestRunner {
     public static final class FakeWifiManager {
         public Object config;
         public int liveApMode = -1;
-        public Object getWifiApConfiguration() { return config; }
+        public Runnable onReading;
+        public Object getWifiApConfiguration() {
+            Runnable hook = onReading;
+            onReading = null;
+            if (hook != null) hook.run();
+            return config;
+        }
         public int getWifiApMode() { return liveApMode; }
     }
 
@@ -1010,6 +1019,12 @@ public final class BootstrapGuardTestRunner {
             w.refresh();
             check(DanpungTheme.healthGuarded() && "busy".equals(SystemProperties.get(DanpungTheme.PROP_RETRY)),
                 "expired manual retry keeps fallback");
+            for (String malformed : new String[]{"q+35", "q035", "q\uff13\uff15", "q36", "q29", "q-1", "q"}) {
+                SystemProperties.set(DanpungTheme.PROP_RETRY, malformed);
+                w.refresh();
+                check(DanpungTheme.healthGuarded() && CpLayoutDiag.currentGuardStrikes() == 2,
+                    "non-canonical or expired retry cannot clear the guard " + malformed);
+            }
             w.beginSession();
             w.refresh();
             SystemProperties.set(DanpungTheme.PROP_RETRY, "q35");
@@ -1293,6 +1308,19 @@ public final class BootstrapGuardTestRunner {
             CpLayoutDiag.testNow = 30000L;
             w.finishSession(1, 0);
             check(CpLayoutDiag.currentGuardStrikes() == 0 && !DanpungTheme.healthGuarded(), "healthy sy=1 session resets unified guardStrikes to 0");
+
+            // A capped eight-digit diagnostic timestamp is not an elapsed-time source.
+            ch.sync.count.ready = 0;
+            CpLayoutDiag.testNow = 100000200L;
+            CpLayoutDiag.sessionStarted(1, ch);
+            CpLayoutDiag.testNow += 60000L;
+            CpLayoutDiag.sessionEnded(1, ch, 1, 0, 0);
+            check(CpLayoutDiag.currentGuardStrikes() == 0, "60s wireless session after 100000000ms was counted as a short failure");
+            CpLayoutDiag.testNow += 1L;
+            CpLayoutDiag.sessionStarted(1, ch);
+            CpLayoutDiag.testNow += 3000L;
+            CpLayoutDiag.sessionEnded(1, ch, 1, 0, 0);
+            check(CpLayoutDiag.currentGuardStrikes() == 1, "3s failure still counted at high uptime");
             verifyAllCpsessLinesSchema(lines);
             w.close();
         } finally {
@@ -1326,6 +1354,126 @@ public final class BootstrapGuardTestRunner {
         v.dim=-1;check(DanpungTheme.Worker.vehicleAppearance()==-1,"unknown dim state");
         android.os.ServiceManager.video=null;
     }
+    static void testDiagnosticOwnership(File root) throws Exception {
+        File dir=new File(root, "ownership");
+        check(dir.mkdir(),"diagnostics fixture");
+        List<String> failed=new ArrayList<String>();
+        CpLayoutDiag.reset();
+        DanpungClimate.reset();
+        SystemProperties.clear();
+        CpLayoutDiag.attached(dir,false);
+        File info=new File(dir,CpLayoutDiag.REC_INFO);
+        File setup=new File(dir,CpLayoutDiag.REC_SETUP);
+        File prior=new File(dir,CpLayoutDiag.REC_SETUP+".prev");
+        String line="2 15 15 1 1 3 1 7 1 1 1 8 8 1\\n";
+        writeFile(info,"1 0 0 0 0 0 0 0 0 0 0 0 0 0\\n");
+        writeFile(setup,line);
+        writeFile(prior,"previous");
+        CpLayoutDiag.sessionCreated();
+        if (!CpLayoutDiag.hasMatchingSetup(8)) failed.add("v1 info removed live native SETUP");
+        if (!"previous".equals(new String(java.nio.file.Files.readAllBytes(prior.toPath()),"US-ASCII")))
+            failed.add("v1 info replaced previous SETUP");
+
+        final java.util.concurrent.CountDownLatch inWriter=new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);
+        CpLayoutDiag.sink=new CpLayoutDiag.Sink() {
+            public void line(String s) { }
+            public void prop(String k,String v) {
+                inWriter.countDown();
+                try { release.await(5,java.util.concurrent.TimeUnit.SECONDS); }
+                catch (InterruptedException interrupted) { throw new AssertionError("interrupted"); }
+                SystemProperties.set(k,v);
+            }
+        };
+        CpLayoutDiag.testAsync=true;
+        try {
+            CpLayoutDiag.theme(2,21);
+            check(inWriter.await(2,java.util.concurrent.TimeUnit.SECONDS),"blocked properties");
+            DanpungTheme.tripHealthGuard(null);
+            if (!"1".equals(SystemProperties.get(DanpungTheme.PROP_GUARD))) failed.add("guard stuck behind diagnostics");
+            // A busy writer may drop diagnostics. A guard cannot share that queue.
+            for (int i=0;i<110;i++) CpLayoutDiag.theme(1,11+(i%3));
+        } finally {
+            release.countDown();
+            for (int n=0;n<400 && CpLayoutDiag.pending.get()!=0;n++) Thread.sleep(5L);
+            CpLayoutDiag.sink=null;
+            CpLayoutDiag.testAsync=false;
+        }
+        check(CpLayoutDiag.pending.get()==0,"drain diagnostics");
+        if (!"1".equals(SystemProperties.get(DanpungTheme.PROP_GUARD))) failed.add("lost guard on queue overflow");
+        check(failed.isEmpty(),"ownership "+failed);
+    }
+
+    static void testRetiredWorker(File root) throws Exception {
+        File dir = new File(root, "worker-end");
+        check(dir.mkdir(), "worker fixture");
+        File climate = new File(root, "cpclimate.on"), theme = new File(root, "cptheme.on");
+        FakeWifiManager wifi = new FakeWifiManager();
+        wifi.config = new FakeWifiConfigV039();
+        wifi.liveApMode = 2;
+        StartSession.testBuiltInAddresses = Arrays.asList("192.168.0.1");
+        File reply = new File(dir, DanpungTheme.REPLY);
+        List<String> failed = new ArrayList<String>();
+        try {
+            for (int caseId=0; caseId<5; caseId++) {
+                final int kind = caseId;
+                final DanpungTheme.Worker old = makeWorker(dir, theme, climate, wifi,
+                        new ArrayList<String>(), new ArrayList<String>());
+                old.refresh();
+                check(old.published != null && reply.exists(), "initial publication");
+                if (kind==0) {
+                    old.close();
+                    old.beginSession();
+                    if (old.openSessions()!=0) failed.add("late create");
+                    if (old.acceptSessionStarted(1)) failed.add("late start");
+                    if (old.finishSession(1)) failed.add("late finish");
+                } else if (kind==1) {
+                    old.close();
+                    java.lang.reflect.Field f = CpLayoutDiag.class.getDeclaredField("frameSummary");
+                    f.setAccessible(true);
+                    f.set(null, "current");
+                    old.close();
+                    if (!"current".equals(f.get(null))) failed.add("second close erased next frame");
+                } else if (kind==4) {
+                    java.lang.reflect.Field f=DanpungTheme.class.getDeclaredField("worker");
+                    f.setAccessible(true);
+                    f.set(null, old);
+                    try {
+                        old.beginSession();
+                        DanpungClimate.onStarted = new Runnable() {
+                            public void run() { DanpungTheme.finishCurrent(1,1); }
+                        };
+                        if (DanpungTheme.started(1) || CpLayoutDiag.wirelessSession())
+                            failed.add("late session status after finalization");
+                    } finally {
+                        DanpungClimate.onStarted = null;
+                        f.set(null, null);
+                        old.close();
+                    }
+                } else {
+                    wifi.onReading = new Runnable() {
+                        public void run() {
+                            if (kind==2) old.close();
+                            else {
+                                old.selectViewport(1280);
+                                old.selectViewport(1920);
+                            }
+                        }
+                    };
+                    old.refresh();
+                    check(wifi.onReading==null,"must exercise nested read");
+                    if (old.published!=null || reply.exists()) failed.add("revived reply "+kind);
+                    if (kind==3) {
+                        old.refresh();
+                        if (old.published==null || !reply.exists()) failed.add("fresh refresh");
+                    }
+                    old.close();
+                }
+            }
+        } finally { StartSession.testBuiltInAddresses = null; }
+        check(failed.isEmpty(), "retired worker "+failed);
+    }
+
     static void testBootstrapModeChanges(File root) throws Exception {
         File dir = new File(root, "switch-modes");
         check(dir.mkdir(), "create worker fixture");
@@ -1338,6 +1486,27 @@ public final class BootstrapGuardTestRunner {
         try {
             w.refresh();
             check(nativeValidReply(StartSession.readBounded(reply, 512)), "S2 requires exact item mask 0xfe");
+            File ready=new File(dir,DanpungTheme.READY);
+            List<String> broken=new ArrayList<String>();
+            byte[] pid=StartSession.readBounded(ready,16), stable=w.published.clone();
+            byte[] stale=stable.clone();stale[0]^=1;
+            writeFile(ready,"7\\n");
+            writeBytes(reply,stale);
+            w.refresh();
+            if(!Arrays.equals(pid,StartSession.readBounded(ready,16)))broken.add("pid");
+            if(!Arrays.equals(stable,StartSession.readBounded(reply,512)))broken.add("reply");
+            writeFile(ready,android.os.Process.myPid()+"\\n");
+            writeBytes(reply,stable);
+            w.beginSession();
+            writeBytes(reply,stale);
+            w.refresh();
+            if(!Arrays.equals(stale,StartSession.readBounded(reply,512)))broken.add("rewrote during session");
+            if(ready.exists())broken.add("advertised unmatched reply");
+            w.finishSession(1,1);
+            w.refresh();
+            if(!Arrays.equals(stable,StartSession.readBounded(reply,512))||
+                    !Arrays.equals(pid,StartSession.readBounded(ready,16)))broken.add("did not recover");
+            check(broken.isEmpty(),"CP publication repair "+broken);
             w.selectViewport(1280);
             check(!reply.exists() && !new File(dir, DanpungTheme.READY).exists()
                     && w.channels() == null && w.publishedFacts == null && "".equals(VehicleState.variant),
@@ -1377,6 +1546,8 @@ public final class BootstrapGuardTestRunner {
         testStartSessionCredentialsLeaseAndPort(tmp);
         testPreSessionGuard(tmp);
         testBootstrapModeChanges(tmp);
+        testRetiredWorker(tmp);
+        testDiagnosticOwnership(tmp);
         System.out.println("BootstrapGuardTestRunner: ALL CHECKS PASSED");
     }
 }
@@ -1721,6 +1892,7 @@ class CpBootstrapGuardTests(unittest.TestCase):
             from tools.build import ensure_wireless_host, javac, jdk
             ensure_wireless_host()
             sources.append(str(WIRELESS_JAVA))
+            sources.append(str(REPO/"src/kr-lanes/NativeFiles.java"))
 
             java = jdk("java")
             cp = javac(

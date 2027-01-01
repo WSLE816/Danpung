@@ -6,6 +6,47 @@ use core::{
     slice,
 };
 
+/// Fixed storage for large process-local records. The explicit zero tag
+/// lets the ARM linker put empty slots in .bss even when Option<T> uses
+/// a nonzero sentinel. The caller's lock guards initialization and use.
+#[repr(u8)]
+pub enum StaticSlot<T> {
+    Empty,
+    Ready(T),
+}
+
+impl<T> StaticSlot<T> {
+    pub fn as_ref(&self) -> Option<&T> {
+        match self {
+            Self::Ready(record) => Some(record),
+            Self::Empty => None,
+        }
+    }
+
+    pub fn as_mut(&mut self) -> Option<&mut T> {
+        match self {
+            Self::Ready(record) => Some(record),
+            Self::Empty => None,
+        }
+    }
+
+    /// Keep construction of a large inline record off the hot caller's stack.
+    #[cold]
+    #[inline(never)]
+    pub fn initialize(&mut self, build: impl FnOnce() -> T) {
+        *self = Self::Ready(build());
+    }
+}
+
+impl<T> From<Option<T>> for StaticSlot<T> {
+    fn from(value: Option<T>) -> Self {
+        match value {
+            Some(record) => Self::Ready(record),
+            None => Self::Empty,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct AllocErr;
 
@@ -127,6 +168,48 @@ pub struct FallibleVec<T> {
     ptr: NonNull<T>,
     len: usize,
     cap: usize,
+}
+
+impl FallibleVec<u8> {
+    /// A fully initialized byte buffer. Allocation failure never exposes a partial span.
+    pub fn try_zeroed(size: usize) -> Result<Self, AllocErr> {
+        let mut out = Self::try_with_capacity(size)?;
+        if size != 0 {
+            // SAFETY: the checked, exclusive allocation covers exactly size bytes;
+            // every bit pattern is valid for u8. Publish the length only after writing.
+            unsafe { out.ptr.as_ptr().write_bytes(0, size) }
+            out.len = size;
+        }
+        Ok(out)
+    }
+}
+
+impl<T: Copy> FallibleVec<T> {
+    /// Copy one bounded Java region straight into its final native allocation.
+    /// The VM never lends us its heap. On a pending exception the allocation
+    /// still has length zero, so no partially initialized value can escape.
+    pub fn try_from_region(
+        array: &crate::jni::PrimitiveArray<'_, T>,
+        start: i32,
+        count: i32,
+        limit: usize,
+    ) -> Result<Self, crate::jni::JniError> {
+        use crate::jni::JniError;
+        let n = usize::try_from(count).map_err(|_| JniError)?;
+        if start < 0 || n > limit || start.checked_add(count).ok_or(JniError)? > array.length() {
+            return Err(JniError);
+        }
+        let mut result = Self::try_with_capacity(n).map_err(|_| JniError)?;
+        // SAFETY: try_with_capacity allocated n aligned slots checked against
+        // isize::MAX (or a non-null aligned dangling pointer for zero). This
+        // is their only borrow. A successful read initializes every slot.
+        let dst = unsafe {
+            slice::from_raw_parts_mut(result.ptr.as_ptr().cast::<MaybeUninit<T>>(), n)
+        };
+        array.read(start, dst)?;
+        result.len = n;
+        Ok(result)
+    }
 }
 
 impl<T> FallibleVec<T> {
@@ -348,6 +431,23 @@ impl<T, const N: usize> Drop for FixedVec<T, N> {
     clippy::panic
 )]
 mod tests {
+    #[test]
+    fn static_slot_distinguishes_vacant_and_replaced_inline_values() {
+        use super::StaticSlot;
+        let mut slot: StaticSlot<[bool; 64]> = None.into();
+        assert!(slot.as_ref().is_none() && slot.as_mut().is_none());
+        slot.initialize(|| [false; 64]);
+        assert_eq!(slot.as_ref(), Some(&[false; 64]));
+        if let Some(entry) = slot.as_mut() {
+            entry.fill(true);
+        }
+        assert_eq!(slot.as_ref(), Some(&[true; 64]));
+        slot.initialize(|| [false; 64]);
+        assert_eq!(slot.as_ref(), Some(&[false; 64]));
+        let another: StaticSlot<u32> = Some(31).into();
+        assert_eq!(another.as_ref(), Some(&31));
+    }
+
     use super::{FallibleBox, FallibleVec};
     use core::cell::RefCell;
     use std::{panic, vec::Vec};
@@ -396,6 +496,18 @@ mod tests {
         assert!(caught.is_err());
         assert_eq!(drops.get(), 3, "패닉 뒤 나머지 원소 Drop 누락");
         assert!(freed(addr), "FallibleVec 버퍼 free 누락");
+        Ok(())
+    }
+
+    #[test]
+    fn byte_scratch_is_bounded_and_initialized() -> Result<(), super::AllocErr> {
+        for len in [0, 1, 14372, 14480, 17376] {
+            let bytes = super::FallibleVec::<u8>::try_zeroed(len)?;
+            assert_eq!(bytes.len(), len);
+            assert_eq!(bytes.capacity(), len);
+            assert!(bytes.iter().all(|x| *x == 0));
+        }
+        assert!(super::FallibleVec::<u8>::try_zeroed(usize::MAX).is_err());
         Ok(())
     }
 

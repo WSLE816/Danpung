@@ -179,16 +179,15 @@ fn label(row: &[u8]) -> Option<&'static str> {
         .filter(|s| !s.is_empty());
     let tag = fields.nth(3)?;
     let tag = tag.strip_suffix(b":")?;
-    if !matches!(
-        tag,
-        b"GalReceiver"
-            | b"AAProjection"
-            | b"CarPlayService"
-            | b"CarPlay_"
-            | b"TccCarPlay"
-            | b"DanpungPCM"
-            | b"DanpungLane"
-    ) {
+    if !crate::is_one_of(tag, &[
+        b"GalReceiver",
+        b"AAProjection",
+        b"CarPlayService",
+        b"CarPlay_",
+        b"TccCarPlay",
+        b"DanpungPCM",
+        b"DanpungLane",
+    ]) {
         return None;
     }
     let (_, _, msg) = crate::health::text_route(row)?;
@@ -198,9 +197,9 @@ fn label(row: &[u8]) -> Option<&'static str> {
                 .split(|b| *b == b' ')
                 .find_map(|x| x.strip_prefix(b"ev="))?
             {
-                b"listen" => "tcp_listen",
-                b"accept" => "tcp_accept",
-                b"callback" => "tcp_connected",
+                part if part == b"listen" => "tcp_listen",
+                part if part == b"accept" => "tcp_accept",
+                part if part == b"callback" => "tcp_connected",
                 b"down" => "tcp_disconnected",
                 _ => return None,
             },

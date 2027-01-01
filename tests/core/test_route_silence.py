@@ -92,8 +92,78 @@ def _verify_late_maneuver_ttl_in_dex(test, dex_bytes):
         ("routeRefresh", "(Ljava/lang/Object;)Z"),
     ):
         test.assertIn((m_name, m_sig), dex.classes[owner_cls].methods, f"Missing DanpungProjectionOwner.{m_name}")
-    test.assertIn(("isPendingExpired", "(JJ)Z"), dex.classes[turn_cls].methods, "Missing DanpungCpTurn.isPendingExpired")
+    from toolchain.chain import dalvik_verify as dv
+
+    # The age check runs in the native reservation, lookup and commit operations.
+    # Verify each call in the restored DEX, including the per-component recheck.
+    methods = dex.classes[turn_cls].methods
+    recheck = ("checkReady", "(Lkr/danpung/DanpungCpTurn$Ready;Ljava/lang/Object;)I")
+    decider = ("Lkr/danpung/usbexisting/WirelessPolicy;", "decide", "(IIIIIJJ)I")
+    for key, op in [(("beforeManeuver", "(Ljava/lang/Object;Ljava/lang/Object;)V"), 583),
+                    (("afterManeuver", "(Ljava/lang/Object;Ljava/lang/Object;)V"), 584),
+                    (recheck, 585)]:
+        test.assertIn(key, methods)
+        method = methods[key]
+        calls = [ref for _, kind, ref in dv._iter_method_ops(dex, method.code_off)[1] if kind == "static"]
+        test.assertIn(decider, calls, key[0])
+        if key[0] == "afterManeuver":
+            test.assertIn((turn_cls, *recheck), calls)
+        words = struct.unpack_from("<I", dex.data, method.code_off+12)[0]
+        code = struct.unpack_from(f"<{words}H", dex.data, method.code_off+16)
+        # All three IDs fit const/16. Walk actual instruction starts, never raw byte pairs.
+        literals = set()
+        pc = 0
+        while pc < words:
+            opcode = code[pc] & 255
+            if opcode == 0 and code[pc]:
+                break  # trailing payload
+            if opcode == 0x13:
+                literals.add(code[pc+1])
+            width = dv._INSN_WIDTH[opcode]
+            test.assertGreater(width, 0)
+            pc += width
+        test.assertIn(op, literals, key[0])
     test.assertIn("Lkr/danpung/DanpungCpTurn$PendingManeuver;", dex.classes)
+
+
+def _verify_lane_apply(test, dex, dv):
+    cls = dex.classes["Lcom/daudio/app/dipo/e/u;"]
+    method = cls.methods[("applyLanes", "(Ljava/lang/Object;)V")]
+    n = struct.unpack_from("<I", dex.data, method.code_off + 12)[0]
+    code = struct.unpack_from(f"<{n}H", dex.data, method.code_off + 16)
+    guard = ("Lkr/danpung/DanpungCpLaneSet;", "allowApply", "(Ljava/lang/Object;[ILjava/lang/Object;I)Z")
+    submit = ("Lcom/hkmc/cluster/NavigationCluster;", "updateLaneInfo", "([B)V")
+    calls = dv._iter_method_ops(dex, method.code_off)[1]
+    guard_at = [pc for pc, _, r in calls if r == guard]
+    test.assertEqual(len(guard_at), 2)
+    before, after = guard_at
+    send, = [pc for pc, _, r in calls if r == submit]
+    cp_gate, = [pc for pc, _, r in calls if r[1] == "cpGate"]
+    collect, = [pc for pc, _, r in calls if r[:2] == (guard[0], "collect")]
+    test.assertTrue(collect < before < cp_gate < after < send)
+    # Both generations allocate a fresh v10 per applyLanes. Verify the
+    # collector and both checks pass that same array, not an arrow array.
+    test.assertEqual((code[collect+2] >> 4) & 15, 10)
+    for pc in guard_at:
+        test.assertEqual((code[pc], code[pc+2], code[pc+3]), (0x4071, 0x30a6, 0x030a))
+    test.assertEqual(code[before-1], 0xf312)  # phase -1
+    test.assertEqual(code[before+4], 0x0339)  # if-nez v3
+    test.assertEqual(code[before+6], 0x000e)  # return-void
+    test.assertEqual(code[after+4], 0x0338)   # if-eqz v3
+    reject = after+4+code[after+5]
+    test.assertLess(reject, send)
+    test.assertEqual(code[reject], 0x000e)
+
+    finish = (guard[0], "finishApply", "(Ljava/lang/Object;[ILjava/lang/Object;[B)V")
+    success, failure = [pc for pc, _, r in calls if r == finish]
+    test.assertEqual(success, send+3)
+    for pc in (success, failure):
+        test.assertEqual((code[pc], code[pc+2]), (0x4071,0x20a6))
+    test.assertEqual(code[failure-2:failure], (0x030d,0x0212))  # exception v3, null v2
+    test.assertEqual(code[failure+3], 0x0327)  # throw v3
+    test.assertEqual(struct.unpack_from("<H",dex.data,method.code_off+6)[0],1)
+    tries = method.code_off + 16 + ((n+1)&~1)*2
+    test.assertEqual(struct.unpack_from("<IH",dex.data,tries),(send,3))
 
 
 def _verify_late_maneuver_hooks_in_dex(test, dex_bytes):
@@ -102,6 +172,7 @@ def _verify_late_maneuver_hooks_in_dex(test, dex_bytes):
     import dalvik_verify as dv
 
     dex = verified_image(dex_bytes)
+    _verify_lane_apply(test, dex, dv)
     cls_desc = "Lcom/daudio/app/dipo/e/e;"
     test.assertIn(cls_desc, dex.classes)
     method = dex.classes[cls_desc].methods.get(("handleMessage", "(Landroid/os/Message;)V"))
@@ -346,7 +417,7 @@ def compile_fixture(tmp, extra=(), screen_adapter=None):
     src.extend(p for p in fixtures.rglob("*.java") if p.relative_to(fixtures).as_posix() not in stubs)
     src.extend(p for p in (ROOT / "src/kr-lanes").glob("*.java") if p.stem not in excluded)
     src += [OWNER_SRC, DELETE_SRC, WIRELESS_SRC, Path(__file__).with_name("RouteSilence.java"),
-            ROOT / "tests/lanes/HostNativeRunner.java", ROOT / "tests/lanes/HostLaneLibrary.java",
+            ROOT / "tests/lanes/HostNativeRunner.java", ROOT / "tests/lanes/HostLaneLibrary.java", ROOT / "tests/lanes/RuntimeFixture.java",
             ROOT / "src/kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java"]
     src.extend(extra)
     out = tmp / "classes"
@@ -463,7 +534,12 @@ class RouteSilenceTest(unittest.TestCase):
         if not verified_candidate:
             turn_src = (ROOT / "src/kr-lanes/DanpungCpTurn.java").read_text(encoding="utf-8")
             owner_src = (ROOT / "src/kr-projection-owner/DanpungProjectionOwner.java").read_text(encoding="utf-8")
-            self.assertIn("PENDING_MAX_AGE_MS", turn_src)
+            for code in (583,584,585):
+                self.assertIn(f"WirelessPolicy.decide({code},", turn_src)
+            self.assertIn("plan = checkReady(item,u)", turn_src)
+            rust = ROOT / "src/d-native/crates/d-wireless/src"
+            self.assertIn("const FRESH_MS: i64 = 10_000;", (rust/"tbt_distance.rs").read_text(encoding="utf-8"))
+            self.assertIn("0..=FRESH_MS", (rust/"tbt_late.rs").read_text(encoding="utf-8"))
             self.assertIn("routeRefresh", owner_src)
             self.assertIn("routeTokenValid", owner_src)
 
@@ -1469,37 +1545,52 @@ class RouteSilenceTest(unittest.TestCase):
             rows = dv.read_dpjni_table(elf, name)
             self.assertCountEqual(rows, contract)
 
-        def check_report(report, specs, local_cp):
+        def check_report(report, specs, app):
+            cp_owner = {"HKMC_DiPO": "Lkr/danpung/dnative/DCarPlayBridge;",
+                        "Iap2ServerApp": "Lkr/danpung/dnative/DIap2Bridge;"}.get(app)
+            wireless_owner = {"HKMC_BtSettings": "Lcom/android/settings2/bluetooth/DanpungProjectionDelete;",
+                              "DClimateBinder": "Lkr/danpung/dclimate/DClimateProtocol;"}.get(
+                                  app, "Lkr/danpung/usbexisting/WirelessPolicy;")
             for name in specs:
                 rows = libraries[name]
-                local = sorted(row for row in rows if name != "libDCarPlay.so" or row[0] == local_cp)
+                owner = {"libDCarPlay.so": cp_owner, wireless: wireless_owner}.get(name)
+                local = sorted(row for row in rows if owner is None or row[0] == owner)
+                self.assertTrue(local, f"no JNI owner in {app}/{name}")
                 self.assertEqual(report["matched_registrations"][name], local)
                 self.assertCountEqual(report["unmatched_absent_owners"][name], set(rows) - set(local))
 
         native_tbt = dv._PRIMARY_TBT_ROW in libraries.get("libDCarPlay.so", ())
         by_app = dv.jni_specs_by_app(elfs)
         if wireless in libraries:
+            # DWireless is shared, but neither the delete bridge nor the climate
+            # bridge may register inside one of the four projection processes.
+            wireless_apps.add("HKMC_BtSettings")
             self.assertEqual({app for app, specs in by_app.items() if wireless in specs}, wireless_apps)
-            self.assertEqual(set(by_app["PhoneProjection"]), {wireless})
+            for name in ("PhoneProjection", "HKMC_BtSettings"):
+                self.assertEqual(set(by_app[name]), {wireless})
+            with tempfile.TemporaryDirectory() as scratch:
+                jar = Path(scratch) / "DClimateBinder.jar"
+                jar.write_bytes(members["dp-manager/DClimateBinder.jar"])
+                report = dv._verify_climate_binder(jar, dv._jni_table(wireless, elfs[wireless]))
+                check_report(report, [wireless], "DClimateBinder")
         for app, specs in by_app.items():
             if app == "PhoneProjection" and wireless not in libraries:
                 continue
             with self.subTest(app=app):
-                has_lanes = app != "PhoneProjection" and (app != "Iap2ServerApp" or not native_tbt)
+                has_lanes = app not in {"PhoneProjection", "HKMC_BtSettings"} and (
+                    app != "Iap2ServerApp" or not native_tbt)
                 self.assertEqual("libDLanes.so" in specs, has_lanes)
                 if app == "Iap2ServerApp" and not has_lanes:
                     self.assertEqual(set(specs), {"libDCarPlay.so", wireless} if wireless in libraries
                                      else {"libDCarPlay.so"})
                 expected = sum(len(libraries[name]) for name in specs)
-                local_cp = {"HKMC_DiPO": "Lkr/danpung/dnative/DCarPlayBridge;",
-                            "Iap2ServerApp": "Lkr/danpung/dnative/DIap2Bridge;"}.get(app)
                 from .test_cp33_dclimate_rail import archive_dex
                 for model, data in archive_dex(archive, members, app):
                     if not has_lanes:
                         self.assertNotIn(b"DLanes", data, f"{model}/{app}")
                     report = dv.verify_jni_bindings(data, specs)
                     self.assertEqual(report["registrations"], expected, f"{model}/{app}")
-                    check_report(report, specs, local_cp)
+                    check_report(report, specs, app)
 
     def test_f03_lane_only_strict_bounds_and_display_creep_guard(self):
         self.assertIn("lane-strict-and-creep=ok", self.run_case("lane-strict-and-creep"))

@@ -6,5 +6,10 @@ public class IntentFilter {
 
     public IntentFilter(String action) {
         this.action = action;
+        addAction(action);
     }
+
+    private final java.util.Set<String> actions = new java.util.HashSet<String>();
+    public void addAction(String name) { actions.add(name); }
+    public boolean hasAction(String name) { return actions.contains(name); }
 }

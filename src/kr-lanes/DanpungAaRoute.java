@@ -12,20 +12,26 @@ final class DanpungAaRoute implements Runnable {
     DanpungNav.Snapshot confirmed;
     private WeakReference<Object> receiver;
     private String road;
-    private boolean turn, distance;
-    /** The waiting state has its position. Before that there is nothing to show. */
-    boolean whole;
-    // A late position may still need the matching turn callback. It must not
-    // block the confirmed main or its approach once its timer has run out.
-    private boolean detached;
+    // libDAA owns callback flags, the active reservation and its first deadline.
+    private final int[] flow=new int[4];
+    private static final int CANCEL=1, SUSPEND=2, REJOIN=3, BEGIN=4, KEEP_ROAD=5, RECEIVE=6,
+            TURN=7, DISTANCE=8, DELIVER=9, CHECK=10, POLICY_CHANGE=11, RENDERED=12;
+    private int advance(int op,int flags,long now){
+        return DAaBridge.projection(209,flow,null,now,op|(flags<<8));
+    }
+    private boolean has(int bit){return (flow[0]&bit)!=0;}
+    boolean whole(){return has(8);}
+    boolean keeping(){return has(32);}
+    boolean delivering(){return has(64);}
+    void begin(){
+        if(delivering())cancel();
+        else advance(BEGIN,0,0);
+    }
     private int side, event, angle, number, meters, display, unit;
-    private long pendingEpoch, pendingStep, pairUntil;
+    private long pendingEpoch, pendingStep;
     /** First accepted position of a new GPM turn, before its Handler has drawn it. */
     private DanpungNav.Snapshot queued;
     long readyAt;
-    boolean delivering;
-    /** The turn on screen stands in for a NAME_CHANGE of its road. The callback below still belongs to that step. */
-    boolean keeping;
     /** The NAME_CHANGE of the last kept message, or null. */
     private DanpungNav.Snapshot kept;
     /** The last confirmed distance belongs to a safety alert, not to its step. It is never a lane sample. */
@@ -34,51 +40,71 @@ final class DanpungAaRoute implements Runnable {
     private int traceId, lastDecision;
     private static int sequence;
 
-    private static final int[] FAMILY_INPUT = new int[1];
-    static int family(int type) {
-        return Math.max(0, DAaBridge.projection(56, FAMILY_INPUT, null, 0, type));
+    boolean pending() { return has(128); }
+    int ticket() { return flow[1]; }
+
+    boolean rendered(int saved, Object owner, String token) {
+        int proof=bit(receiver!=null&&receiver.get()==owner)
+                |(bit(token!=null&&token.equals(DanpungMainOwner.activeToken(1)))<<1);
+        if(advance(RENDERED,proof,saved)==1)return true;
+        if(saved==ticket())cancel();
+        return false;
     }
 
-    private static DanpungRouteFilter.Input input(DanpungNav.Snapshot s, long now, boolean position) {
-        DanpungNav.Step step = s.steps.get(0);
-        int type = step.type();
-        return new DanpungRouteFilter.Input(now, s.routeEpoch, s.stepGeneration, family(type), type,
-                position ? s.currentDistance : -1, DanpungStandard.speedNow(now), position,
-                position ? s.timeForStep(0) : -1, step.roadNames.isEmpty(), s);
+    boolean buffering() { return has(256); }
+
+    void clearReady() { receipt(0, null); }
+    void receipt(long at, DanpungNav.Snapshot step) { readyAt = at; queued = step; }
+
+    private static final int DRAW_QUEUE = 2, DRAW_CONFIRMED = 4, IGNORE_SENT = 8, BLOCK = 16,
+            KEEP = 32, USE_QUEUED = 64, CANCEL_FAILED = 128;
+    private static int bit(boolean value) { return value ? 1 : 0; }
+    private static int decide(int op, long now, long aux, int... facts) {
+        return DAaBridge.projection(op, facts, null, now, aux);
     }
 
-    boolean pending() { return receiver != null && !keeping && !detached; }
+    // One receiver-local numeric frame, serialized by DanpungLane.class.
+    private final int[] window = new int[34];
 
-    boolean buffering() { return receiver != null && !keeping && !delivering; }
-
-    void ready(DanpungNav.Snapshot s, boolean first) {
-        readyAt = s == null ? 0 : s.positionAt;
-        queued = first ? s : null;
+    private void capture(int at, DanpungNav.Snapshot s) {
+        window[at] = s == null ? 0 : s.positionFresh ? 3 : 1;
+        if (s == null) return;
+        window[at+1] = s.currentDistance;
+        put(window, at+2, s.routeEpoch);
+        put(window, at+4, s.stepGeneration);
+        put(window, at+6, s.positionAt);
     }
 
-    private boolean queuedTurn(long now) {
-        return buffering() && queued != null && queued.routeEpoch == pendingEpoch
-                && queued.stepGeneration < pendingStep && queued.positionAt == readyAt
-                && queued.currentDistance == DanpungTurn.emittedMeters
-                && now >= readyAt && now - readyAt <= DanpungNav.FRESH_MS;
+    private int view(DanpungNav.Snapshot s, long now, long shown) {
+        window[0] = flow[0];
+        window[1] = bit(receiver != null);
+        window[2] = DanpungTurn.emittedMeters;
+        window[3] = bit(queued == confirmed);
+        put(window, 4, pendingEpoch);
+        put(window, 6, pendingStep);
+        put(window, 8, readyAt);
+        capture(10, s);
+        capture(18, queued);
+        capture(26, confirmed);
+        int plan = decide(152, now, shown, window);
+        return plan < 0 ? IGNORE_SENT | BLOCK | CANCEL_FAILED : plan;
     }
 
+    // An empty queue owns no callback. Only an actual pending receiver
+    // can withhold a stock draw, including while a JNI call is unavailable.
     boolean blocksDrawing(long now) {
-        return pending() && !delivering && !queuedTurn(now);
+        return receiver != null && (view(null,now,0) & BLOCK) != 0;
     }
 
     void detach() {
         unschedule();
-        detached = true;
+        advance(SUSPEND,0,0);
     }
 
-    /** A queued redraw still represents the last complete step. Never extend the position's lifetime. */
     DanpungNav.Snapshot drawing(Object owner, long now) {
         DanpungNav.Snapshot wire = DanpungNav.snapshot(owner, now);
-        if (same(wire) && queuedTurn(now)) return queued;
-        return detached && same(wire) && confirmed != null && pendingEpoch == confirmed.routeEpoch
-                && now >= confirmed.positionAt && now - confirmed.positionAt <= DanpungNav.FRESH_MS
-                ? confirmed : wire;
+        int plan = view(wire, now, 0);
+        return (plan & DRAW_QUEUE) != 0 ? queued : (plan & DRAW_CONFIRMED) != 0 ? confirmed : wire;
     }
 
     boolean same(DanpungNav.Snapshot s) {
@@ -90,7 +116,7 @@ final class DanpungAaRoute implements Runnable {
         if (policy == next) return false;
         policy = next;
         // A policy change cannot flush a late position past the new filter.
-        if (pending() && !whole && next.paired) detach();
+        if(advance(POLICY_CHANGE,bit(next.paired),0)==1)detach();
         DanpungLaneEstimate.withdraw();
         // The previous write remains a valid baseline. Keep its original
         // measurement clock, but discard every pending filter decision.
@@ -100,65 +126,58 @@ final class DanpungAaRoute implements Runnable {
         return true;
     }
 
-    /** Raw metres to the destination, or -1. */
-    private static int total(DanpungNav.Snapshot s) {
-        if (s.position == null || s.position.distance == null || !s.position.distance.hasRawMeters
-                || s.currentDistance < 0 || s.position.destinationEstimates.isEmpty()) return -1;
-        DanpungNav.Distance d = s.position.destinationEstimates.get(0).distance;
-        return d == null || !d.hasRawMeters || d.meters < s.currentDistance ? -1 : d.meters;
-    }
-
     // Text never crosses JNI. Report only the equalities needed to compare a
     // NAME_CHANGE with the displayed receipt.
     private boolean matchingRoad(DanpungNav.Snapshot s) {
-        DanpungNav.Step step = s.steps.get(0);
-        String name = step.roadNames.isEmpty() ? step.instruction : step.roadNames.get(0);
-        return name != null && name.trim().length() != 0 && confirmed.steps.get(0).roadNames.contains(name)
-                && s.position != null && confirmed.position != null
-                && s.position.destinationEstimates.size() == confirmed.position.destinationEstimates.size();
+        String name = s.label(0, s.roadCount(0)==0 ? -1 : 0);
+        return decide(159, 0, 0, bit(name != null && name.trim().length() != 0),
+                bit(confirmed.containsRoad(name)),
+                s.estimateCount(),
+                confirmed.estimateCount()) == 1;
     }
 
     /** shown: the step the GPM manager holds, or 0. False with keeping set: the caller reads the snapshot again. */
     boolean defer(Object owner, DanpungNav.Snapshot s, int status, long now, boolean tunnel, long shown) {
         if (!DanpungNavBridge.hasCurrentMain(s)) { reset(); return false; }
-        if (detached) {
-            if (!same(s)) cancel();
-            else if (status == DanpungNav.STATE) return true;
+        if(has(16)){
+            int resume = decide(153, now, s.stateAt, bit(same(s)), status, filter.waiting,
+                    policy.pairMs, flow[2], flow[3]);
+            if (resume < 0 || resume == 1) cancel();
+            else if (resume == 2) return true;
             else {
-                detached = false;
-                // Preserve a pair already in flight at a settings change only
-                // within both pairing windows. Later fixes use the current policy.
-                if (filter.waiting == DanpungRouteFilter.PASS && now < pairUntil
-                        && now - s.stateAt < policy.pairMs) return false;
+                advance(REJOIN,0,0);
+                if ((resume & 8) != 0) return false;
             }
         }
-        DanpungRouteFilter.Input i = input(s, now, status == DanpungNav.POSITION);
-        boolean kept = pending() && same(s) && turn && confirmed != null && confirmed.stepGeneration == shown;
-        int action = filter.decide(i, policy, tunnel, kept, kept && matchingRoad(s),
-                s.sameState(this.kept), total(s),
-                queued != confirmed && queuedTurn(now) ? queued : null);
-        keeping = action == DanpungRouteFilter.KEEP && DanpungNav.keepTurn(owner, confirmed);
-        if (keeping) {
+        int speed = DanpungStandard.speedNow(now);
+        int plan = view(s, now, shown);
+        boolean kept = (plan & KEEP) != 0;
+        int action = filter.decide(s, status, now, speed, policy, tunnel, kept, kept && matchingRoad(s),
+                s.sameState(this.kept),
+                (plan & USE_QUEUED) != 0 ? queued : null);
+        if(action==DanpungRouteFilter.KEEP&&DanpungNav.keepTurn(owner,confirmed)){
+            advance(KEEP_ROAD,0,0);
             unschedule();
             this.kept = s;
         } else if (action == DanpungRouteFilter.KEEP) action = DanpungRouteFilter.PASS;
         traceId = 0;
         if (DanpungLog.developer()) {
-            sequence = sequence >= 99999999 ? 1 : sequence + 1;
-            traceId = sequence;
-            lastDecision = keeping ? DanpungRouteFilter.NAME : action;
-            trace(i, 0);
+            int[] record = {sequence, bit(keeping()), action};
+            lastDecision = decide(166, now, 0, record);
+            traceId = sequence = record[0];
+            trace(s, now, speed, status == DanpungNav.POSITION, 0);
         }
-        if (action == DanpungRouteFilter.PASS || keeping) return false;
-        if (!pending() || !same(s)) {
-            turn = distance = whole = false;
+        if (action == DanpungRouteFilter.PASS || keeping()) return false;
+        int receive = decide(156, now, 0, bit(pending()), bit(same(s)), status);
+        if (receive < 0) { cancel(); return false; }
+        int change=advance(RECEIVE,receive|(policy.pairMs<<2),now);
+        if(change<0){cancel();return false;}
+        if(change==1){
             road = null;
             receiver = new WeakReference<Object>(owner);
             pendingEpoch = s.routeEpoch;
             pendingStep = s.stepGeneration;
-            pairUntil = now + policy.pairMs;
         }
-        if (status == DanpungNav.POSITION) { distance = false; whole = true; }
         if (schedule(now)) return true;
         // No runnable means there is no bounded presentation delay available.
         filter.cancel();
@@ -166,10 +185,12 @@ final class DanpungAaRoute implements Runnable {
     }
 
     private boolean schedule(long now) {
-        if (scheduled != 0 && scheduled <= filter.deadline) return true;
+        int delay = decide(158, now, filter.deadline, (int) scheduled, (int)(scheduled >>> 32));
+        if (delay < 0) return false;
+        if (delay == 0) return true;
         unschedule();
         scheduled = filter.deadline;
-        if (DanpungGuide.post(this, Math.max(1L, scheduled - now))) return true;
+        if (DanpungGuide.post(this, delay)) return true;
         scheduled = 0;
         return false;
     }
@@ -195,31 +216,44 @@ final class DanpungAaRoute implements Runnable {
 
     void rememberTurn(DanpungNav.Snapshot s, String name, int hand, int ev, int ang, int no) {
         if (same(s) && DanpungNavBridge.hasCurrentMain(s)
-                && DanpungNavBridge.nativeMatches(s.steps.get(0).type(), ev, hand)) {
-            turn = true;
+                && DanpungNavBridge.nativeMatches(s.type(0), ev, hand)) {
+            advance(TURN,0,0);
             road = name; side = hand; event = ev; angle = ang; number = no;
         }
     }
 
     void rememberDistance(DanpungNav.Snapshot s, int m, int b, int u) {
-        if (same(s) && s.currentDistance >= 0 && s.currentDistance == m) {
-            distance = true;
+        if (decide(157, 0, 0, bit(same(s)), s == null ? -1 : s.currentDistance, m) == 1) {
+            advance(DISTANCE,0,0);
             meters = m; display = b; unit = u;
         }
     }
 
     // Re-enter the genuine GPM callbacks with exactly the validated original arguments.
     // The short synchronous delivery scope is separate from wire transport suppression.
-    void deliver(Object owner, boolean needTurn, boolean includeDistance) throws Exception {
-        delivering = true;
+    boolean deliver(Object owner, boolean needTurn, boolean includeDistance) throws Exception {
+        String token=includeDistance?DanpungMainOwner.activeToken(DanpungMainOwner.AA):null;
+        int flags=bit(needTurn)|(bit(includeDistance)<<1)|(bit(receiver!=null&&receiver.get()==owner)<<2);
+        int plan=advance(DELIVER,flags,0);
+        if(plan<0)return false;
+        int serial=flow[1];
         try {
-            if (needTurn && turn) owner.getClass().getMethod("onNextTurn", String.class, Integer.TYPE,
-                    Integer.TYPE, Integer.TYPE, Integer.TYPE).invoke(owner, road, side, event, angle, number);
-            if (includeDistance && distance) owner.getClass().getMethod("onNextTurnDistance",
-                    Integer.TYPE, Integer.TYPE, Integer.TYPE).invoke(owner, meters, display, unit);
+            if((plan&1)!=0)owner.getClass().getMethod("onNextTurn",String.class,Integer.TYPE,
+                    Integer.TYPE,Integer.TYPE,Integer.TYPE).invoke(owner,road,side,event,angle,number);
+            if((plan&2)!=0){
+                int proof=bit(receiver!=null&&receiver.get()==owner)|
+                        (bit(token!=null&&token.equals(DanpungMainOwner.activeToken(DanpungMainOwner.AA)))<<1);
+                if(advance(CHECK,proof,serial)!=1)return false;
+                owner.getClass().getMethod("onNextTurnDistance",Integer.TYPE,Integer.TYPE,Integer.TYPE)
+                        .invoke(owner,meters,display,unit);
+            }
+            return serial==flow[1];
+        } catch(Exception error) {
+            if(serial!=flow[1])return false;
+            throw error;
         } finally {
-            delivering = false;
-            cancel();
+            // A synchronous OEM callback can install a newer reservation.
+            if(serial==flow[1])cancel();
         }
     }
 
@@ -227,7 +261,7 @@ final class DanpungAaRoute implements Runnable {
         unschedule();
         filter.cancel();
         receiver = null;
-        keeping = turn = distance = whole = detached = false;
+        advance(CANCEL,0,0);
         road = null;
         kept = null;
     }
@@ -242,42 +276,36 @@ final class DanpungAaRoute implements Runnable {
         confirmed = null;
         foreign = false;
         filter.reset();
-        ready(null, false);
+        clearReady();
         traceId = lastDecision = 0;
     }
 
     void unconfirmed(DanpungNav.Snapshot s, long now) {
         if (traceId != 0 && DanpungLog.developer() && DanpungNavBridge.hasCurrentMain(s))
-            trace(input(s, now, s.positionFresh), 2);
+            trace(s, now, DanpungStandard.speedNow(now), s.positionFresh, 2);
         // A queued draw can fail after the next state has been buffered.
         // Its callback belongs to that next state until it gets a position.
-        if (!keeping && !queuedTurn(now)) cancel();
+        if ((view(null, now, 0) & CANCEL_FAILED) != 0) cancel();
         unshown();
     }
 
     void sent(DanpungNav.Snapshot s, long now) {
-        if (same(s) && queuedTurn(now)) {
-            // The same Handler draw can still ask for the name and the second arrow.
-            if (confirmed == queued) return;
-            s = queued;
-        } else {
-            if (detached || pending() && (!delivering || !same(s))) return;
-            queued = null;
-        }
+        int view = view(s, now, 0);
+        if ((view & IGNORE_SENT) != 0) return;
+        if ((view & DRAW_QUEUE) != 0) s = queued;
+        else queued = null;
         if (!DanpungNavBridge.hasCurrentMain(s)) return;
-        boolean valid = s.positionFresh && s.currentDistance >= 0 && readyAt == s.positionAt
-                && s.currentDistance == DanpungTurn.emittedMeters;
+        int commit = (view >>> 8) & 3;
+        boolean valid = commit == 1;
         if (valid) {
-            foreign = filter.confirm(input(s, s.positionAt, true), policy, total(s),
-                    confirmed != null && confirmed.stateAt == s.stateAt);
+            foreign = filter.confirm(s, policy, confirmed != null && confirmed.stateAt == s.stateAt);
             confirmed = s;
-        } else if (confirmed != null && (confirmed.routeEpoch != s.routeEpoch
-                || confirmed.stepGeneration != s.stepGeneration)) {
+        } else if (commit == 2) {
             confirmed = null;
             foreign = false;
             filter.reset();
         }
-        if (traceId != 0 && DanpungLog.developer()) trace(input(s, now, valid), 1);
+        if (traceId != 0 && DanpungLog.developer()) trace(s, now, DanpungStandard.speedNow(now), valid, 1);
         traceId = 0;
     }
 
@@ -285,9 +313,9 @@ final class DanpungAaRoute implements Runnable {
     // receiver and contains no references to a vehicle or Android service.
     private final int[] lane = new int[48];
 
-    private void putLane(int index, long value) {
-        lane[index] = (int) value;
-        lane[index + 1] = (int) (value >>> 32);
+    private static void put(int[] words, int index, long value) {
+        words[index] = (int) value;
+        words[index + 1] = (int) (value >>> 32);
     }
 
     private long getLane(int index) {
@@ -296,12 +324,12 @@ final class DanpungAaRoute implements Runnable {
 
     void publishLane(int event, int side, long now) {
         DanpungNav.Snapshot s = confirmed;
-        int type = s == null || s.steps.isEmpty() ? 0 : s.steps.get(0).type();
-        putLane(0, now);
-        putLane(2, filter.distanceAt());
-        putLane(4, s == null ? 0 : s.routeEpoch);
-        putLane(6, s == null ? 0 : s.stepGeneration);
-        putLane(8, s == null ? 0 : s.stateAt);
+        int type = s == null || s.stepCount == 0 ? 0 : s.type(0);
+        put(lane, 0, now);
+        put(lane, 2, filter.distanceAt());
+        put(lane, 4, s == null ? 0 : s.routeEpoch);
+        put(lane, 6, s == null ? 0 : s.stepGeneration);
+        put(lane, 8, s == null ? 0 : s.stateAt);
         lane[10] = DanpungStandard.speedNow(now);
         lane[11] = DanpungStandard.stood != 0 ? 1 : 0;
         lane[12] = type;
@@ -309,10 +337,9 @@ final class DanpungAaRoute implements Runnable {
         lane[14] = side;
         lane[15] = s == null ? -1 : s.currentDistance;
         lane[16] = foreign ? 1 : 0;
-        lane[17] = s == null ? 0 : s.steps.size();
-        lane[18] = s != null && s.position != null && s.position.distance != null
-                && s.position.distance.hasRawMeters ? 1 : 0;
-        lane[19] = lane[17] > 1 ? s.steps.get(1).type() : 0;
+        lane[17] = s == null ? 0 : s.stepCount;
+        lane[18] = s != null && s.measured() ? 1 : 0;
+        lane[19] = lane[17] > 1 ? s.type(1) : 0;
         int result;
         try { result = kr.danpung.dnative.DAaBridge.nativeRouteLane(lane); }
         catch (LinkageError unavailable) { result = -1; }
@@ -326,22 +353,15 @@ final class DanpungAaRoute implements Runnable {
     }
 
 
-    private void trace(DanpungRouteFilter.Input i, int sent) {
+    private void trace(DanpungNav.Snapshot s, long now, int speed, boolean position, int sent) {
         try {
-            int revision = policy == DanpungRoutePolicy.OFF ? 0 : Integer.parseInt(policy.revision.substring(0, 6), 16);
-            boolean held = sent == 0 && lastDecision != DanpungRouteFilter.PASS;
-            int target = sent == 2 ? -1 : held ? filter.maneuver() : i.type;
-            int distance = sent == 2 ? -1 : held && !keeping ? filter.distance() : i.meters;
-            long at = filter.distanceAt();
-            int age = at < 0 || i.at < at ? -1 : (int)Math.min(600000L, i.at - at);
-            int delay = held ? (int)Math.min(15000L, Math.max(0L, filter.deadline - i.at)) : 0;
-            DanpungLane.note("aa", "navfilter v=1 seq=" + traceId + " rev=" + revision
-                    + " step=" + (i.step % 100000000L) + " type=" + DanpungStandard.clamp(i.type, 0, 65535)
-                    + " base=" + DanpungStandard.clamp(i.meters, -1, 10000000)
-                    + " target=" + DanpungStandard.clamp(target, -1, 65535)
-                    + " view=" + DanpungStandard.clamp(distance, -1, 10000000)
-                    + " age=" + age + " kmh=" + DanpungStandard.clamp(i.speed, -1, 510)
-                    + " wait=" + delay + " why=" + lastDecision + " tx=" + sent);
+            int revision = policy.trace;
+            long at = filter.distanceAt(), until = filter.deadline;
+            String line = DAaBridge.record(103, traceId, revision, (int) (s.stepGeneration % 100000000L),
+                    s.type(0), position ? s.currentDistance : -1, speed, lastDecision, sent, bit(keeping()), filter.maneuver(),
+                    filter.distance(), (int) now, (int) (now >>> 32), (int) at, (int) (at >>> 32),
+                    (int) until, (int) (until >>> 32));
+            if (line != null) DanpungLane.note("aa", line);
         } catch (Throwable ignored) { }
     }
 }

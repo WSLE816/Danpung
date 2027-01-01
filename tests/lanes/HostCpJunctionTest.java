@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
+import kr.danpung.dnative.DLanesProbe;
+
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Random;
@@ -197,7 +199,7 @@ public final class HostCpJunctionTest {
 
     private void accept(int type, int sign, int next, int after, int[] set) {
         int[] result = compareOriginal ? Original.select(type, sign, next, after, set)
-                : DanpungJunction.select(type, sign, next, after, set);
+                : JunctionProbe.select(type, sign, next, after, set);
         if (result.length != 6) throw new AssertionError("result width");
         int p = 0;
         for (int value : result) for (int shift = 0; shift < 32; shift += 8)
@@ -248,7 +250,7 @@ public final class HostCpJunctionTest {
         HostLaneLibrary library = new HostLaneLibrary(args[0]);
         library.enable(false);
         int[] valid = {2, 7, INFO, 1, 0, 0, REC, 0x103, 0, 0};
-        if (DanpungJunction.select(23, -1, valid)[0] != -1)
+        if (JunctionProbe.select(23, -1, valid)[0] != -1)
             throw new AssertionError("no synthetic exit while disabled");
         compareOriginal = true;
         String reference = new HostCpJunctionTest().replay();
@@ -263,13 +265,13 @@ public final class HostCpJunctionTest {
         invalid[0] = -1;
         if (DLanesBridge.cpJunction(invalid, valid) || invalid[0] != -1)
             throw new AssertionError("invalid operation mutated the request");
-        if (DLanesBridge.cpExitScores(valid) != 0xf101f2f2) throw new AssertionError("signed JNI scores");
+        if (DLanesProbe.cpExitScores(valid) != 0xf101f2f2) throw new AssertionError("signed JNI scores");
         String result = new HostCpJunctionTest().replay();
         library.expect(true);
         if (!reference.equals(result)) throw new AssertionError("JNI " + result);
         for (int wrong : new int[]{-1, 0, 9, 0x40000001, Integer.MAX_VALUE}) {
             int[] set = {wrong, 7, INFO, 1, 0, 0};
-            if (DanpungJunction.select(23, -1, set)[5] != DanpungJunction.W_NOLANES)
+            if (JunctionProbe.select(23, -1, set)[5] != JunctionProbe.W_NOLANES)
                 throw new AssertionError("oversized set " + wrong);
         }
         System.out.println(result);

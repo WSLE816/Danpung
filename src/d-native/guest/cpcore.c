@@ -24,7 +24,7 @@ struct anchor { unsigned long long magic; unsigned abi, flags; const void *ctx; 
 static const void *slots[229], **env = slots;
 static const void *vm_slots[7], **vm = vm_slots;
 static int frames, exception, failed, want_cp, want_iap2, cp_class, iap2_class;
-static void *fn_cp[23], *fn_iap2[3];
+static void *fn_cp[25], *fn_iap2[3];
 
 static int get_env(void *machine, void **e, int version) {
     if (machine != &vm || version != JNI_VERSION) return -1;
@@ -44,8 +44,8 @@ static void *find(void *e, const char *name) {
 }
 static int register_methods(void *e, void *cls, const struct method *m, int n) {
     if (e != &env || !frames || exception) return -1;
-    if (cls == &cp_class && n == 23) {
-        for (int i = 0; i < 23; ++i) fn_cp[i] = m[i].fn;
+    if (cls == &cp_class && n == 25) {
+        for (int i = 0; i < 25; ++i) fn_cp[i] = m[i].fn;
         return strcmp(m[5].name, "nativeBindCarPlayCore") || strcmp(m[8].proto, "(I[B)I")
             || strcmp(m[12].name, "nativeUiSyncStep") || strcmp(m[12].proto, "(I[BII[B)I")
             || strcmp(m[13].name, "nativePrimaryTbt") || strcmp(m[13].proto, "(IIIIIIIII)I")
@@ -54,10 +54,12 @@ static int register_methods(void *e, void *cls, const struct method *m, int n) {
             || strcmp(m[16].name, "nativePanelEvent") || strcmp(m[16].proto, "(II)I")
             || strcmp(m[17].name, "nativeDemoArchive") || strcmp(m[17].proto, "(I[B)I")
             || strcmp(m[18].name, "nativeClimateLayout") || strcmp(m[18].proto, "([BII)I")
-            || strcmp(m[19].name, "nativeOpackDecode") || strcmp(m[19].proto, "([B)[I")
+            || strcmp(m[19].name, "nativeOpackDecode") || strcmp(m[19].proto, "([B[I)[I")
             || strcmp(m[20].name, "nativeOpackEncode") || strcmp(m[20].proto, "([I[B)[B")
             || strcmp(m[21].name, "nativeVehicle") || strcmp(m[21].proto, "(IIII[IJJ)I")
-            || strcmp(m[22].name, "nativeClimateFrame") || strcmp(m[22].proto, "(I[I[BJ)I");
+            || strcmp(m[22].name, "nativeClimateFrame") || strcmp(m[22].proto, "(I[I[BJ)I")
+            || strcmp(m[23].name, "nativeVehicleFrame") || strcmp(m[23].proto, "(I[BII[IJ)I")
+            || strcmp(m[24].name, "nativeOpackView") || strcmp(m[24].proto, "(I[I[B)[B");
     }
     if (cls == &iap2_class && n == 3) {
         for (int i = 0; i < 3; ++i) fn_iap2[i] = m[i].fn;
@@ -130,16 +132,18 @@ static int bound(struct anchor *a, const void *table, unsigned host_offset) {
 
 /* 순정 공개 지터 버퍼 API로 노드 풀을 구성한 뒤, 실제 Bionic 할당 용량과
  * 마지막 노드 뒤의 72바이트가 초기화됐는지 확인한다. 내부 복귀 주소를 호출하지 않는다. */
-static int jitter_round_trip(void *core) {
+static int jitter_round_trip(void *core,const struct DCarPlayCtxV2 *ctx) {
     struct audio_format {
         unsigned rate, codec, flags, packet_bytes, packet_frames, frame_bytes, channels, bits, reserved;
     } pcm = {48000,0x6c70636d,0,2,1,2,1,16,0};
-    unsigned long long queue[64] = {0};
+    unsigned long long stream[69] = {0}, *queue=stream+5;
+    ((unsigned *)stream)[1]=101;
+
     int (*init)(void *, const struct audio_format *, const struct audio_format *, unsigned) =
         dlsym(core, "RTPJitterBufferInit");
     int (*get)(void *, void **) = dlsym(core, "RTPJitterBufferGetFreeNode");
     void (*put)(void *, void *) = dlsym(core, "RTPJitterBufferPutFreeNode");
-    void (*reset)(void *) = dlsym(core, "RTPJitterBufferReset");
+    void (*reset)(void *, double) = dlsym(core, "RTPJitterBufferReset");
     void (*release)(void *) = dlsym(core, "RTPJitterBufferFree");
     unsigned (*capacity)(const void *) = dlsym(dlopen("libc.so",0),"malloc_usable_size");
     if (!init || !get || !put || !reset || !release || !capacity) return 71;
@@ -164,7 +168,54 @@ static int jitter_round_trip(void *core) {
     if(!read_pcm)return 118;
     read_pcm(queue,output,sizeof output);
     for(unsigned i=0;i<8;++i) if(output[i])return 119;
-    reset(queue);
+    if (ctx) {
+        /* Exercise the installed RTPJitterBufferRead, not a replica of its
+           silence path. Use a decoded mono node with a recognizable first
+           and last sample. No phone, source audio, or real device required. */
+        void *utils=dlopen("libCarPlayCoreUtils.so",0);
+        unsigned long long (*ticks)(void)=dlsym(utils,"UpTicks");
+        unsigned *q=(unsigned *)queue;
+        if(!ticks || q[31]!=2 || q[17]!=48000) return 214;
+        ctx->ops.nav_initialized(ctx,stream);
+        unsigned *tail=(unsigned *)(base+data);
+        if(tail[0]!=D_CP_DNAV_MAGIC) return 215;
+        for(unsigned round=0;round<2;round++){
+            unsigned *node=0;
+            if(get(queue,(void **)&node) || !node || q[11])return 216;
+            short samples[256],sink[128];
+            for(unsigned i=0;i<256;i++)samples[i]=(short)(i+1);
+            /* Anchor a single already decoded node in the consumer list.
+               This fixture has no network producer. */
+            node[0]=0;node[1]=(unsigned)&q[11];node[3]=9000+round*9600;
+            node[370]=sizeof samples;node[372]=(unsigned)samples;
+            q[11]=(unsigned)node;q[12]=(unsigned)node;q[16]=1;
+            ((unsigned char *)q)[185]=1;
+            unsigned long long start=ticks();
+            queue[22]=start+500000000ULL;
+            read_pcm(queue,sink,sizeof sink);
+            if(queue[22]!=start+600000000ULL || q[11]!=(unsigned)node ||
+               node[370]!=sizeof samples) return 217;
+            for(unsigned i=0;i<128;i++)if(sink[i])return 218;
+            /* V039/V040 reset advances the RTP sample cursor (+168) by the
+               double in r2/r3. It neither drains a node nor starts a new cue. */
+            unsigned cursor = q[42];
+            unsigned long long primed = queue[22];
+            reset(queue, 17.0);
+            if (q[42] != cursor+17 || queue[22]!=primed || q[11]!=(unsigned)node) return 223;
+            read_pcm(queue,sink,sizeof sink);
+            if(queue[22]!=start+600000000ULL || node[370]!=sizeof samples)return 219;
+            /* Move beyond the pending deadline without sleeping the host. */
+            queue[22]=1;
+            read_pcm(queue,sink,sizeof sink);
+            if(memcmp(sink,samples,sizeof sink))return 220;
+            read_pcm(queue,sink,sizeof sink);
+            if(memcmp(sink,samples+128,sizeof sink) || q[11])return 221;
+            /* A true drain arms another lead-in. */
+            read_pcm(queue,sink,sizeof sink);
+            if(queue[22] || !((unsigned char *)q)[185])return 222;
+        }
+    }
+    reset(queue, 0.0);
     release(queue);
     return 0;
 }
@@ -466,14 +517,14 @@ static int core_round_trip(int deferred, int jitter, int modes) {
             }
     }
     if (jitter) {
-        int rc = jitter_round_trip(core);
+        int rc = jitter_round_trip(core,a->ctx);
         if (rc) return rc;
     }
     unbind(&env, &cp_class);
     if (a->ctx || a->flags != 3) return 50;
     if (bind(&env, &cp_class) >= 0) return 51;
     if (jitter) {
-        int rc = jitter_round_trip(core);
+        int rc = jitter_round_trip(core,0);
         if (rc) return rc;
     }
     return failed || frames || exception;

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! PP passes identity comparisons only. Tickets and holder references never leave their owner.
+pub(super) mod request;
+pub(super) mod tap;
+pub(super) mod proof;
 const WAIT: i64 = 10_000;
 const SPP_WAIT: i64 = 130_000;
 const PAIRING: i64 = 90_000;
@@ -116,16 +119,16 @@ fn foreground(facts: i32, failure: i32, pending: i32, dual: bool) -> i32 {
 // PP owns the object references. The reducer grants the corresponding reservations
 // and returns the complete numeric state in one word. -1 never grants a reservation.
 const COUNT: i32 = 31;
-const QUEUED: i32 = 32;
-const ORIGINAL: i32 = 64;
-const CONFIRMED: i32 = 128;
-const HAD_SCHEDULE: i32 = 256;
-const SPP: i32 = 512;
-const OTHER_ENDED: i32 = 1024;
+pub(super) const QUEUED: i32 = 32;
+pub(super) const ORIGINAL: i32 = 64;
+pub(super) const CONFIRMED: i32 = 128;
+pub(super) const HAD_SCHEDULE: i32 = 256;
+pub(super) const SPP: i32 = 512;
+pub(super) const OTHER_ENDED: i32 = 1024;
 const REARMED: i32 = 2048;
-const HELD: i32 = 4096;
+pub(super) const HELD: i32 = 4096;
 const OTHER_ASKED: i32 = 8192;
-const END_FIRST: i32 = 16384;
+pub(super) const END_FIRST: i32 = 16384;
 
 fn reservation(event: i32, state: i32, matched: bool) -> i32 {
     if !(0..32768).contains(&state) || state & COUNT > RETRIES {
@@ -184,7 +187,7 @@ fn spp_reservation(event: i32, count: i32, age: i64) -> i32 {
     }
 }
 
-// The Java side only adds these bounded durations to elapsedRealtime timestamps.
+// Reservations and Android timers use the same bounded durations.
 fn delay(event: i32, protocol: i32, age: i64) -> i32 {
     match (event, protocol) {
         (0, _) => 500,
@@ -222,7 +225,7 @@ fn corroborated(status: i32, facts: i32, record: i32, slot: i32) -> i32 {
     })
 }
 
-fn next_epoch(value: i32) -> i32 {
+pub(super) fn next_epoch(value: i32) -> i32 {
     match value {
         0..=99_999_998 => value.saturating_add(1),
         99_999_999 => 1,
@@ -230,9 +233,142 @@ fn next_epoch(value: i32) -> i32 {
     }
 }
 
+
+// Holder entries remain Java handles. Both protocol cooldowns and the
+// monotonic epoch counter are owned by one table, never shared by users.
+pub(super) fn table(event:i32, protocol:i32, arg:i32, words:&mut [i32], x:i64, y:i64) -> Option<i64> {
+    let [epoch,cp_hi,cp_lo,cp_id,aa_hi,aa_lo,aa_id,prior_id] = <&mut [i32;8]>::try_from(words).ok()?;
+    // Retire both cooldowns without reusing a previously allocated epoch.
+    if event == 0 && protocol == 0 {
+        *cp_hi = -1;
+        *cp_lo = -1;
+        *aa_hi = -1;
+        *aa_lo = -1;
+        *cp_id = 0;
+        *aa_id = 0;
+        *prior_id = 0;
+        return Some(0);
+    }
+    let (hi,lo,id) = match protocol {
+        1 => (cp_hi,cp_lo,cp_id),
+        2 => (aa_hi,aa_lo,aa_id),
+        _ if event == 5 => return Some(0),
+        _ => return None,
+    };
+    let asked=(i64::from(*hi)<<32)|i64::from(*lo as u32);
+    match event {
+        // Low two bits: report kind. Bit 2 saves a new entry, 3 keeps
+        // the existing epoch, 4 retains the original peer for status 2.
+        1 => {
+            let result = match holder(arg,x >= 0,y == 1) {
+                1 => {
+                    *epoch=next_epoch(*epoch);
+                    if *epoch<=0 {return None;}
+                    1 | 4
+                }
+                2 => i32::from(x!=i64::from(arg)) | 4 | 8 | (i32::from(arg!=3)<<4),
+                3 => 2,
+                4 => 3,
+                _ => 0,
+            };
+            Some(i64::from(result))
+        }
+        2 => Some(i64::from(decide(41,*id,arg,0,0,asked,x))),
+        5 => Some(i64::from(*id)),
+        6 => Some(asked),
+        7 => Some(i64::from(x == 1 && y == 1)),
+        3 | 4 => {
+            if event==4 && (asked!=x || *id!=arg) {return Some(0);}
+            let at=if event==4{y}else{x};
+            *id=if event==4{*prior_id}else{arg};
+            *hi=(at>>32) as i32;
+            *lo=at as i32;
+            Some(1)
+        }
+        _ => None,
+    }
+}
+
+// Relative times are stored directly in the published, bounded connattach
+// schema. Bluetooth and status callbacks only record their first occurrence.
+pub(super) fn attach(event:i32, a:i32, b:i32, words:&mut [i32], tap:i64, now:i64) -> Option<i64> {
+    let row = <&mut [i32;14]>::try_from(words).ok()?;
+    match event {
+        0 => {
+            *row = [a, 0, 0, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1];
+            return Some(0);
+        }
+        5 => { row[5] = -1; return Some(0); }
+        6 if (0..5).contains(&a) => return Some(i64::from(*row.get(9usize.checked_add(a as usize)?)? >= 0)),
+        7 => return Some(i64::from(row[6] >= 0)),
+        _ => {}
+    }
+    let elapsed = now.saturating_sub(tap);
+    let ms = if tap < 0 || now < tap {-1} else {elapsed.min(9_999_999) as i32};
+    match event {
+        1 | 2 => {
+            row[1]=event; row[2]=a; row[3]=b; row[4]=ms;
+            Some(if event==1{9}else{14})
+        }
+        3 if (5..=13).contains(&a) => {
+            let entry=row.get_mut(a as usize)?;
+            if *entry>=0 || ms<0 {return Some(0);}
+            *entry=ms;
+            Some(1)
+        }
+        4 => {
+            if !(0..=SPP_WAIT).contains(&elapsed) {return Some(7);}
+            Some(match (a,b) {
+                (1,3) => 1,
+                (1,2) => {if row[8]<0{row[8]=ms;} 0}
+                (1,0|1|4) if row[8]>=0 => 8,
+                (2,2|3) if row[6]>=0 => 4,
+                _ => 0,
+            })
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn decide(op: i32, a: i32, b: i32, c: i32, d: i32, x: i64, y: i64) -> i32 {
     let bit = |v| matches!(v, 0 | 1);
     match op {
+        // PP supplies lengths/printability only, never addresses or serials.
+        102 => match () {
+            _ if !matches!(a,1|2) => 1,
+            _ if b!=1 => 2,
+            _ if c<0 => 3,
+            _ if d != 0 || !(1..=64).contains(&x) || !(0..=256).contains(&y) => 4,
+            _ => 0,
+        },
+        103 => i32::from(a==1 && b==1 && c==3 && d==1),
+        104 if matches!(a,1|2) => i32::from(b>=0 && b & (3i32.wrapping_sub(a))!=0),
+        105 => match a { 255 | 7 => 1, 0 => 0, _ => -1 },
+        // Resolve a single active slot only when the other protocol is absent.
+        106 if matches!(a,1|2) => match b {
+            _ if b & a==0 => 0,
+            1 => 25,
+            2 => 21,
+            _ => -1,
+        },
+        // Classify a live holder observation. -2 requests record lookup,
+        // -3 requests the GPM pair. No IPC runs while the table is locked.
+        107 => match () {
+            _ if !matches!(a,1|2) || b<0 => 3,
+            _ if b&a==0 => 4,
+            _ if c==0 => -2,
+            _ if c==1 => 5,
+            _ if !matches!(d,2|3) => 6,
+            _ if a==2 && c==2 => -3,
+            // A binder failure isn't a live AA observation. Preserve
+            // the holder for the next status update, but never let a
+            // database row alone queue a second phone on an empty slot.
+            _ if a==2 && (c!=3 || x<0 || y<0) => 11,
+            _ if a==2 && (x==0 || y!=2) => 7,
+            _ => 0,
+        },
+        108 => i32::from(matches!(a,19|22|25)),
+        109 => i32::from(a==20 || a==18 && b==2 && c==6),
         1 => selection(a, b, c, d, x),
         2 if bit(a) && bit(b) && bit(c) => i32::from(alive(a != 0, b != 0, c != 0, x, y)),
         3 if bit(a) && bit(b) && (0..8).contains(&c) => match () {
@@ -313,6 +449,20 @@ pub(crate) fn decide(op: i32, a: i32, b: i32, c: i32, d: i32, x: i64, y: i64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_gpm_never_confirms_a_saved_record() {
+        for row in [2,3] {
+            assert_eq!(decide(107,2,2,2,row,0,0),-3);
+            assert_eq!(decide(107,2,2,4,row,6,2),11);
+            assert_eq!(decide(107,2,2,3,row,-1,2),11);
+            assert_eq!(decide(107,2,2,3,row,6,-1),11);
+            assert_eq!(decide(107,2,2,3,row,6,0),7);
+            assert_eq!(decide(107,2,2,3,row,0,2),7);
+            assert_eq!(decide(107,2,2,3,row,6,2),0);
+            assert_eq!(decide(107,1,1,2,row,-1,-1),0);
+        }
+    }
+
     #[test]
     fn bounded_reservations() {
         assert_eq!(next_epoch(99_999_999), 1);

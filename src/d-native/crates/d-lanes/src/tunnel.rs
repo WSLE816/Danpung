@@ -4,7 +4,7 @@
 use core::{ffi::c_void, mem::MaybeUninit};
 use d_kitkat_rt::jni::{JniEnv, JniLocalFrameGuard};
 
-const WORDS: usize = 24;
+pub(super) const WORDS: usize = 24;
 const INVALID: i32 = -2; // -1 is a valid instruction to display the phone fix
 
 pub(super) unsafe extern "system" fn native_tunnel_motion(
@@ -50,7 +50,7 @@ const SPEED_MS: i64 = 1_000;
 const SCALE: i32 = 7_200; // (previous km/h + current km/h) * ms per metre
 
 #[derive(Default)]
-struct Motion {
+pub(super) struct Motion {
     left: i32,
     speed: i32,
     raw: i32,
@@ -93,7 +93,7 @@ impl Motion {
 
     // Wire version 1. Java reads the first five integers and the sign of exit_at.
     // Do not expose struct layout, native byte order or pointers to either app.
-    fn read(words: &[i32; WORDS]) -> Option<Self> {
+    pub(super) fn read(words: &[i32; WORDS]) -> Option<Self> {
         let &[left, speed, raw, travelled, reason, reference, fraction, candidate, candidate_travel, paired, estimated, version, ..] =
             words;
         if version != 1
@@ -127,7 +127,7 @@ impl Motion {
         })
     }
 
-    fn write(&self, words: &mut [i32; WORDS]) {
+    pub(super) fn write(&self, words: &mut [i32; WORDS]) {
         *words = [
             self.left,
             self.speed,
@@ -165,7 +165,7 @@ impl Motion {
 
     // The sampler replays a short ring. Never bridge an invalid sample or
     // extrapolate wheel speed across an interruption longer than a second.
-    fn sample(&mut self, at: i64, kmh: i32) {
+    pub(super) fn sample(&mut self, at: i64, kmh: i32) {
         if at < self.start || at <= self.sample_at || self.terminal() {
             return;
         }
@@ -364,7 +364,8 @@ impl Motion {
     }
 }
 
-fn update(words: &mut [i32], op: i32, value: i32, at: i64, now: i64) -> Option<i32> {
+#[inline(never)]
+pub(super) fn update(words: &mut [i32], op: i32, value: i32, at: i64, now: i64) -> Option<i32> {
     let words: &mut [i32; WORDS] = words.try_into().ok()?;
     if op == 0 {
         if !(1..=1_000_000).contains(&value) || at < 0 {

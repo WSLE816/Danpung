@@ -166,6 +166,14 @@ ex_write_result() {
         print -r -- "안내: $_msg"
         print -r -- "성공: ${OK_COUNT:-0} / 없음: ${ABSENT_COUNT:-0} / 실패: ${FAIL_COUNT:-0}"
         print -r -- "내비 라이브러리 별도 확인 · 성공 $NAV_OK / 없음 $NAV_ABSENT / 실패 $NAV_FAIL"
+        print -r -- "복사 성공은 순정 여부를 보증하지 않습니다."
+        if [ "$EX_PATCHED" -gt 0 ]; then
+            print -r -- "패치 적용 경로에서 복사한 파일 $EX_PATCHED개가 포함돼 있습니다. collected.txt의 patched 표시를 확인하세요."
+            print -r -- "순정 파일이 더 필요하다는 안내를 받으면 기존 결과를 PC에 보관하고 패치가 적용되지 않은 상태에서 빈 USB로 다시 수집하세요."
+        fi
+        if [ "$EX_UNKNOWN" != 0 ]; then
+            print -r -- "일부 적용 상태를 읽지 못했습니다. 개발자가 원본과 대조해야 합니다."
+        fi
         print -r -- "ro.build.product: ${PROP_PRODUCT:-}"
         print -r -- "ro.build.display.id: ${PROP_DISPLAY_ID:-}"
         print -r -- "ro.product.model: ${PROP_MODEL:-}"
@@ -224,6 +232,23 @@ PROP_PLATFORM=$(ex_getprop ro.board.platform)
 EX_PACKAGES_DB=/data/nemesis/packages.db
 EX_STOCK_VIEW=/data/nemesis/livepatch/stock/system
 EX_FARMS=" "
+# File mounts cover regular /system entries as well as links. Keep the paths
+# actually read from the live tree separate from the read-only farm inputs.
+EX_DIRECT=" "
+EX_ACTIVE=" "
+EX_PATCHED=0
+EX_UNKNOWN=0
+ex_origins() {
+    local _file
+    for _file in $EX_DIRECT; do
+        case "$EX_ACTIVE" in
+            *" $_file "*|*" ${_file%/*} "*)
+                print -r -- "patched $_file"
+                EX_PATCHED=$((EX_PATCHED + 1)) ;;
+        esac
+    done
+    print -r -- "origins patched=$EX_PATCHED unknown=$EX_UNKNOWN"
+}
 ex_packages() {
     local _size _row _id _n=0 _bad=0 _other=0
     ex_dir_chain "${EX_PACKAGES_DB%/*}" && [ ! -L "$EX_PACKAGES_DB" ] &&
@@ -272,6 +297,7 @@ ex_mounts() {
                 case "$_mp" in
                     *..*|*[!A-Za-z0-9._/-]*) continue ;;
                     /system/app|/system/lib|/system/framework|/system/etc/permissions|/system/app/*|/system/lib/*|/system/framework/*|/system/etc/permissions/*|/system/onebin/*/featurexml.cfg)
+                        EX_ACTIVE="$EX_ACTIVE${_mp#/system/} "
                         print -r -- "mount target=$_mp" ;;
                 esac ;;
         esac
@@ -300,9 +326,13 @@ ex_livepatch() {
         case "$_target" in
             *..*|*[!A-Za-z0-9._/-]*) continue ;;
             /system/app/*|/system/lib/*|/system/framework/*|/system/etc/permissions/*|/system/onebin/*/featurexml.cfg)
+                case "$_state" in
+                    mounted|farmed) EX_ACTIVE="$EX_ACTIVE${_target#/system/} " ;;
+                esac
                 print -r -- "livepatch $_state $_target" ;;
         esac
     done
+    if [ "$_bad" != 0 ]; then EX_UNKNOWN=1; fi
     print -r -- "livepatch active=$_active inactive=$_idle unreadable=$_bad"
 }
 
@@ -357,7 +387,7 @@ fi
 # Only bounded, structured observations go to the inventory. An unavailable
 # observer does not change the outcome of any copy.
 {
-    ex_mounts || print -r -- "mounts unknown"
+    ex_mounts || { EX_UNKNOWN=1; print -r -- "mounts unknown"; }
     ex_packages || print -r -- "packages unknown"
 } >> "$COLLECTED_LOG" 2>/dev/null || true
 
@@ -406,6 +436,12 @@ ex_copy_stock() {
     fi
     if cp "$_src" "$_dst" 2>/dev/null && cmp "$_src" "$_dst" >/dev/null 2>&1; then
         OK_COUNT=$((OK_COUNT + 1))
+        if [ "$_src" = "$SYS_ROOT/$_rel" ]; then
+            case "$_rel" in
+                *[!A-Za-z0-9._/-]*) EX_UNKNOWN=1 ;;
+                *) EX_DIRECT="$EX_DIRECT$_rel " ;;
+            esac
+        fi
         _ls=$(ls -l "$_src" 2>/dev/null)
         print -r -- "ok $_rel | $_ls" >> "$COLLECTED_LOG" 2>/dev/null || true
         return 0
@@ -567,7 +603,10 @@ ex_copy_stock "build.prop"
 
 ex_navigation || NAV_FAIL=$((NAV_FAIL + 1))
 print -r -- "navigation ok=$NAV_OK absent=$NAV_ABSENT fail=$NAV_FAIL" >> "$COLLECTED_LOG" 2>/dev/null || NAV_FAIL=$((NAV_FAIL + 1))
-{ ex_livepatch || print -r -- "livepatch unknown"; } >> "$COLLECTED_LOG" 2>/dev/null || true
+{
+    ex_livepatch || { EX_UNKNOWN=1; print -r -- "livepatch unknown"; }
+    ex_origins
+} >> "$COLLECTED_LOG" 2>/dev/null || EX_UNKNOWN=1
 print -r -- "summary ok=$OK_COUNT absent=$ABSENT_COUNT fail=$FAIL_COUNT" >> "$COLLECTED_LOG" 2>/dev/null || true
 
 # 6. Write RESULT_KO.txt BEFORE sync, then flush USB and notify user.
@@ -589,7 +628,11 @@ if [ "$FAIL_COUNT" = 0 ]; then
         exit 1
     fi
     sync
-    ex_toast "수집 완료. USB를 빼고 DANPUNG-STOCK 폴더를 개발자에게 전달하세요."
+    if [ "$EX_PATCHED" -gt 0 ]; then
+        ex_toast "수집 완료. 패치 적용 경로의 파일이 포함됐습니다. USB를 빼고 결과를 확인하세요."
+    else
+        ex_toast "수집 완료. USB를 빼고 DANPUNG-STOCK 폴더를 개발자에게 전달하세요."
+    fi
     exit 0
 fi
 

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.cpc;
 
+import kr.danpung.test.RuntimeFixture;
+
 import java.io.*;
 import java.util.*;
 
@@ -31,6 +33,11 @@ public final class ClimateOwnerFixture {
         if (args.length == 2 && args[0].equals("--only")) run(args[1]);
         else if (args.length == 1) {
             System.load(System.getProperty("test.dcarplay"));
+            // Force the same GPM path as the installed bridge, including its
+            // native deadline calculation before the DCL1 exchange.
+            System.load(System.getProperty("test.daa"));
+            if (!"1".equals(System.getenv("DANPUNG_CP33_LEGACY_CLIMATE")))
+                require(kr.danpung.usbexisting.WirelessPolicy.available(), "native viewport policy");
             exercise(args[0]);
         }
         else run();
@@ -112,7 +119,8 @@ public final class ClimateOwnerFixture {
             File dir = new File(root, mode);
             require(dir.mkdir(), "isolated process data");
             Process p = new ProcessBuilder(new File(System.getProperty("java.home"), "bin/java").getPath(),
-                    "-Dtest.dcarplay=" + System.getProperty("test.dcarplay"), "-Xcheck:jni",
+                    "-Dtest.dcarplay=" + System.getProperty("test.dcarplay"),
+                    "-Dtest.daa=" + System.getProperty("test.daa"), "-Xcheck:jni",
                     "-cp", childCp, ClimateOwnerFixture.class.getName(), mode)
                     .directory(dir).inheritIO().start();
             if (!p.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)) {
@@ -150,12 +158,10 @@ public final class ClimateOwnerFixture {
         fProc.setAccessible(true);
         fCtrl.set(plat, ctrl);
         fProc.set(plat, proc);
-        java.lang.reflect.Method reset = bridge.getDeclaredMethod("resetForTest", platClass);
         java.lang.reflect.Method disabled = bridge.getDeclaredMethod("disabled");
-        reset.setAccessible(true);
         disabled.setAccessible(true);
         // appDirectory() 이전(boot == null) 상태에서 5개 플래그 + dcrash.climate + dcrash.carplay 검사
-        reset.invoke(null, plat);
+        RuntimeFixture.bridge(bridge, plat);
         require(!((Boolean)disabled.invoke(null)).booleanValue(), "DCarPlayBridge clean");
         for (String name : new String[]{"D.off","D.off.safemode","DCore.off","DClimate.off","DCarPlay.off"}) {
             File f = new File(ctrl, name);
@@ -339,9 +345,7 @@ public final class ClimateOwnerFixture {
                 f.setAccessible(true);
                 f.set(platform, kv[1]);
             }
-            java.lang.reflect.Method reset = bridge.getDeclaredMethod("resetForTest", platClass);
-            reset.setAccessible(true);
-            reset.invoke(null, platform);
+            RuntimeFixture.bridge(bridge, platform);
             setField(bridge, "receiverLoaded", Boolean.TRUE);
             setField(bridge, "loaded", Boolean.TRUE);
             setField(bridge, "bound", Boolean.TRUE);
@@ -502,7 +506,11 @@ public final class ClimateOwnerFixture {
                     && peer.isAlive() && !ready.exists() && noLegacy(),
                     "reattach: same rail and worker, no ready marker");
             // GPM은 레일이 열려 있으면 DCL1 시도를 계속한다. 무응답은 null(레일 폐쇄)이 아니라 status 3이다.
-            int[] reply = new GpmHarness(dir).tryExchange();
+            GpmHarness gpm = new GpmHarness(dir);
+            require(kr.danpung.dnative.DAaBridge.projection(214,new int[0],null,350,0)==350
+                    && kr.danpung.dnative.DAaBridge.projection(214,new int[0],null,601,0)==600,
+                    "reattach: native GPM request budgets");
+            int[] reply = gpm.tryExchange();
             require(reply != null && reply.length == AaClimateMap.REPLY_WORDS && reply[0] == 3,
                     "reattach: GPM keeps the rail and reports no answer");
         } finally {
@@ -659,11 +667,6 @@ public final class ClimateOwnerFixture {
     }
 
     static void exercise(String name) throws Exception {
-        if (File.separatorChar == '\\') CpClimateCatalog.hostReplace = (from, to) -> {
-            java.nio.file.Files.move(from.toPath(), to.toPath(),
-                    java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            return true;
-        };
         File dir = new File(".").getCanonicalFile(), boot = new File(dir, "boot_id");
         source(dir,"boot_id","current\n");
         flags(dir, boot);
@@ -675,6 +678,16 @@ public final class ClimateOwnerFixture {
         if ("dcore-late".equals(name)) { exerciseLateDaemon(dir, boot); return; }
         if ("unreachable-reattach".equals(name)) { exerciseUnreachableReattach(dir, boot); return; }
         require("dcore".equals(name), "unknown mode " + name);
+        int fixturePid = android.os.Process.myPid();
+        byte[] exactCaps = CpClimateCatalog.record(fixturePid, 321 | (5 << 22));
+        byte[] exactReady = CpClimateCatalog.record(fixturePid, -1);
+        require(Arrays.equals(exactCaps, ("1 "+fixturePid+" 321 5\n").getBytes("US-ASCII"))
+                && Arrays.equals(exactReady, (fixturePid+"\n").getBytes("US-ASCII")),
+                "native numeric readiness records");
+        File fixture = new File(dir, "test-equipment");
+        require(CpClimateCatalog.publish(dir, fixture.getName(), exactCaps)
+                && CpClimateCatalog.matches(dir, fixture.getName(), exactCaps)
+                && fixture.delete(), "atomic app-private equipment file");
         DanpungClimate.climateOverride = 1;
         android.content.Context context = new android.content.Context();
         android.os.SystemProperties.VALUES.put("persist.danpung.aa.climate", "1");
@@ -718,6 +731,23 @@ public final class ClimateOwnerFixture {
             await(() -> peer.capabilities() == (321 | (5 << 22))
                     && content(ready, pid+"\n") && content(caps, "1 "+pid+" 321 5\n"), "first ANSWERED evt caps + ready");
             require(DanpungClimate.readyCapsMask() == (321 | (5 << 22)), "DCP2 caps mask follows the published caps");
+            int firstMask = 321 | (5 << 22);
+            File temporary = new File(dir, DanpungClimate.READY + ".tmp");
+            synchronized (DanpungClimate.class) {
+                require(ready.delete() && temporary.mkdir(), "simulate a failed ready replacement");
+                require(!DanpungClimate.publishCapabilities(peer, firstMask, firstMask)
+                        && DanpungClimate.readyCapsMask() == -1 && !ready.isFile(),
+                        "lost readiness must not be acknowledged or remain visible");
+                if (temporary.isDirectory()) require(temporary.delete(), "release staging path");
+                require(DanpungClimate.publishCapabilities(peer, firstMask, firstMask)
+                        && content(ready, pid+"\n") && content(caps, "1 "+pid+" 321 5\n"),
+                        "retry readiness with the same capability event");
+                source(dir, DanpungClimate.READY, "9" + pid.substring(1) + "\n");
+                source(dir, CpClimateCatalog.CAPS, "1 "+pid+" 123 5\n");
+                require(DanpungClimate.publishCapabilities(peer, firstMask, firstMask)
+                        && content(ready, pid+"\n") && content(caps, "1 "+pid+" 321 5\n"),
+                        "repair same-length stale process and equipment records");
+            }
             // DCB1 유실 등 status=3 Evt 수신 시 즉시 철회
             wire.frames.add(Wire.unreadySnapshot(0x21, 2));
             await(() -> peer.capabilities() == -1 && !ready.exists() && !caps.exists(),

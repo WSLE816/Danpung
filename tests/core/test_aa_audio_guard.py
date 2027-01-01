@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from build import javac, jdk
+from build import host_library, javac, jdk
 sys.path.insert(0, str(ROOT / "toolchain/chain"))
 import dalvik_verify as dv
 import dex_stages
@@ -27,10 +27,14 @@ class AaAudioGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             javac(["--release", "8", "-encoding", "UTF-8", "-d", folder,
                             ROOT / "src/kr-lanes/DanpungAaAudio.java",
+                            ROOT / "src/kr-lanes/DAaBridge.java",
+                            ROOT / "src/kr-lanes/NativeFiles.java",
+                            ROOT / "tests/lanes/stubs/android/os/SystemProperties.java",
                             ROOT / "tests/lanes/stubs/android/os/SystemClock.java",
                             ROOT / "tests/lanes/stubs/android/util/Log.java",
                             ROOT / "tests/core/HostAaAudioGuardTest.java"], check=True, timeout=30)
-            subprocess.run([jdk("java"), "-cp", folder, "kr.danpung.HostAaAudioGuardTest"],
+            subprocess.run([jdk("java"), "-Xcheck:jni", "-Xverify:all", "-cp", folder,
+                            "kr.danpung.HostAaAudioGuardTest", host_library("d-aa","DAA")],
                            check=True, timeout=10)
 
     def test_only_release_skips_the_redundant_query(self):

@@ -360,9 +360,73 @@ pub(super) fn build(
     .run(mode)
 }
 
+// Only an absolute, unzoned goal supersedes another command. Rows keep
+// execution order (including MAX A/C) and the same op may occur twice.
+pub(super) fn key(op: i32, zone: i32) -> i32 {
+    if (1..=32).contains(&op) && zone == 0 {
+        1_i32.wrapping_shl(op.wrapping_sub(1) as u32)
+    } else {
+        0
+    }
+}
+
+// The JVM owns session/socket identities and its queue monitor. No Java
+// command graph or per-pair JNI calls. The header is [row count, op mask].
+pub(super) fn compact(
+    header: &mut [i32; 2],
+    data: &mut [i32],
+    count: i32,
+    newer: i32,
+) -> Option<i32> {
+    let (rows, _) = data.as_chunks_mut::<4>();
+    if !(0..=SLOTS as i32).contains(&count) {
+        return None;
+    }
+    let changes = rows.get_mut(..count as usize)?;
+    let mut mask = 0;
+    let mut kept = 0usize;
+    for index in 0..changes.len() {
+        let row = *changes.get(index)?;
+        let bit = key(row[0], row[2]);
+        if bit & newer == 0 {
+            mask |= bit;
+            *changes.get_mut(kept)? = row;
+            kept = kept.wrapping_add(1);
+        }
+    }
+    changes.get_mut(kept..)?.fill([0; 4]);
+    *header = [kept as i32, mask];
+    Some(kept as i32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_prunes_only_absolute_operations_while_preserving_order_and_zones() {
+        let mut h = [0; 2];
+        let mut rows = [
+            11, 1, 0, 0, 14, 2, 0, 1, 14, 3, 2, 1, 22, 4, 0, 0, 32, 0, 0, 0,
+        ];
+        let original = rows;
+        assert_eq!(compact(&mut h, &mut rows, 6, -1), None);
+        assert_eq!(rows, original);
+        assert_eq!(compact(&mut h, &mut rows, 5, 0), Some(5));
+        assert_eq!(h, [5, (1 << 10) | (1 << 13) | (1 << 21) | i32::MIN]);
+        assert_eq!(
+            compact(&mut h, &mut rows, 5, key(14, 0) | key(32, 0)),
+            Some(3)
+        );
+        assert_eq!(h, [3, (1 << 10) | (1 << 21)]);
+        assert_eq!(
+            rows,
+            [11, 1, 0, 0, 14, 3, 2, 1, 22, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(compact(&mut h, &mut rows, 3, -1), Some(1));
+        assert_eq!(h, [1, 0]);
+        assert_eq!(key(0, 0) | key(33, 0) | key(22, 1), 0);
+    }
 
     fn goals(rows: &[Row]) -> Vec<Row> {
         let mut w = [0; 26];

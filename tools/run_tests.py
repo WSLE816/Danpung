@@ -34,7 +34,8 @@ SUITES = {
                 "tests/porting/test_dalvik_verify.py", "tests/porting/test_modification_rationale_coverage.py",
                 "tests/porting/test_built_smali_contracts.py", "tests/porting/test_native_fragment_package.py",
                 "tests/porting/test_lp_manifest_symmetry.py", "tests/porting/test_d_native_contract.py"),
-    "extra": ("tests/climate/test_cp_vehicle_demo.py", "tests/core/test_aa_audio_guard.py",
+    "extra": ("tests/wifi/test_map_actions.py", "tests/climate/test_cp_vehicle_demo.py", "tests/climate/test_cp_catalog.py",
+              "tests/core/test_aa_audio_guard.py",
               "tests/core/test_cp_bootstrap_guard.py", "tests/core/test_cp_music_panel.py",
               "tests/core/test_dipo_owner.py", "tests/core/test_vehicle_viewer.py",
               "tests/porting/test_native_dex.py", "tests/porting/test_dex_closure.py",
@@ -65,7 +66,7 @@ TIMING = {"settings": ("tests.core.test_dpctl_parity.DCoreParity.test_ui_state_l
 TOGETHER = ("tests.core.test_dipo_owner",)
 OPUS_SHA256 = "3a80e9cd0341393a71a779bb6454b27b3ff11258e52fbc9e882aa1bf0cc191a4"
 # 볼트에 두는 기기 시험 도구(history/sop/device_tests) 폴더 전체의 지문. 도구를 고치면 이 값도 검토하고 커밋한다.
-DEVICE_TOOL_SHA256 = "b7d77a6e6abce642aa0539f28111a3d9e8b6a2279ae2e14924ee4e757e4f5f4f"
+DEVICE_TOOL_SHA256 = "8371dab9abb6eca81e81fdc5af918a661976a30d104e3a0fa4c0a3c55a9789a1"
 HISTORY_PASSED = b"passed\n"  # 함께 도는 엄격 CP 회귀가 통과했다고 표준 입력으로 알리는 한 줄
 # 뒤로 갈수록 나쁜 결과다. ok와 skip이 아닌 결과는 모두 실패로 본다.
 RANK = ("ok", "skip", "expected-failure", "unexpected-success", "fail", "error")

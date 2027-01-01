@@ -237,11 +237,9 @@ fn cluster(dump: &str) -> Option<String> {
                         "MILE" => 2,
                         _ => -1,
                     };
-                    d10 = n
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|v| v.is_finite() && (0.0..=999999.99).contains(v))
-                        .map_or(-1, |v| (v * 10.) as i32)
+                    d10 = storage::scaled(n, 1_000_000)
+                        .filter(|d| *d <= 999_999_990_000)
+                        .map_or(-1, |d| (d / 100_000) as i32)
                 }
             }
             "BarGraph Level" => bar = number(v, 999),

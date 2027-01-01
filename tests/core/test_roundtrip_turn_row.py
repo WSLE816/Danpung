@@ -16,15 +16,15 @@ public final class TurnRowSeed {
         DanpungLane.root = java.nio.file.Files.createTempDirectory("turn") + "/";
         SystemProperties.set(DanpungLog.KEY, "1");
         DanpungLog.reset();
-        DanpungTurn.resetForTest();
+        kr.danpung.test.RuntimeFixture.resetTurn();
         SystemClock.T = 100000;
         Object manager = new Object();
-        DanpungTurn.in(manager, "%s", 1, 19, -1, -1);
+        DanpungTurn.onGpmTurn(manager, "%s", 1, 19, -1, -1);
         int[][] calls = {{2, 4, 90, 0}, {3, 2, -1, -1}, {2, 4, 90, 0}, {3, 2, -1, -1}};
         SystemClock.T += 20000;
         for (int[] c : calls) {
             SystemClock.T += 400;
-            DanpungTurn.in(manager, "%s", c[0], c[1], c[2], c[3]);
+            DanpungTurn.onGpmTurn(manager, "%s", c[0], c[1], c[2], c[3]);
         }
     }
 }
@@ -37,7 +37,7 @@ ROW = re.compile(r"turn ts=\d+ seq=\d+ b=[PS-] src=[NL] ev=\d+ side=\d+ ang=-?\d
 def rows():
     fixtures = ROOT / "tests/lanes"
     return java_rows("TurnRowSeed", SEED,
-                     [fixtures / "HostNativeRunner.java", fixtures / "HostLaneLibrary.java"], lane_jni=True)
+                     [fixtures / "HostNativeRunner.java", fixtures / "HostLaneLibrary.java", fixtures / "RuntimeFixture.java"], lane_jni=True)
 
 
 def turns(all_rows):

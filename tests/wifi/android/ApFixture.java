@@ -83,7 +83,7 @@ final class ApFixture {
     static void captureAaver(List<String> lines) {
         aaver = lines;
         logging = lines != null;
-        set(AP, "sysPropGet", lines == null ? null : logMethod("logProperty"));
+        set(WirelessPolicy.class, "reader", lines == null ? null : logMethod("logProperty"));
         set(AP, "logInfo", lines == null && builtIn == null ? null : logMethod("logInfo"));
     }
 
@@ -111,17 +111,14 @@ final class ApFixture {
                 }
             }
             set(AP, "pendingWake", null);
-            for (String key : new String[]{"ppRequestSeq", "dipoRequestSeq", "gpmRequestSeq"})
-                set(AP, key, (Long) get(AP, key) + 1L);
+            set(AP,"gpmRequestSeq",(Long)get(AP,"gpmRequestSeq")+1L);
             stockHooks(PP, DIPO, CONTEXT);
             set(AP, "ppSwitchResolved", false);
             for (String key : new String[]{"ppSwitchClass", "ppAttachDevices", "ppDetachDevices", "ppNameMethod"})
                 set(AP, key, null);
             captureAaver(null);
             captureBuiltIn(null);
-            set(AP, "builtInFixes", 0);
-            set(AP, "builtInFixAt", 0L);
-            set(AP, "builtInSkipLoggedAt", -1L);
+            java.util.Arrays.fill((int[])get(AP,"BUILTIN"),0);
             synchronized (get(AP, "AAVER_LOCK")) { set(AP, "aaverSeq", 0); }
         }
     }

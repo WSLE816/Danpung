@@ -1,5 +1,7 @@
 package kr.danpung;
 
+import kr.danpung.test.RuntimeFixture;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -38,7 +40,7 @@ public final class HostCpStandardTest {
         final Route route = new Route();
         final Maneuver maneuver = new Maneuver();
         Fixture(int type, int driving, int junction) {
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpDistances();
             maneuver.DM = type; maneuver.DR = driving; maneuver.DS = junction;
             LinkedHashMap<Integer, Maneuver> one = new LinkedHashMap<Integer, Maneuver>();
             one.put(Integer.valueOf(7), maneuver); owner.Am.put(Integer.valueOf(1), one);
@@ -80,12 +82,29 @@ public final class HostCpStandardTest {
             Fixture f=new Fixture(type,driving,0);f.distance(54);f.angle(driving==0?-180:180);
             check("zero-icon-uturn-"+type+"-"+driving,f.projection(0)==(driving==0?72:73));
         }
+        // Next-list and HUD preview icons are distinct from native main
+        // display types. Keep side-dependent and explicit-zero vectors.
+        for (int[] row : new int[][]{{5,65},{9,86},{51,86},{52,71},{53,66},{22,82},{23,81},
+                {12,112},{24,114},{25,113},{47,69},{48,68},{49,71},{50,66}}) {
+            check("preview maneuver "+row[0],kr.danpung.usbexisting.WirelessPolicy.decide(
+                    894,row[0],0,0,0,0,64)==row[1]);
+        }
+        Fixture ramp = new Fixture(51,0,0);
+        check("HUD preview binds a real maneuver",DanpungCpTurn.aheadIcon(ramp.owner,ramp.maneuver,64)==86);
+        check("HUD preview keeps supplied icon",DanpungCpTurn.aheadIcon(ramp.owner,ramp.maneuver,67)==67);
+        check("HUD preview ignores missing metadata",DanpungCpTurn.aheadIcon(ramp.owner,null,64)==64);
+        Fixture circle = new Fixture(7,1,1);
+        check("no guessed clockwise exit",DanpungCpTurn.aheadIcon(circle.owner,circle.maneuver,64)==64);
+        circle.angle(0);
+        check("explicit zero clockwise exit",DanpungCpTurn.aheadIcon(circle.owner,circle.maneuver,64)==192);
+        circle.maneuver.DU=90;
+        check("inconsistent exit not trusted",DanpungCpTurn.aheadIcon(circle.owner,circle.maneuver,64)==64);
         int[][] round={{0,96},{22,96},{23,97},{30,97},{45,97},{60,97},{67,97},{68,99},
             {90,99},{120,100},{135,100},{180,102},{225,104},{-90,105},{-45,107},{-22,96}};
         for(int driving:new int[]{0,1})for(int[] row:round) {
             Fixture f=new Fixture(31,driving,1);f.distance(54);f.angle(row[0]);
             int icon=f.projection(0);
-            check("zero-icon-round-symbol-"+driving+"-"+row[0],icon==row[1]);
+            check("zero-icon-round-symbol-"+driving+"-"+row[0],icon==row[1]+96*driving);
             expect("zero-icon-round-main-keeps-raw-"+driving+"-"+row[0],f.format(icon),driving==0?32:33,
                     ((row[0]%360)+360)%360,10,0);
         }
@@ -278,7 +297,7 @@ public final class HostCpStandardTest {
         try {
             for (int round = 0; round <= 1; round++) {
                 android.os.SystemProperties.P.put(DanpungStandard.ROUND_KEY, round);
-                DanpungStandard.resetWindow();
+                RuntimeFixture.resetWindow();
                 String r = "km-round" + round + "-";
                 mainKm(r + "1000m", 1000f, 0, 1.0f, 1);
                 mainKm(r + "1.0km", 1.0f, 1, 1.0f, 1);
@@ -301,14 +320,14 @@ public final class HostCpStandardTest {
                 check(r + "nan-keeps", Float.isNaN(nan[0]) && (int) nan[1] == 0);
             }
             android.os.SystemProperties.P.put(DanpungStandard.ROUND_KEY, 0);
-            DanpungStandard.resetWindow();
+            RuntimeFixture.resetWindow();
             mainKm("km-off-999m-raw", 999f, 0, 999f, 0);
             mainKm("km-off-999.9m-capped", 999.9f, 0, 999f, 0);
             mainKm("km-off-960m-raw", 960f, 0, 960f, 0);
             mainKm("km-off-264.5m-raw", 264.5f, 0, 264.5f, 0);
             mainKm("km-off-0.8km-raw", 0.8f, 1, 0.8f, 1);
             android.os.SystemProperties.P.put(DanpungStandard.ROUND_KEY, 1);
-            DanpungStandard.resetWindow();
+            RuntimeFixture.resetWindow();
             mainKm("km-on-264m-10m-step", 264f, 0, 260f, 0);
             mainKm("km-on-550m-100m-step", 550f, 0, 600f, 0);
             mainKm("km-on-960m-stock-1.0km", 960f, 0, 1.0f, 1);
@@ -328,7 +347,7 @@ public final class HostCpStandardTest {
         } finally {
             if (savedRound == null) android.os.SystemProperties.P.remove(DanpungStandard.ROUND_KEY);
             else android.os.SystemProperties.P.put(DanpungStandard.ROUND_KEY, savedRound);
-            DanpungStandard.resetWindow();
+            RuntimeFixture.resetWindow();
             android.os.SystemClock.T = savedT;
         }
     }
@@ -434,10 +453,49 @@ public final class HostCpStandardTest {
         check("nonzero-original-icon-needs-no-reflection",DanpungCpStandard.projection(null,null,null,67)==67);
     }
 
+    static void compactCpRoundabout() {
+        java.util.Map<String,String> props=android.os.SystemProperties.S;
+        java.util.Map<String,String> saved=new java.util.HashMap<String,String>(props);
+        try {
+            window(350);
+            props.put("ro.build.product","DEPEHEV.KOR.0000.V040.001.261103");
+            props.put("ro.mobis.onebindir","/system/onebin/depehev_kr/");
+            props.remove("ro.mobis.targetdir");
+            Fixture a=new Fixture(31,0,1);a.angle(-30);a.distance(210);
+            expect("cp-de-round-330-210",a.format(107),107,0,60,65535);
+            Fixture b=new Fixture(31,0,1);b.angle(120);b.distance(400);
+            expect("cp-de-round-120-400",b.format(100),100,0,0,65535);
+            b.distance(300);
+            expect("cp-de-round-120-300",b.format(100),100,0,80,65535);
+            b.distance(280);
+            expect("cp-de-round-120-280",b.format(100),100,0,80,65535);
+            expect("cp-de-replay-120",DanpungCpStandard.display(7,32,120,100,0,280),100,0,80,65535);
+            expect("cp-de-conflicting-symbol",b.format(107),32,120,80,0);
+            expect("cp-de-same-geometry",DanpungCpStandard.nativeTurn(31,0,1,120,true,1),32,120);
+            Fixture c=new Fixture(6,0,1);c.distance(210);
+            unknown("cp-de-absent-angle",c.format(65));
+            c.angle(0);
+            expect("cp-de-explicit-straight",c.format(96),32,0,60,0);
+            c.angle(90);
+            expect("cp-de-right-angle",c.format(99),32,90,60,0);
+            c=new Fixture(31,1,1);c.distance(210);c.angle(120);
+            expect("cp-de-clockwise",c.format(100),33,120,60,0);
+            b=new Fixture(31,0,1);b.angle(120);b.distance(280);
+            props.put("ro.mobis.targetdir","neev_kr");
+            expect("cp-de-mixed-identity",b.format(100),32,120,80,0);
+            props.remove("ro.mobis.targetdir");
+            props.put("ro.build.product","NEEV.KOR.0000.V040.001.261103");
+            expect("cp-other-vehicle-unchanged",b.format(100),32,120,80,0);
+        } finally {
+            props.clear();props.putAll(saved);
+            window(null);
+        }
+    }
+
     static void window(Integer meters) {
         android.os.SystemProperties.P.remove(DanpungStandard.AR_KEY);
         if(meters!=null)android.os.SystemProperties.P.put(DanpungStandard.AR_KEY,meters);
-        DanpungStandard.resetWindow();
+        RuntimeFixture.resetWindow();
     }
 
     /** The CP path reads the same window; exact raw meters decide, not the display text. */
@@ -469,21 +527,50 @@ public final class HostCpStandardTest {
         final java.util.ArrayList<int[]> clu14 = new java.util.ArrayList<int[]>();
         final java.util.ArrayList<int[]> remainCalls = new java.util.ArrayList<int[]>();
         final java.util.ArrayList<int[]> hudDistances = new java.util.ArrayList<int[]>();
+        Runnable duringHudDistance, duringRemain;
         public void updateTBTSubInfo2C(int a, int b, int c, int d, int e, int f, int g, int h, int i) {
+            Runnable next=duringHudDistance;
+            duringHudDistance=null;
+            if (next!=null) next.run();
             hudDistances.add(new int[]{a, b, c, d, e, f, g, h, i});
         }
         final java.util.ArrayList<byte[]> ahead = new java.util.ArrayList<byte[]>();
-        public void updateTPTurnListNew(byte[] frame) { ahead.add(frame.clone()); }
+        Runnable duringList;
+        public void updateTPTurnListNew(byte[] frame) {
+            ahead.add(frame.clone());
+            Runnable next=duringList;
+            duringList=null;
+            if(next!=null)next.run();
+        }
         boolean failLane;
+        Runnable duringMain;
+        Runnable duringLane;
         public void updateLaneInfo(byte[] frame) {
             if (failLane) throw new RuntimeException("synthetic cluster failure");
             laneFrames.add(frame.clone());
+            Runnable flip = duringLane;
+            duringLane = null;
+            if (flip != null) flip.run();
         }
-        public void updateCluDataNew_14(int a, int b, int c, int d, int e) { clu14.add(new int[]{a, b, c, d, e}); }
-        public void updateRemainDis(int a, int b, int c, int d) { remainCalls.add(new int[]{a, b, c, d}); }
+        Runnable duringPicture;
+        public void updateCluDataNew_14(int a, int b, int c, int d, int e) {
+            clu14.add(new int[]{a, b, c, d, e});
+            Runnable pending = duringPicture;
+            duringPicture = null;
+            if (pending != null) pending.run();
+        }
+        public void updateRemainDis(int a, int b, int c, int d) {
+            remainCalls.add(new int[]{a,b,c,d});
+            Runnable hook=duringRemain;
+            duringRemain=null;
+            if(hook!=null)hook.run();
+        }
         final java.util.ArrayList<float[]> tbt = new java.util.ArrayList<float[]>();
         public void updateTBTInfo(int a, int b, float c, float d, int e, int f, int g, int h, int i) {
             tbt.add(new float[]{a, b, c, d, e, f, g, h, i});
+            Runnable r = duringMain;
+            duringMain = null;
+            if(r != null) r.run();
         }
         public void updateTBTSubInfo(float a, int b, int c, int d, int e, int f, int g, float h, int i, int j) {}
     }
@@ -515,7 +602,13 @@ public final class HostCpStandardTest {
     static final class FakeGroup {
         final FakeItem[] items;
         FakeGroup(FakeItem... items) { this.items = items; }
-        public int getItemCnt() { return items.length; }
+        Runnable duringRead;
+        public int getItemCnt() {
+            Runnable pending = duringRead;
+            duringRead = null;
+            if (pending != null) pending.run();
+            return items.length;
+        }
         public Object getObjItem(int i) { return items[i]; }
     }
     static final class FakeMsg {
@@ -545,12 +638,12 @@ public final class HostCpStandardTest {
     static void reviewLaneAndJunctionFixes() {
         // #33 & C2-14: Shared angle sign normalization (-315 == +45 right, +315 == -45 left; absent/0 => 0; +-180/out-of-range => ANGLE_INVALID)
         check("#33/C2-14 signedAngle & angleSign wrap -315/+45 right, +315/-45 left, 0/absent=0, +-180/out-of-range=ANGLE_INVALID",
-                DanpungCpStandard.angleSign(-315, true) == 1 && DanpungCpStandard.angleSign(45, true) == 1
-                && DanpungCpStandard.angleSign(315, true) == -1 && DanpungCpStandard.angleSign(-45, true) == -1
-                && DanpungCpStandard.angleSign(0, true) == 0 && DanpungCpStandard.angleSign(45, false) == 0
-                && DanpungCpStandard.angleSign(180, true) == DanpungCpStandard.ANGLE_INVALID
-                && DanpungCpStandard.angleSign(-180, true) == DanpungCpStandard.ANGLE_INVALID
-                && DanpungCpStandard.angleSign(500, true) == DanpungCpStandard.ANGLE_INVALID);
+                CpRouteProbe.angleSign(-315, true) == 1 && CpRouteProbe.angleSign(45, true) == 1
+                && CpRouteProbe.angleSign(315, true) == -1 && CpRouteProbe.angleSign(-45, true) == -1
+                && CpRouteProbe.angleSign(0, true) == 0 && CpRouteProbe.angleSign(45, false) == 0
+                && CpRouteProbe.angleSign(180, true) == DanpungCpStandard.ANGLE_INVALID
+                && CpRouteProbe.angleSign(-180, true) == DanpungCpStandard.ANGLE_INVALID
+                && CpRouteProbe.angleSign(500, true) == DanpungCpStandard.ANGLE_INVALID);
         int[] r1 = DanpungLane.cpLane(new int[]{1, 0, 0, 0}, new int[]{0}, null, 1);
         int[] r2 = DanpungLane.cpLane(new int[]{1, 0, 0, 0}, new int[]{0}, null, 1);
         int[] r3 = DanpungLane.cpLane(new int[]{1, 0, 0, 0}, null, new int[]{45}, 2);
@@ -560,15 +653,15 @@ public final class HostCpStandardTest {
         int[] threeLaneLeftExit = new int[]{3, 0,
                 l1[0], l1[1], l1[2], l1[3], r1[0], r1[1], r1[2], r1[3], r2[0], r2[1], r2[2], r2[3]};
         check("#33 generic OffRamp(8) next follows rightExit ONLY with normalized right sign (+1), never on left/absent/0/180",
-                DanpungJunction.select(23, 8, 1, threeLaneRightExit)[0] == RIGHT_ONE_NEXT[0]
-                && DanpungJunction.select(23, 8, -1, threeLaneRightExit)[0] == RIGHT_ONE[0]
-                && DanpungJunction.select(23, 8, 0, threeLaneRightExit)[0] == RIGHT_ONE[0]
-                && DanpungJunction.select(23, 23, 0, threeLaneRightExit)[0] == RIGHT_ONE_NEXT[0]);
+                JunctionProbe.select(23, 8, 1, threeLaneRightExit)[0] == RIGHT_ONE_NEXT[0]
+                && JunctionProbe.select(23, 8, -1, threeLaneRightExit)[0] == RIGHT_ONE[0]
+                && JunctionProbe.select(23, 8, 0, threeLaneRightExit)[0] == RIGHT_ONE[0]
+                && JunctionProbe.select(23, 23, 0, threeLaneRightExit)[0] == RIGHT_ONE_NEXT[0]);
 
         // #34: Distance decrease 30m -> 29m keeps latch; same (comp, index) semantic change re-evaluates immediately
-        DanpungCpStandard.resetForTest();
-        DanpungJunction.resetForTest();
-        DanpungCpLaneSet.resetForTest();
+        RuntimeFixture.resetCpDistances();
+        JunctionProbe.resetForTest();
+        RuntimeFixture.resetCpLanes();
         window(350);
         FakeCluster clu = new FakeCluster();
         LaneOwner lo = new LaneOwner();
@@ -581,40 +674,199 @@ public final class HostCpStandardTest {
         map.put(Integer.valueOf(0), m0);
         map.put(Integer.valueOf(1), m1);
         lo.Am.put(Integer.valueOf(1), map);
-        DanpungJunction.useSetForTest = true;
-        DanpungJunction.setForTest = threeLaneRightExit;
+
+        JunctionProbe.rows = threeLaneRightExit;
         DanpungJunction.context(lo, Integer.valueOf(1), jr); // session clear
         int baseCalls = clu.clu14.size();
         jr.ba = 30; DanpungCpStandard.rawDistance(jr, 30);
-        DanpungJunction.route(lo);
+        JunctionProbe.route(lo);
         boolean sentRightNext = clu.clu14.size() == baseCalls + 1
                 && clu.clu14.get(baseCalls)[0] == RIGHT_ONE_NEXT[0];
         // Drop to 29m with same maneuver semantics -> stays latched (0 premature clear / 0 re-post)
         jr.ba = 29; DanpungCpStandard.rawDistance(jr, 29);
-        DanpungJunction.route(lo);
+        JunctionProbe.route(lo);
         boolean latchedAt29 = clu.clu14.size() == baseCalls + 1;
         // Now mutate maneuver semantics in-place on the SAME (comp=1, index=0): next angle flips to +315 (-45 left)
         jr.ba = 100; DanpungCpStandard.rawDistance(jr, 100);
         m1.DU = 315; DanpungCpStandard.rawAngle(m1, 315);
-        DanpungJunction.route(lo);
+        JunctionProbe.route(lo);
         boolean updatedOnNextAngle = clu.clu14.size() == baseCalls + 3
                 && clu.clu14.get(baseCalls + 1)[0] == DanpungJunction.NONE
                 && clu.clu14.get(baseCalls + 2)[0] == RIGHT_ONE[0];
         // Mutate same (comp=1, index=0) from right exit (23) to left exit (22) with left-exit lanes -> replaces image
         m0.DM = 22;
-        DanpungJunction.setForTest = threeLaneLeftExit;
-        DanpungJunction.route(lo);
+        JunctionProbe.rows = threeLaneLeftExit;
+        JunctionProbe.route(lo);
         boolean updatedOnTypeSwap = clu.clu14.size() == baseCalls + 5
                 && clu.clu14.get(baseCalls + 3)[0] == DanpungJunction.NONE
                 && clu.clu14.get(baseCalls + 4)[0] == LEFT_ONE[0];
-        DanpungJunction.useSetForTest = false;
+
         check("#33/#34 junction uses normalized -315/+315 next angle, keeps 30m->29m latch, re-evaluates same-key semantic changes",
                 sentRightNext && latchedAt29 && updatedOnNextAngle && updatedOnTypeSwap);
 
+        // A blank, nT, disconnect or a newer maneuver can arrive between
+        // the clear and the second call of a picture replacement.
+        for (final int cause : new int[]{0,1,2,3,4,5}) {
+            JunctionProbe.resetForTest();
+            final FakeCluster cluster = new FakeCluster();
+            final LaneOwner active = new LaneOwner();
+            active.Ak = cluster; active.Am.put(1,map);
+            m0.DM = 23;
+
+            JunctionProbe.rows = threeLaneRightExit;
+            DanpungJunction.context(active,1,jr);
+            JunctionProbe.route(active);
+            int initial = cluster.clu14.size();
+            check("junction fixture active "+cause,initial==2 && cluster.clu14.get(initial-1)[0]==RIGHT_ONE[0]);
+            if (cause == 4) {
+                LaneOwner previous = new LaneOwner();
+                previous.Ak = cluster;
+                DanpungJunction.blank(previous);
+                DanpungJunction.reset(previous);
+                check("unrelated owner cannot release exit",cluster.clu14.size()==initial);
+            } else if (cause == 5) {
+                DanpungJunction.blank(active);
+                JunctionProbe.route(active);
+                check("late lanes cannot reopen blanked exit",cluster.clu14.size()==initial+1
+                        && cluster.clu14.get(initial)[0]==DanpungJunction.NONE);
+            } else {
+                cluster.duringPicture = new Runnable() {
+                    public void run() {
+                        if (cause==0) DanpungJunction.blank(active);
+                        if (cause==1) DanpungJunction.reset(active);
+                        if (cause==2) DanpungJunction.sessionEnd();
+                        if (cause==3) {
+                            m0.DM=23;
+                            JunctionProbe.rows=threeLaneRightExit;
+                            JunctionProbe.route(active);
+                        }
+                    }
+                };
+                m0.DM = 22;
+                JunctionProbe.rows = threeLaneLeftExit;
+                JunctionProbe.route(active);
+                int last=cluster.clu14.size()-1;
+                boolean wrong=false;
+                for (int i=initial; i<=last; ++i) if (cluster.clu14.get(i)[0]==LEFT_ONE[0]) wrong=true;
+                check("replaced junction clear prevents stale left "+cause,!wrong && last>=initial
+                        && cluster.clu14.get(last)[0]==(cause==3 ? RIGHT_ONE[0] : DanpungJunction.NONE));
+            }
+        }
+        JunctionProbe.resetForTest();
+        // Projection ownership, not just the numeric route index, scopes a lane set.
+        for (final int boundary : new int[]{0,1,2,3,4,5}) {
+            RuntimeFixture.resetCpLanes();
+            JunctionProbe.resetForTest();
+            RuntimeFixture.resetGuide();
+            DanpungCpTurn.sessionCreated();
+            final FakeCluster screen = new FakeCluster();
+            final LaneOwner car = new LaneOwner();
+            car.Ak = screen;
+            FakeGroup rows = new FakeGroup(new FakeItem(1, new byte[]{0}),
+                    new FakeItem(2, laneBlob(2, 0, 45)));
+            if (boundary == 1) DanpungCpTurn.guidanceMode(NavigationMode.DISABLE);
+            if (boundary == 2) rows.duringRead = new Runnable() {
+                public void run() { DanpungCpTurn.sessionCreated(); }
+            };
+            int[] raw = new int[8];
+            if (boundary == 4) DanpungCpLaneSet.route(car,routeMsg(1,0,2,1));
+            DanpungCpLaneSet.collect(rows,raw,new int[8],new int[8],new int[8]);
+            if (boundary == 0 || boundary == 4) DanpungCpTurn.sessionCreated();
+            if (boundary == 1) DanpungCpTurn.guidanceMode(NavigationMode.ENABLE);
+            if (boundary == 3) {
+                DanpungCpTurn.guidanceMode(NavigationMode.DISABLE);
+                DanpungCpTurn.guidanceMode(NavigationMode.ENABLE);
+            }
+            if (boundary == 4) {
+                check("old prepared array cannot cross sessions",!DanpungCpLaneSet.allowApply(null,raw,screen,-1)
+                        && DanpungCpLaneSet.shownSet(null)==null);
+            }
+            if (boundary == 5) {
+                DanpungCpLaneSet.route(car,new FakeMsg(new FakeGroup(new FakeItem(16,0),new FakeItem(18,1))));
+            } else DanpungCpLaneSet.route(car,routeMsg(1,0,2,1));
+            check("lane scope boundary=" + boundary, screen.laneFrames.isEmpty() && DanpungCpLaneSet.shownSet(null)==null);
+            if (boundary != 5) DanpungCpLaneSet.collect(rows,null,null,null,null);
+            DanpungCpLaneSet.route(car,routeMsg(1,0,2,1));
+            check("fresh data survives boundary=" + boundary, screen.laneFrames.size()==1 && screen.laneFrames.get(0)[1]==1);
+        }
+
+        // The OEM Type-13 branch bypasses collect(). Only a live route can
+        // publish; a successful write also owes one blank on hide.
+        {
+            RuntimeFixture.resetCpLanes();
+            JunctionProbe.resetForTest();
+            RuntimeFixture.resetGuide();
+            LaneOwner phone = new LaneOwner();
+            FakeCluster panel = new FakeCluster();
+            phone.Ak = panel;
+            Object group = new Object[1];
+            int[] row = new int[8];
+            check("direct cannot publish before first route",!DanpungCpLaneSet.allowApply(group,row,panel,-1));
+            DanpungCpLaneSet.route(phone, routeMsg(1,0,3,1));
+            check("direct cannot target different cluster",!DanpungCpLaneSet.allowApply(group,row,new FakeCluster(),-1));
+            check("direct authorized once",DanpungCpLaneSet.allowApply(group,row,panel,-1)
+                    && DanpungCpLaneSet.allowApply(group,row,panel,1));
+            byte[] raw = new byte[81];
+            raw[0]=(byte)241;
+            raw[1]=1;
+            raw[19]=2;
+            DanpungCpLaneSet.finishApply(group,row,panel,raw);
+            DanpungCpLaneSet.route(phone, routeMsg(1,0,3,0));
+            DanpungCpLaneSet.route(phone, routeMsg(1,0,3,0));
+            check("direct successful write owes one blank",panel.laneFrames.size()==1 && panel.laneFrames.get(0)[1]==0);
+            check("direct cannot present hidden set",!DanpungCpLaneSet.allowApply(group,row,panel,-1));
+            DanpungCpLaneSet.route(phone, routeMsg(1,1,3,1));
+            check("direct prepare before route-end",DanpungCpLaneSet.allowApply(group,row,panel,-1));
+            DanpungCpLaneSet.route(phone, routeMsg(0,1,3,1));
+            check("direct in-flight invalidated",!DanpungCpLaneSet.allowApply(group,row,panel,1));
+            check("direct late ignored",!DanpungCpLaneSet.allowApply(group,row,panel,-1));
+        }
+
+        // A route end can omit shown/current. A delayed lane group is not
+        // evidence for the next trip, even when it reuses the same index.
+        for (int mode = 0; mode < 3; ++mode) {
+            RuntimeFixture.resetCpLanes();
+            JunctionProbe.resetForTest();
+            RuntimeFixture.resetGuide();
+            FakeCluster panel = new FakeCluster();
+            LaneOwner phone = new LaneOwner();
+            phone.Ak = panel;
+            FakeGroup rows = new FakeGroup(new FakeItem(1, new byte[]{0}),
+                    new FakeItem(2, laneBlob(1, 0, Integer.MIN_VALUE)),
+                    new FakeItem(2, laneBlob(2, 0, 45)));
+            DanpungCpLaneSet.collect(rows, null, null, null, null);
+            DanpungCpLaneSet.route(phone, routeMsg(1, 0, 2, 1));
+            check("first-ever route consumes prefetched group",panel.laneFrames.size()==1 && panel.laneFrames.get(0)[1]==2);
+            FakeMsg stop = new FakeMsg(new FakeGroup(new FakeItem(1,0)));
+            DanpungCpLaneSet.route(phone, stop);
+            DanpungCpLaneSet.route(phone, stop);
+            check("route end sends one blank despite omitted shown",
+                    panel.laneFrames.size()==2 && panel.laneFrames.get(1)[1]==0 && DanpungCpLaneSet.shownSet(null)==null);
+            if (mode == 0) {
+                DanpungCpLaneSet.collect(rows, null, null, null, null);
+                DanpungCpLaneSet.route(phone, routeMsg(1, 0, 2, 1));
+            } else if (mode == 1) {
+                FakeMsg active = new FakeMsg(new FakeGroup(new FakeItem(1,1)));
+                DanpungCpLaneSet.route(phone, active);
+                DanpungCpLaneSet.collect(rows, null, null, null, null);
+                DanpungCpLaneSet.route(phone, active);
+            } else {
+                DanpungCpLaneSet.collect(rows, null, null, null, null);
+                DanpungCpLaneSet.route(phone, new FakeMsg(new FakeGroup(new FakeItem(16,0), new FakeItem(18,1))));
+                DanpungCpLaneSet.route(phone, routeMsg(1, 0, 2, 1));
+            }
+            check("end fence rejects stale lanes and selectors mode=" + mode + " tx=" + panel.laneFrames.size(),
+                    panel.laneFrames.size()==2 && DanpungCpLaneSet.shownSet(null)==null);
+            DanpungCpLaneSet.collect(rows, null, null, null, null);
+            DanpungCpLaneSet.route(phone, routeMsg(1, 0, 2, 1));
+            check("new active route accepts fresh lanes mode=" + mode,
+                    panel.laneFrames.size()==3 && panel.laneFrames.get(2)[1]==2 && DanpungCpLaneSet.shownSet(null)!=null);
+        }
+
         // #8: DanpungCpLaneSet pending blank recovery on cluster==null & owner-takeover cancellation
-        DanpungCpLaneSet.resetForTest();
-        DanpungJunction.resetForTest();
-        DanpungGuide.resetForTest();
+        RuntimeFixture.resetCpLanes();
+        JunctionProbe.resetForTest();
+        RuntimeFixture.resetGuide();
         FakeCluster clu8 = new FakeCluster();
         LaneOwner owner1 = new LaneOwner();
         owner1.Ak = clu8;
@@ -624,11 +876,11 @@ public final class HostCpStandardTest {
         DanpungCpLaneSet.collect(laneGrp, null, null, null, null);
         DanpungCpLaneSet.route(owner1, routeMsg(1, 0, 2, 1));
         boolean sentInitial = clu8.laneFrames.size() == 1 && (clu8.laneFrames.get(0)[1] & 0xff) == 2
-                && DanpungCpLaneSet.shownSet() != null;
+                && DanpungCpLaneSet.shownSet(null) != null;
         // Clear while cluster is null -> logical shownSet() clears immediately, physical blank waits
         owner1.Ak = null;
         DanpungCpLaneSet.route(owner1, routeMsg(1, 0, 2, 0));
-        boolean logicalClearedNoSend = DanpungCpLaneSet.shownSet() == null && clu8.laneFrames.size() == 1;
+        boolean logicalClearedNoSend = DanpungCpLaneSet.shownSet(null) == null && clu8.laneFrames.size() == 1;
         // Cluster returns on unchanged 0x5201 -> physical blank is delivered ONCE
         owner1.Ak = clu8;
         DanpungCpLaneSet.route(owner1, routeMsg(1, 0, 2, 0));
@@ -649,9 +901,9 @@ public final class HostCpStandardTest {
         boolean noStaleBlankOnTakeover = cluOwner2.laneFrames.isEmpty() && clu8.laneFrames.size() == beforeTakeover;
         check("#8 CpLaneSet clears logical state immediately, retries blank after null cluster once, cancels on owner takeover",
                 sentInitial && logicalClearedNoSend && deliveredOnce && noDuplicate && noStaleBlankOnTakeover);
-        DanpungCpLaneSet.resetForTest();
-        DanpungJunction.resetForTest();
-        DanpungGuide.resetForTest();
+        RuntimeFixture.resetCpLanes();
+        JunctionProbe.resetForTest();
+        RuntimeFixture.resetGuide();
     }
 
     static void cycle1LaneAndJunctionFixes() {
@@ -666,11 +918,401 @@ public final class HostCpStandardTest {
                     new FakeItem(2, laneBlob(1, 0, Integer.MIN_VALUE)),
                     new FakeItem(2, laneBlob(2, 0, -45)));
 
+            for(final int fault:new int[]{0,1,2,3}) {
+                RuntimeFixture.resetGuide();
+                android.os.SystemProperties.S.clear();
+                android.os.SystemProperties.P.clear();
+                android.os.SystemClock.T=10000;
+                final DanpungGuide.Label label=DanpungGuide.AA.label;
+                final FakeCluster first=new FakeCluster(), second=new FakeCluster();
+                if(fault==3) DanpungGuide.label(label,first,80,"aa");
+                first.duringRemain=new Runnable(){public void run(){
+                    if(fault==0) DanpungGuide.labelOff(label,first,"aa");
+                    if(fault==1 || fault==3) DanpungGuide.label(label,second,71,"aa");
+                    if(fault==2) DanpungGuide.releaseLabel(label);
+                }};
+                boolean failed=false;
+                try {
+                    if(fault==3) DanpungGuide.labelOff(label,first,"aa",true);
+                    else DanpungGuide.label(label,first,90,"aa");
+                } catch(Throwable stale) {failed=true;}
+                check("nested distance returned safely "+fault,!failed && first.duringRemain==null);
+                if(fault==1||fault==3) {
+                    check("new target owns label "+fault,label.on && label.last!=null && label.last[0]==71
+                            && label.lastCluster==second && second.remainCalls.size()==1);
+                } else {
+                    check("retire after nested distance "+fault,!label.on && label.last==null);
+                }
+                check("no stale physical distance replay "+fault,first.remainCalls.size()==(fault==0||fault==3?2:1));
+                if(fault==0)check("off after suspended write",first.remainCalls.size()==2&&
+                        java.util.Arrays.equals(first.remainCalls.get(1),DanpungGuide.OFF));
+            }
+
+            // Expiring an old distance calls OEM code. A fresh guide delivered
+            // from there must survive the remainder of the old heartbeat.
+            for(final boolean swap:new boolean[]{false,true}) {
+                RuntimeFixture.resetGuide();
+                android.os.SystemProperties.S.clear();
+                android.os.SystemProperties.P.clear();
+                android.os.SystemClock.T=10000L;
+                final FakeCluster old=new FakeCluster(), current=swap?new FakeCluster():old;
+                DanpungGuide.rich(old,2,1,2,80);
+                DanpungGuide.recordLaneOutput(DanpungGuide.AA,old,2);
+                check("guide initial distance",DanpungGuide.AA.label.on);
+                old.duringRemain=new Runnable(){public void run(){
+                    DanpungGuide.rich(current,3,1,2,222);
+                    DanpungGuide.recordLaneOutput(DanpungGuide.AA,current,3);
+                }};
+                android.os.SystemClock.T=70001L;
+                DanpungGuide.beat();
+                check("old timeout exercised "+swap,old.duringRemain==null);
+                check("fresh guide survives old heartbeat "+swap,DanpungGuide.AA.live()==1
+                        && DanpungGuide.AA.lanes()==3 && DanpungGuide.AA.shown()
+                        && DanpungGuide.time(DanpungGuide.AA.wire,8)==70001L && DanpungGuide.AA.cluster==current
+                        && DanpungGuide.AA.label.on);
+            }
+            RuntimeFixture.resetGuide();
+            android.os.SystemProperties.S.clear();
+            android.os.SystemClock.T=10000L;
+
+            // An AA takeover can complete inside the CP list resend.
+            for(final boolean takeover:new boolean[]{false,true}) {
+                RuntimeFixture.resetGuide();
+                RuntimeFixture.resetMain();
+                android.os.SystemProperties.S.clear();
+                android.os.SystemClock.T=18000;
+                final FakeCluster old=new FakeCluster(), next=new FakeCluster();
+                DanpungGuide.tbt(DanpungGuide.CP,old,67,300,0);
+                DanpungGuide.recordLaneOutput(DanpungGuide.CP,old,2);
+                DanpungMainOwner.sent(2);
+                byte[] f2={(byte)242,1,67,0,0};
+                DanpungResend.f2Cp(f2);
+                DanpungResend.returnedCp(old,f2);
+                byte[] lanes=new byte[81];
+                lanes[0]=(byte)241;lanes[1]=2;
+                DanpungResend.lane(DanpungGuide.CP,old,lanes);
+                old.duringList=new Runnable(){public void run(){
+                    if(takeover) {
+                        DanpungGuide.aaTbt(next,66,100,0);
+                        DanpungGuide.recordLaneOutput(DanpungGuide.AA,next,3);
+                        DanpungMainOwner.sent(1);
+                    }
+                }};
+                android.os.SystemClock.T+=2100L;
+                DanpungResend.tick(android.os.SystemClock.T);
+                check("old tick attempted CP list "+takeover,old.duringList==null && old.ahead.size()==1);
+                check("old tick rechecks after CP list "+takeover,old.laneFrames.size()==(takeover?0:1)
+                        && (!takeover || DanpungMainOwner.ownsActive(1)));
+            }
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetMain();
+            android.os.SystemProperties.S.clear();
+            android.os.SystemClock.T=10000L;
+
+            // A pre-call F2 hook cannot arm a refresh on an exception,
+            // after the other cluster wins, or after the session retired.
+            for(int event=0; event<6; event++) {
+                RuntimeFixture.resetGuide();
+                FakeCluster cluster=new FakeCluster();
+                DanpungGuide.tbt(DanpungGuide.CP,cluster,67,40,0);
+                byte[] list={(byte)242,1,67,0,0};
+                DanpungStandard.hudTurnCp(list);
+                check("no HUD replay before return "+event,RuntimeFixture.recorded(
+                        DanpungResend.CP,DanpungResend.K_F2)==0);
+                if (event==1) DanpungResend.blank(DanpungGuide.CP);
+                if (event==2) DanpungResend.session(DanpungGuide.CP);
+                if (event==3) DanpungGuide.tbt(DanpungGuide.CP,new FakeCluster(),67,40,0);
+                if (event==4) DanpungStandard.hudTurnCp(new byte[]{(byte)242,1,13,0,0});
+                if (event!=5) {
+                    cluster.updateTPTurnListNew(list);
+                    DanpungCpTurn.extraSent(cluster,list);
+                }
+                check("only current HUD completes "+event,RuntimeFixture.recorded(
+                        DanpungResend.CP,DanpungResend.K_F2)==(event==0?5:0));
+            }
+
+            // A positive CP gate is permission to call updateLaneInfo, not
+            // evidence that the OEM accepted the call. Check before, during,
+            // and after the synchronous callback, including a reconnect.
+            for(final int scenario:new int[]{0,1,2,3,4,5}) {
+                RuntimeFixture.resetCpLanes();
+                JunctionProbe.resetForTest();
+                RuntimeFixture.resetGuide();
+                RuntimeFixture.resetNavi();
+                android.os.SystemProperties.S.clear();
+                android.os.SystemClock.T=10000L;
+                final FakeCluster sink=new FakeCluster();
+                final LaneOwner car=new LaneOwner();
+                car.Ak=sink;
+                DanpungCpLaneSet.route(car,routeMsg(1,0,2,1));
+                int[] status=new int[8],a=new int[8],b=new int[8],c=new int[8];
+                int count=DanpungCpLaneSet.collect(laneGrp0,status,a,b,c);
+                byte[] frame=DanpungLane.clearFrame(null);
+                frame[1]=(byte)count;
+                for(int i=0;i<count;i++) {
+                    frame[i+3]=(byte)status[i];
+                    frame[19+i*3]=(byte)a[i];
+                    frame[20+i*3]=(byte)b[i];
+                    frame[21+i*3]=(byte)c[i];
+                }
+                check("preflight positive "+scenario,count==2 && DanpungCpLaneSet.allowApply(null,status,sink,-1));
+                DanpungLane.packCarPlayLanes(frame,status,a,b,c);
+                check("encoded positive "+scenario+" lanes="+DanpungLane.lanes(frame),DanpungLane.lanes(frame)==2);
+                byte[] granted=DanpungLane.cpGate(sink,frame);
+                check("no speculative claim "+scenario,granted!=null && !DanpungGuide.CP.shown() &&
+                        RuntimeFixture.recorded(DanpungResend.CP,DanpungResend.K_LANE)==0);
+                if (scenario==3) car.Ak=null;
+                if (DanpungCpLaneSet.allowApply(null,status,sink,1)) {
+                    sink.failLane=scenario==1;
+                    sink.duringLane=new Runnable(){ public void run(){
+                        check("unconfirmed at Binder entry "+scenario,!DanpungGuide.CP.shown());
+                        if (scenario==2)DanpungCpLaneSet.sessionEnd();
+                        if (scenario==4)car.Ak=new FakeCluster();
+                        if (scenario==5)DanpungGuide.recordLaneOutput(DanpungGuide.AA,new FakeCluster(),3);
+                    }};
+                    try {
+                        sink.updateLaneInfo(granted);
+                        DanpungCpLaneSet.finishApply(null,status,sink,granted);
+                    } catch(RuntimeException rejected) {
+                        check("synthetic throw",scenario==1);
+                        DanpungCpLaneSet.finishApply(null,status,sink,null);
+                    }
+                }
+                boolean success=scenario==0;
+                check("actual delivery claims lanes "+scenario,DanpungGuide.CP.shown()==success);
+                check("only successful receipt arms resend "+scenario,
+                        RuntimeFixture.recorded(DanpungResend.CP,DanpungResend.K_LANE)==(success?81:0));
+                check("logical ownership follows send "+scenario,
+                        (DanpungCpLaneSet.shownSet(null)!=null)==success);
+            }
+
+            // A cached set can also be delivered by the route callback.
+            for (final int fault:new int[]{0,1,2,3,4}) {
+                RuntimeFixture.resetCpLanes();
+                RuntimeFixture.resetGuide();
+                RuntimeFixture.resetNavi();
+                android.os.SystemProperties.S.clear();
+                android.os.SystemClock.T=12000;
+                final FakeCluster sink=new FakeCluster();
+                final LaneOwner car=new LaneOwner();
+                car.Ak=sink;
+                DanpungCpLaneSet.collect(laneGrp0,null,null,null,null);
+                sink.duringLane=new Runnable(){ public void run(){
+                    if(fault==1)car.Ak=new FakeCluster();
+                    if(fault==2)car.Ak=null;
+                    if(fault==3)DanpungGuide.recordLaneOutput(DanpungGuide.AA,new FakeCluster(),3);
+                    if(fault==4)DanpungCpLaneSet.sessionEnd();
+                }};
+                DanpungCpLaneSet.route(car,routeMsg(1,0,2,1));
+                check("cached set went through Binder "+fault,sink.duringLane==null&&sink.laneFrames.size()==1);
+                check("late guide cannot claim CP "+fault,DanpungGuide.CP.shown()==(fault==0)
+                        && (DanpungCpLaneSet.shownSet(car)!=null)==(fault==0)
+                        && RuntimeFixture.recorded(1,2)==(fault==0?81:0));
+            }
+
+            // A turn without lanes, a heartbeat and a release never claim
+            // the strip. An actual new AA strip can supersede either form.
+            for (int origin:new int[]{0,1}) for(int event:new int[]{0,1,2,3,4}) {
+                RuntimeFixture.resetCpLanes();
+                RuntimeFixture.resetGuide();
+                RuntimeFixture.resetNavi();
+                android.os.SystemProperties.S.clear();
+                android.os.SystemClock.T=0x100000000L;
+                FakeCluster sink=new FakeCluster(),other=new FakeCluster();
+                LaneOwner car=new LaneOwner();
+                car.Ak=sink;
+                DanpungCpLaneSet.route(car,routeMsg(1,0,2,1));
+                int[] row=new int[8];
+                Object g=origin==0?null:new Object[1];
+                if (g==null) check("prepare lane group",DanpungCpLaneSet.collect(laneGrp0,row,
+                        new int[8],new int[8],new int[8])==2);
+                if (event==2 || event==3) DanpungGuide.recordLaneOutput(DanpungGuide.AA,other,1);
+                check("preflight with peer",DanpungCpLaneSet.allowApply(g,row,sink,-1));
+                android.os.SystemClock.T+=5L;
+                if(event==4) DanpungGuide.recordLaneOutput(DanpungGuide.AA,other,2);
+                check("same CP pending before Binder "+origin+" "+event,
+                        DanpungCpLaneSet.allowApply(g,row,sink,1)==(event!=4));
+                if(event==4)continue;
+                if(event==0)DanpungGuide.recordLaneOutput(DanpungGuide.AA,other,2);
+                if(event==1)DanpungGuide.aaTbt(other,66,40,0);
+                if(event==2)DanpungGuide.publish(DanpungGuide.AA,true);
+                if(event==3)DanpungGuide.endPhoneOutput(DanpungGuide.AA,other);
+                check("same CP pending at final receipt "+origin+" "+event,
+                        DanpungCpLaneSet.allowApply(g,row,sink,2)==(event!=0));
+            }
+            android.os.SystemClock.T=12000L;
+            RuntimeFixture.resetGuide();
+            android.os.SystemProperties.S.clear();
+
+            // The OEM allocates a fresh v10 int[] per applyLanes. A late
+            // rejection, a type-13 group and a lost cluster must never
+            // erase another invocation's confirmed or unconfirmed set.
+            for (int event : new int[]{0,1,2,3,4}) {
+                RuntimeFixture.resetCpLanes();
+                JunctionProbe.resetForTest();
+                RuntimeFixture.resetGuide();
+                RuntimeFixture.resetNavi();
+                android.os.SystemProperties.S.clear();
+                android.os.SystemClock.T = 10000L;
+                FakeCluster stock=new FakeCluster();
+                LaneOwner holder=new LaneOwner();
+                holder.Ak=stock;
+                DanpungCpLaneSet.route(holder, routeMsg(1,0,2,1));
+                int[] first=new int[8],last=new int[8];
+                for (int[] status:new int[][]{first,last})
+                    check("stage an apply "+event,DanpungCpLaneSet.collect(laneGrp0,status,new int[8],new int[8],new int[8])>0);
+                if (event==0) {
+                    check("retire earlier invocation",!DanpungCpLaneSet.allowApply(null,first,stock,0));
+                    check("late abort leaves current generation",DanpungCpLaneSet.shownSet(null)!=null);
+                } else if (event==1) {
+                    check("type-13 group is independent",DanpungCpLaneSet.allowApply(new Object[0],first,stock,0));
+                    check("direct type-13 skip cannot retire 5204",DanpungCpLaneSet.shownSet(null)!=null);
+                } else if (event==2 || event==3) {
+                    holder.Ak=event==2 ? null : new FakeCluster();
+                    check("verify cluster "+event,!DanpungCpLaneSet.allowApply(null,last,event==2?null:stock,-1));
+                    check("missing or changed cluster must retire optimistic apply "+event,
+                            DanpungCpLaneSet.shownSet(null)==null);
+                    holder.Ak=stock;
+                    DanpungCpLaneSet.route(holder,routeMsg(1,0,2,1));
+                    DanpungCpLaneSet.route(holder,routeMsg(1,0,2,1));
+                    check("retry failed apply once "+event,stock.laneFrames.size()==1);
+                } else {
+                    check("withdraw current",!DanpungCpLaneSet.allowApply(null,last,stock,0));
+                    check("current rejection remains effective",DanpungCpLaneSet.shownSet(null)==null);
+                }
+                if(event<=1) {
+                    check("valid pre-encode",DanpungCpLaneSet.allowApply(null,last,stock,-1));
+                    check("valid after encoder",DanpungCpLaneSet.allowApply(null,last,stock,1));
+                    check("identity consumed",!DanpungCpLaneSet.allowApply(null,last,stock,1));
+                    check("commit once",DanpungCpLaneSet.allowApply(null,last,stock,2));
+                    check("no duplicate return",!DanpungCpLaneSet.allowApply(null,last,stock,2));
+                    check("confirmed drawing stays",DanpungCpLaneSet.shownSet(null)!=null);
+                }
+            }
+
+            // The OEM getter may yield to an end/reconnect, or to a newer
+            // packet. Neither the old lane group nor a late route end may
+            // overwrite the new owner's physical or logical result.
+            for (final int mode : new int[]{0,1,2}) {
+                RuntimeFixture.resetCpLanes();
+                JunctionProbe.resetForTest();
+                RuntimeFixture.resetGuide();
+                RuntimeFixture.resetNavi();
+                android.os.SystemProperties.S.clear();
+                android.os.SystemClock.T = 10000L;
+                final FakeCluster stock = new FakeCluster();
+                final LaneOwner phone = new LaneOwner();
+                phone.Ak = stock;
+                final FakeGroup oldLane = new FakeGroup(laneGrp0.items);
+                final FakeGroup freshLane = new FakeGroup(laneGrp1.items);
+                final FakeMsg oldEnd = routeMsg(0,0,2,0);
+                Runnable changed = new Runnable() {
+                    public void run() {
+                        if (mode != 2) DanpungCpLaneSet.sessionEnd();
+                        if (mode != 0) {
+                            DanpungCpLaneSet.collect(freshLane, null, null, null, null);
+                            DanpungCpLaneSet.route(phone, routeMsg(1,1,2,1));
+                        }
+                    }
+                };
+                if (mode == 0) {
+                    oldLane.duringRead = changed;
+                    DanpungCpLaneSet.collect(oldLane, null, null, null, null);
+                    DanpungCpLaneSet.route(phone, routeMsg(1,0,2,1));
+                    check("retired lane packet cannot seed next guidance, sent=" + stock.laneFrames.size(),
+                            oldLane.duringRead == null && stock.laneFrames.isEmpty() && DanpungCpLaneSet.shownSet(null)==null);
+                    DanpungCpLaneSet.collect(new FakeGroup(laneGrp0.items), null, null, null, null);
+                    DanpungCpLaneSet.route(phone, routeMsg(1,0,2,1));
+                    check("fresh lane packet remains usable",stock.laneFrames.size()==1 && DanpungCpLaneSet.shownSet(null)!=null);
+                } else {
+                    oldEnd.group.duringRead = changed;
+                    DanpungCpLaneSet.route(phone, oldEnd);
+                    check("retired end cannot blank fresh lanes mode="+mode+" sent="+stock.laneFrames.size(),
+                            oldEnd.group.duringRead == null && stock.laneFrames.size()==1
+                            && stock.laneFrames.get(0)[1]!=0 && DanpungCpLaneSet.shownSet(null)!=null);
+                }
+            }
+
+            // A new DiPO owner may repeat the exact same lane selector.
+            // Neither displayed nor future 5204 rows are its evidence.
+            for (int mode=0; mode<3; mode++) {
+                RuntimeFixture.resetCpLanes();
+                JunctionProbe.resetForTest();
+                RuntimeFixture.resetGuide();
+                RuntimeFixture.resetNavi();
+                android.os.SystemProperties.S.clear();
+                android.os.SystemClock.T = 10000L;
+                final LaneOwner first=new LaneOwner(), second=new LaneOwner();
+                final FakeCluster left=new FakeCluster(), right=new FakeCluster();
+                first.Ak=left;
+                second.Ak=right;
+                if (mode==2) left.duringLane=new Runnable() {
+                    public void run() { DanpungCpLaneSet.route(second,routeMsg(1,0,2,1)); }
+                };
+                DanpungGuide.tbt(DanpungGuide.CP,left,0x42,200f,0);
+                DanpungCpLaneSet.collect(laneGrp0,null,null,null,null);
+                DanpungCpLaneSet.route(first,routeMsg(1,0,2,1));
+                if (mode==1) DanpungCpLaneSet.collect(laneGrp1,null,null,null,null);
+                int index=mode==1?1:0;
+                if (mode!=2) DanpungCpLaneSet.route(second,routeMsg(1,index,2,1));
+                check("previous owner must not provide 5204 or replay mode="+mode+" count="+right.laneFrames.size(),
+                        DanpungCpLaneSet.shownSet(null)==null && right.laneFrames.isEmpty()
+                        && RuntimeFixture.recorded(DanpungResend.CP,DanpungResend.K_LANE)==0);
+                DanpungCpLaneSet.collect(index==1?laneGrp1:laneGrp0,null,null,null,null);
+                DanpungCpLaneSet.route(second,routeMsg(1,index,2,1));
+                check("replacement accepts fresh lanes mode="+mode+" count="+right.laneFrames.size(),
+                        right.laneFrames.size()==1 && DanpungCpLaneSet.shownSet(null)!=null);
+            }
+
+            {
+                RuntimeFixture.resetCpLanes();
+                JunctionProbe.resetForTest();
+                RuntimeFixture.resetGuide();
+                RuntimeFixture.resetNavi();
+                FakeCluster shared=new FakeCluster();
+                LaneOwner first=new LaneOwner(),second=new LaneOwner();
+                first.Ak=second.Ak=shared;
+                DanpungGuide.tbt(DanpungGuide.CP,shared,0x42,200f,0);
+                DanpungCpLaneSet.collect(laneGrp0,null,null,null,null);
+                DanpungCpLaneSet.route(first,routeMsg(1,0,2,1));
+                DanpungCpLaneSet.route(second,routeMsg(1,0,2,1));
+                DanpungCpLaneSet.route(second,routeMsg(1,0,2,1));
+                check("same physical cluster blanks prior lanes once without ending live TBT",
+                    shared.laneFrames.size()==2 && shared.laneFrames.get(1)[1]==0
+                    && DanpungCpLaneSet.shownSet(null)==null && DanpungGuide.CP.live()==1);
+            }
+
+            // A returning SEND from the old route must not erase the newer
+            // physical blank owed while the cluster was unavailable.
+            RuntimeFixture.resetCpLanes();
+            JunctionProbe.resetForTest();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetNavi();
+            android.os.SystemProperties.S.clear();
+            android.os.SystemClock.T = 10000L;
+            final FakeCluster interrupted = new FakeCluster();
+            final LaneOwner reentered = new LaneOwner();
+            reentered.Ak = interrupted;
+            interrupted.duringLane = new Runnable() {
+                public void run() {
+                    reentered.Ak = null;
+                    DanpungCpLaneSet.route(reentered, routeMsg(0, 0, 2, 0));
+                    reentered.Ak = interrupted;
+                }
+            };
+            DanpungCpLaneSet.collect(laneGrp0, null, null, null, null);
+            DanpungCpLaneSet.route(reentered, routeMsg(1, 0, 2, 1));
+            DanpungCpLaneSet.route(reentered, routeMsg(0, 0, 2, 0));
+            DanpungCpLaneSet.route(reentered, routeMsg(0, 0, 2, 0));
+            check("late SEND cannot erase physical END receipt, frames=" + interrupted.laneFrames.size(),
+                    interrupted.laneFrames.size() == 2 && interrupted.laneFrames.get(0)[1] != 0
+                    && interrupted.laneFrames.get(1)[1] == 0 && DanpungCpLaneSet.shownSet(null) == null);
+
             // C1-22: Pending ACT_END from Route A (Ak==null) downgraded to ACT_CLEAR when Route B starts (0 -> 1)
-            DanpungCpLaneSet.resetForTest();
-            DanpungJunction.resetForTest();
-            DanpungGuide.resetForTest();
-            DanpungLane.resetNaviForTest();
+            RuntimeFixture.resetCpLanes();
+            JunctionProbe.resetForTest();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetNavi();
             android.os.SystemProperties.S.clear();
             android.os.SystemClock.T = 10000L;
             FakeCluster clu22 = new FakeCluster();
@@ -682,16 +1324,16 @@ public final class HostCpStandardTest {
             DanpungCpLaneSet.route(owner22, routeMsg(0, 0, 2, 0)); // Route A ended while cluster null -> ACT_END owed
             // Route B begins and cluster reconnects: CP TBT opens Route B guidance, then 0x5201 state=1 shown=0 arrives
             owner22.Ak = clu22;
-            DanpungGuide.cpTbt(clu22, 0x42, 200f, 0);
+            DanpungGuide.tbt(DanpungGuide.CP,clu22, 0x42, 200f, 0);
             DanpungCpLaneSet.route(owner22, routeMsg(1, 0, 2, 0));
             check("C1-22 Route A pending ACT_END downgrades to ACT_CLEAR on Route B start (blank sent, CP.live intact)",
                     clu22.laneFrames.size() == 2 && (clu22.laneFrames.get(1)[1] & 0xff) == 0
-                    && DanpungGuide.CP.live == 1 && !DanpungGuide.CP.ended);
+                    && DanpungGuide.CP.live() == 1 && !DanpungGuide.CP.ended());
 
             // C1-23(a): Failed ACT_SEND (null cluster) after prior displayed step still owes physical blank on shown=0
-            DanpungCpLaneSet.resetForTest();
-            DanpungGuide.resetForTest();
-            DanpungLane.resetNaviForTest();
+            RuntimeFixture.resetCpLanes();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetNavi();
             FakeCluster clu23a = new FakeCluster();
             LaneOwner owner23a = new LaneOwner();
             owner23a.Ak = clu23a;
@@ -700,7 +1342,7 @@ public final class HostCpStandardTest {
             DanpungCpLaneSet.collect(laneGrp1, null, null, null, null);
             owner23a.Ak = null;
             DanpungCpLaneSet.route(owner23a, routeMsg(1, 1, 2, 1)); // Step 1 ACT_SEND fails -> displayed=0, dirty=true
-            boolean rolledBackOnNull = DanpungCpLaneSet.shownSet() == null && clu23a.laneFrames.size() == 1;
+            boolean rolledBackOnNull = DanpungCpLaneSet.shownSet(null) == null && clu23a.laneFrames.size() == 1;
             owner23a.Ak = clu23a;
             DanpungCpLaneSet.route(owner23a, routeMsg(1, 1, 2, 0)); // Clear must still send blank frame!
             boolean blankedAfterFailedSend = clu23a.laneFrames.size() == 2 && (clu23a.laneFrames.get(1)[1] & 0xff) == 0;
@@ -708,7 +1350,7 @@ public final class HostCpStandardTest {
             DanpungCpLaneSet.collect(laneGrp1, null, null, null, null);
             clu23a.failLane = true;
             DanpungCpLaneSet.route(owner23a, routeMsg(1, 1, 2, 1));
-            boolean rolledBackOnThrow = DanpungCpLaneSet.shownSet() == null && clu23a.laneFrames.size() == 2;
+            boolean rolledBackOnThrow = DanpungCpLaneSet.shownSet(null) == null && clu23a.laneFrames.size() == 2;
             FakeCluster clu23aFresh = new FakeCluster();
             owner23a.Ak = clu23aFresh;
             DanpungCpLaneSet.route(owner23a, routeMsg(1, 1, 2, 1)); // unchanged 0x5201 retries due to dirty=true
@@ -717,16 +1359,16 @@ public final class HostCpStandardTest {
                     rolledBackOnNull && blankedAfterFailedSend && rolledBackOnThrow && retriedOnFresh);
 
             // C1-23(b): collect() skips ACT_APPLY when owner.Ak == null, returns -1, sets dirty=true, delivers on reconnect
-            DanpungCpLaneSet.resetForTest();
-            DanpungGuide.resetForTest();
-            DanpungLane.resetNaviForTest();
+            RuntimeFixture.resetCpLanes();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetNavi();
             FakeCluster clu23b = new FakeCluster();
             LaneOwner owner23b = new LaneOwner();
             owner23b.Ak = clu23b;
             DanpungCpLaneSet.route(owner23b, routeMsg(1, 0, 2, 1)); // state=1 cur=0 shown=1, no set yet
             owner23b.Ak = null;
             int applyRet = DanpungCpLaneSet.collect(laneGrp0, new int[8], new int[8], new int[8], new int[8]);
-            boolean skippedApply = applyRet == -1 && DanpungCpLaneSet.shownSet() == null;
+            boolean skippedApply = applyRet == -1 && DanpungCpLaneSet.shownSet(null) == null;
             owner23b.Ak = clu23b;
             DanpungCpLaneSet.route(owner23b, routeMsg(1, 0, 2, 1)); // unchanged 0x5201 delivers held set
             boolean deliveredAfterSkip = clu23b.laneFrames.size() == 1 && (clu23b.laneFrames.get(0)[1] & 0xff) == 2;
@@ -734,9 +1376,9 @@ public final class HostCpStandardTest {
                     skippedApply && deliveredAfterSkip);
 
             // C1-23(c): back reroute (newCur < cur) re-arms owed blank across routeEpoch++
-            DanpungCpLaneSet.resetForTest();
-            DanpungGuide.resetForTest();
-            DanpungLane.resetNaviForTest();
+            RuntimeFixture.resetCpLanes();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetNavi();
             FakeCluster clu23c = new FakeCluster();
             LaneOwner owner23c = new LaneOwner();
             owner23c.Ak = clu23c;
@@ -750,17 +1392,17 @@ public final class HostCpStandardTest {
                     clu23c.laneFrames.size() == 2 && (clu23c.laneFrames.get(1)[1] & 0xff) == 0);
 
             // C1-24: DanpungJunction honors explicit curAngleSign on DM=8 and protects <30m latch from nextRight prefetch
-            DanpungCpStandard.resetForTest();
-            DanpungJunction.resetForTest();
-            DanpungCpLaneSet.resetForTest();
+            RuntimeFixture.resetCpDistances();
+            JunctionProbe.resetForTest();
+            RuntimeFixture.resetCpLanes();
             window(350);
             int[] r1 = DanpungLane.cpLane(new int[]{1, 0, 0, 0}, new int[]{0}, null, 1);
             int[] r2 = DanpungLane.cpLane(new int[]{1, 0, 0, 0}, new int[]{0}, null, 1);
             int[] r3 = DanpungLane.cpLane(new int[]{1, 0, 0, 0}, null, new int[]{45}, 2);
             int[] threeLaneRightExit = new int[]{3, 0,
                     r1[0], r1[1], r1[2], r1[3], r2[0], r2[1], r2[2], r2[3], r3[0], r3[1], r3[2], r3[3]};
-            boolean angleRejectsOpposite = DanpungJunction.select(8, -1, -1, 0, threeLaneRightExit)[0] < 0
-                    && DanpungJunction.select(8, 1, -1, 0, threeLaneRightExit)[0] == RIGHT_ONE[0];
+            boolean angleRejectsOpposite = JunctionProbe.select(8, -1, -1, 0, threeLaneRightExit)[0] < 0
+                    && JunctionProbe.select(8, 1, -1, 0, threeLaneRightExit)[0] == RIGHT_ONE[0];
             FakeCluster clu24 = new FakeCluster();
             LaneOwner lo24 = new LaneOwner();
             lo24.Ak = clu24;
@@ -772,53 +1414,53 @@ public final class HostCpStandardTest {
             map24.put(Integer.valueOf(0), m0);
             map24.put(Integer.valueOf(1), m1);
             lo24.Am.put(Integer.valueOf(1), map24);
-            DanpungJunction.useSetForTest = true;
-            DanpungJunction.setForTest = threeLaneRightExit;
+
+            JunctionProbe.rows = threeLaneRightExit;
             DanpungJunction.context(lo24, Integer.valueOf(1), jr24);
             int base24 = clu24.clu14.size();
             jr24.ba = 100; DanpungCpStandard.rawDistance(jr24, 100);
-            DanpungJunction.route(lo24);
+            JunctionProbe.route(lo24);
             boolean dm8RightShown = clu24.clu14.size() == base24 + 1
                     && clu24.clu14.get(base24)[0] == RIGHT_ONE[0];
             // In-place reroute flips DU=+45 -> +315 (-45 left) on same (comp, index) -> clears RIGHT_ONE immediately
             m0.DU = 315; DanpungCpStandard.rawAngle(m0, 315);
-            DanpungJunction.route(lo24);
+            JunctionProbe.route(lo24);
             boolean dm8ClearedOnLeftFlip = clu24.clu14.size() == base24 + 2
                     && clu24.clu14.get(base24 + 1)[0] == DanpungJunction.NONE;
             // Now test <30m index+1 prefetch (nextRight: false -> true) on active DM=23 exit -> stays latched!
             m0.DM = 23; m0.DU = 45; DanpungCpStandard.rawAngle(m0, 45);
             jr24.ba = 35; DanpungCpStandard.rawDistance(jr24, 35);
-            DanpungJunction.route(lo24);
+            JunctionProbe.route(lo24);
             int after35 = clu24.clu14.size();
             boolean dm23Shown = after35 == base24 + 3
                     && clu24.clu14.get(after35 - 1)[0] == RIGHT_ONE[0];
             jr24.ba = 10; DanpungCpStandard.rawDistance(jr24, 10);
             m1.DM = 23; // iOS prefetches next right exit while current exit is at 10m (< 30m)
-            DanpungJunction.route(lo24);
+            JunctionProbe.route(lo24);
             boolean keptAt10m = clu24.clu14.size() == after35;
-            DanpungJunction.useSetForTest = false;
+
             check("C1-24 DanpungJunction honors curAngleSign on DM=8 and keeps <30m latch on index+1 prefetch",
                     angleRejectsOpposite && dm8RightShown && dm8ClearedOnLeftFlip && dm23Shown && keptAt10m);
 
             // C1-25: Rapid <250ms same-count AA(2) -> CP(2) -> AA(2) reclaim publishes immediately so CP sees supersession
-            DanpungGuide.resetForTest();
-            DanpungLane.resetNaviForTest();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetNavi();
             android.os.SystemProperties.S.clear();
             FakeCluster cluAa = new FakeCluster(), cluCp = new FakeCluster();
             android.os.SystemClock.T = 30000L;
-            DanpungGuide.sent(DanpungGuide.AA, cluAa, 2, 0);
+            DanpungGuide.recordLaneOutput(DanpungGuide.AA, cluAa, 2);
             android.os.SystemClock.T = 30050L;
-            DanpungGuide.sent(DanpungGuide.CP, cluCp, 2, 0);
+            DanpungGuide.recordLaneOutput(DanpungGuide.CP, cluCp, 2);
             android.os.SystemClock.T = 30100L; // only 100ms (< 250ms THROTTLE_MS) after AA's first publish, same n=2!
-            DanpungGuide.sent(DanpungGuide.AA, cluAa, 2, 0);
+            DanpungGuide.recordLaneOutput(DanpungGuide.AA, cluAa, 2);
             String aaProp = android.os.SystemProperties.get(DanpungGuide.KEY_AA, "");
             boolean cpSuperseded = DanpungGuide.phoneSuperseded(DanpungGuide.CP);
             check("C1-25 rapid <250ms equal-count AA->CP->AA reclaim bypasses throttle so CP is superseded",
                     aaProp.contains(";30100;") && cpSuperseded);
 
             // C1-26: DanpungLane.sendLane() 60s failure cooldown is scoped per NavigationCluster instance
-            DanpungGuide.resetForTest();
-            DanpungLane.resetNaviForTest();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetNavi();
             android.os.SystemClock.T = 40000L;
             FakeCluster brokenClu = new FakeCluster();
             brokenClu.failLane = true;
@@ -834,10 +1476,10 @@ public final class HostCpStandardTest {
         } finally {
             android.os.SystemClock.T = savedT;
             DanpungGuide.noHandler = savedNoHandler;
-            DanpungCpLaneSet.resetForTest();
-            DanpungJunction.resetForTest();
-            DanpungGuide.resetForTest();
-            DanpungLane.resetNaviForTest();
+            RuntimeFixture.resetCpLanes();
+            JunctionProbe.resetForTest();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetNavi();
             android.os.SystemProperties.S.clear();
         }
     }
@@ -848,34 +1490,34 @@ public final class HostCpStandardTest {
         DanpungGuide.noHandler = true;
         try {
             // ---- C2-11a: AA TBT-only richClaim() after CP lanes does NOT self-supersede ----
-            DanpungCpLaneSet.resetForTest();
-            DanpungJunction.resetForTest();
-            DanpungGuide.resetForTest();
-            DanpungLane.resetNaviForTest();
-            DanpungMainOwner.resetForTest();
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpLanes();
+            JunctionProbe.resetForTest();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetNavi();
+            RuntimeFixture.resetMain();
+            RuntimeFixture.resetCpTurn();
             android.os.SystemProperties.S.clear();
             android.os.SystemProperties.P.clear();
             FakeCluster cluCp = new FakeCluster(), cluAa = new FakeCluster();
             android.os.SystemClock.T = 10000L;
-            DanpungGuide.sent(DanpungGuide.CP, cluCp, 2, 0); // CP owns lanes at t=10000
+            DanpungGuide.recordLaneOutput(DanpungGuide.CP, cluCp, 2); // CP owns lanes at t=10000
             android.os.SystemClock.T = 12000L; // within STALE_MS=15s, brand-new TBT-only AA route starts
             DanpungGuide.richClaim(cluAa);
-            boolean aaNotSelfSuperseded = !DanpungGuide.AA.superseded && DanpungGuide.AA.live == 1
+            boolean aaNotSelfSuperseded = !DanpungGuide.AA.superseded() && DanpungGuide.AA.live() == 1
                     && !DanpungGuide.phoneSuperseded(DanpungGuide.AA);
             byte[] clearAa = DanpungLane.aaGate(cluAa, DanpungLane.clearFrame(null));
             boolean aaGateAllowed = clearAa != null;
             DanpungGuide.aaTbt(cluAa, 0x42, 150f, 0);
-            boolean aaLiveAfterTbt = !DanpungGuide.AA.superseded && DanpungGuide.AA.live == 1;
+            boolean aaLiveAfterTbt = !DanpungGuide.AA.superseded() && DanpungGuide.AA.live() == 1;
             boolean aaCanClear = !DanpungGuide.clearSuperseded(DanpungGuide.AA);
             check("C2-11a brand-new TBT-only AA richClaim() after CP lanes does not self-supersede, keeps live=1 and canClear",
                     aaNotSelfSuperseded && aaGateAllowed && aaLiveAfterTbt && aaCanClear);
 
             // ---- C2-11b: Symmetric CP -> AA(lanes+main) -> CP release() -> later TBT-only CP Route 2 ----
-            DanpungGuide.resetForTest();
-            DanpungLane.resetNaviForTest();
-            DanpungMainOwner.resetForTest();
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetNavi();
+            RuntimeFixture.resetMain();
+            RuntimeFixture.resetCpTurn();
             android.os.SystemProperties.S.clear();
             FakeCluster clu11b = new FakeCluster();
             LaneOwner lo11b = new LaneOwner();
@@ -886,32 +1528,32 @@ public final class HostCpStandardTest {
             map11b.put(Integer.valueOf(0), m11b);
             lo11b.Am.put(Integer.valueOf(1), map11b);
             android.os.SystemClock.T = 20000L;
-            DanpungGuide.cpTbt(clu11b, 0x42, 150f, 0);
+            DanpungGuide.tbt(DanpungGuide.CP,clu11b, 0x42, 150f, 0);
             DanpungMainOwner.sent(DanpungMainOwner.CP);
             DanpungCpTurn.sent(lo11b, Integer.valueOf(1), jr11b, 67, null);
             // AA takes over main + 2 lanes at t=21000
             android.os.SystemClock.T = 21000L;
-            DanpungGuide.sent(DanpungGuide.AA, cluAa, 2, 0);
+            DanpungGuide.recordLaneOutput(DanpungGuide.AA, cluAa, 2);
             DanpungMainOwner.sent(DanpungMainOwner.AA);
             // CP Route 1 stops -> release() must NOT short-circuit laneClearAllowed(), so CP.ended becomes true!
             boolean rel1 = DanpungCpTurn.release(lo11b);
-            boolean cpEndedAfterRel1 = !rel1 && DanpungGuide.CP.ended;
+            boolean cpEndedAfterRel1 = !rel1 && DanpungGuide.CP.ended();
             // AA ends, then at t=60000 CP starts TBT-only Route 2 and later cancels it -> release() MUST succeed!
             android.os.SystemClock.T = 25000L;
-            DanpungGuide.end(DanpungGuide.AA, cluAa);
+            DanpungGuide.endPhoneOutput(DanpungGuide.AA, cluAa);
             android.os.SystemClock.T = 60000L;
-            DanpungGuide.cpTbt(clu11b, 0x42, 200f, 0);
+            DanpungGuide.tbt(DanpungGuide.CP,clu11b, 0x42, 200f, 0);
             DanpungMainOwner.sent(DanpungMainOwner.CP);
             DanpungCpTurn.sent(lo11b, Integer.valueOf(1), jr11b, 67, null);
-            boolean cpLiveRoute2 = DanpungGuide.CP.live == 1 && !DanpungGuide.CP.superseded && !DanpungGuide.CP.ended;
+            boolean cpLiveRoute2 = DanpungGuide.CP.live() == 1 && !DanpungGuide.CP.superseded() && !DanpungGuide.CP.ended();
             boolean rel2 = DanpungCpTurn.release(lo11b);
             check("C2-11b non-short-circuiting CP release() marks CP.ended after AA takeover so TBT-only Route 2 clears cleanly",
                     cpEndedAfterRel1 && cpLiveRoute2 && rel2);
 
             // ---- C2-12a: Failed ACT_SEND rolls back DanpungGuide.CP & DanpungResend (no stuck CP.shown/sys.danpung.cp) ----
-            DanpungCpLaneSet.resetForTest();
-            DanpungGuide.resetForTest();
-            DanpungLane.resetNaviForTest();
+            RuntimeFixture.resetCpLanes();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetNavi();
             android.os.SystemProperties.S.clear();
             FakeGroup laneGrp0 = new FakeGroup(new FakeItem(1, new byte[]{0}),
                     new FakeItem(2, laneBlob(1, 0, Integer.MIN_VALUE)),
@@ -923,35 +1565,35 @@ public final class HostCpStandardTest {
             android.os.SystemClock.T = 70000L;
             DanpungCpLaneSet.collect(laneGrp0, null, null, null, null);
             DanpungCpLaneSet.route(owner12a, routeMsg(1, 0, 2, 1)); // ACT_SEND fails on sendLane throw!
-            boolean rolledBackGuide = !DanpungGuide.CP.shown && DanpungGuide.CP.n == 0
-                    && DanpungCpLaneSet.shownSet() == null;
+            boolean rolledBackGuide = !DanpungGuide.CP.shown() && DanpungGuide.CP.lanes() == 0
+                    && DanpungCpLaneSet.shownSet(null) == null;
             android.os.SystemClock.T = 73000L;
             boolean noStaleResend = !DanpungResend.tick(73000L);
             check("C2-12a failed ACT_SEND rolls back DanpungGuide.CP (shown=false, n=0) and DanpungResend",
                     rolledBackGuide && noStaleResend);
 
             // ---- C2-12b: Null-cluster ACT_CLEAR/ACT_END stops DanpungResend & RemainDis, yet delivers physical blank even in SRC_AUTO ----
-            DanpungCpLaneSet.resetForTest();
-            DanpungGuide.resetForTest();
-            DanpungLane.resetNaviForTest();
+            RuntimeFixture.resetCpLanes();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetNavi();
             android.os.SystemProperties.S.clear();
             android.os.SystemProperties.P.put("persist.danpung.lane.src", Integer.valueOf(2)); // SRC_AUTO!
             FakeCluster clu12b = new FakeCluster(), clu12bNew = new FakeCluster();
             LaneOwner owner12b = new LaneOwner();
             owner12b.Ak = clu12b;
             android.os.SystemClock.T = 80000L;
-            DanpungGuide.cpTbt(clu12b, 0x42, 200f, 0);
+            DanpungGuide.tbt(DanpungGuide.CP,clu12b, 0x42, 200f, 0);
             DanpungCpLaneSet.collect(laneGrp0, null, null, null, null);
             DanpungCpLaneSet.route(owner12b, routeMsg(1, 0, 2, 1)); // 2 lanes shown physically
             int framesBeforeNull = clu12b.laneFrames.size();
             owner12b.Ak = null;
             DanpungCpLaneSet.route(owner12b, routeMsg(1, 0, 2, 0)); // ACT_CLEAR while Ak==null
-            boolean clearedLogically = !DanpungGuide.CP.shown && DanpungGuide.CP.n == 0;
+            boolean clearedLogically = !DanpungGuide.CP.shown() && DanpungGuide.CP.lanes() == 0;
             android.os.SystemClock.T = 83000L;
             DanpungResend.tick(83000L);
             boolean zeroResendsToOld = clu12b.laneFrames.size() == framesBeforeNull;
             // New cluster gets cpTbt BEFORE next 0x5201 -> must NOT write positive RemainDis for cleared lanes!
-            DanpungGuide.cpTbt(clu12bNew, 0x42, 180f, 0);
+            DanpungGuide.tbt(DanpungGuide.CP,clu12bNew, 0x42, 180f, 0);
             boolean zeroRemainForCleared = true;
             for (int[] rc : clu12bNew.remainCalls) {
                 if (rc[0] != 0xFFFF) zeroRemainForCleared = false;
@@ -967,7 +1609,7 @@ public final class HostCpStandardTest {
             int framesBeforeEnd = clu12b.laneFrames.size();
             owner12b.Ak = null;
             DanpungCpLaneSet.route(owner12b, routeMsg(0, 0, 2, 0)); // ACT_END while Ak==null
-            boolean endedLogically = !DanpungGuide.CP.shown && DanpungGuide.CP.live == 0 && DanpungGuide.CP.ended;
+            boolean endedLogically = !DanpungGuide.CP.shown() && DanpungGuide.CP.live() == 0 && DanpungGuide.CP.ended();
             owner12b.Ak = clu12b;
             DanpungCpLaneSet.route(owner12b, routeMsg(0, 0, 2, 0));
             boolean endBlankDelivered = clu12b.laneFrames.size() == framesBeforeEnd + 1
@@ -978,10 +1620,10 @@ public final class HostCpStandardTest {
                     && endedLogically && endBlankDelivered);
 
             // ---- C2-13: DanpungJunction >=30m shownSet() geometry updates + 0x5204 ACT_APPLY trigger ----
-            DanpungCpStandard.resetForTest();
-            DanpungJunction.resetForTest();
-            DanpungCpLaneSet.resetForTest();
-            DanpungGuide.resetForTest();
+            RuntimeFixture.resetCpDistances();
+            JunctionProbe.resetForTest();
+            RuntimeFixture.resetCpLanes();
+            RuntimeFixture.resetGuide();
             window(350);
             int[] st = DanpungLane.cpLane(new int[]{1, 0, 0, 0}, new int[]{0}, null, 1);
             int[] stRec = DanpungLane.cpLane(new int[]{1, 0, 0, 0}, null, new int[]{0}, 2);
@@ -992,6 +1634,31 @@ public final class HostCpStandardTest {
             int[] rightExit4Set = new int[]{4, 0, st[0], st[1], st[2], st[3], st[0], st[1], st[2], st[3], st[0], st[1], st[2], st[3], rtRec[0], rtRec[1], rtRec[2], rtRec[3]};
             int[] leftExitSet = new int[]{3, 0, ltRec[0], ltRec[1], ltRec[2], ltRec[3], st[0], st[1], st[2], st[3], st[0], st[1], st[2], st[3]};
             int[] pastRightSet = new int[]{3, 0, stRec[0], stRec[1], stRec[2], stRec[3], stRec[0], stRec[1], stRec[2], stRec[3], rtPlain[0], rtPlain[1], rtPlain[2], rtPlain[3]};
+            for(final int where:new int[]{0,1,2}) {
+                JunctionProbe.resetForTest();
+                JunctionProbe.rows=rightExitSet;
+                final LaneOwner car=new LaneOwner();
+                final FakeCluster first=new FakeCluster(), replacement=new FakeCluster();
+                car.Ak=first;
+                JvRoute turn=new JvRoute();
+                JvManeuver fork = new JvManeuver();
+                fork.DM=51; fork.DR=0; fork.DS=0; fork.DV=0;
+                LinkedHashMap<Integer,JvManeuver> current=new LinkedHashMap<Integer,JvManeuver>();
+                current.put(0,fork);car.Am.put(1,current);
+                DanpungJunction.context(car,1,turn);
+                turn.ba=150;DanpungCpStandard.rawDistance(turn,150);
+                first.duringPicture=new Runnable(){public void run(){if(where==1)car.Ak=replacement;}};
+                JunctionProbe.route(car);
+                if(where==2)car.Ak=replacement;
+                turn.ba=140;DanpungCpStandard.rawDistance(turn,140);
+                JunctionProbe.route(car);
+                JunctionProbe.route(car);
+                check("new target gets same live junction once "+where,
+                        first.clu14.size()==2&&first.clu14.get(1)[0]==RIGHT_ONE[0]&&
+                        (where==0?replacement.clu14.isEmpty():replacement.clu14.size()==1&&
+                        replacement.clu14.get(0)[0]==RIGHT_ONE[0]));
+            }
+            JunctionProbe.resetForTest();
             FakeCluster clu13 = new FakeCluster();
             LaneOwner lo13 = new LaneOwner();
             lo13.Ak = clu13;
@@ -1000,44 +1667,44 @@ public final class HostCpStandardTest {
             LinkedHashMap<Integer, JvManeuver> map13 = new LinkedHashMap<Integer, JvManeuver>();
             map13.put(Integer.valueOf(0), m13);
             lo13.Am.put(Integer.valueOf(1), map13);
-            DanpungJunction.useSetForTest = true;
-            DanpungJunction.setForTest = rightExitSet;
+
+            JunctionProbe.rows = rightExitSet;
             DanpungJunction.context(lo13, Integer.valueOf(1), jr13);
             int base13 = clu13.clu14.size();
             jr13.ba = 150; DanpungCpStandard.rawDistance(jr13, 150);
-            DanpungJunction.route(lo13);
+            JunctionProbe.route(lo13);
             boolean test3aRight = clu13.clu14.size() == base13 + 1
                     && clu13.clu14.get(base13)[0] == RIGHT_ONE[0];
             // Same-template lane count jitter (3->4 lanes, both RIGHT_ONE) must emit 0 duplicate Binder sends!
             jr13.ba = 135; DanpungCpStandard.rawDistance(jr13, 135);
-            DanpungJunction.setForTest = rightExit4Set;
-            DanpungJunction.route(lo13);
+            JunctionProbe.rows = rightExit4Set;
+            JunctionProbe.route(lo13);
             boolean zeroDupOnSameTemplate = clu13.clu14.size() == base13 + 1;
             // Test 3A: DM=51 at 120m flips rightExit -> leftExit on same (comp, index) -> updates to LEFT_ONE!
             jr13.ba = 120; DanpungCpStandard.rawDistance(jr13, 120);
-            DanpungJunction.setForTest = leftExitSet;
-            DanpungJunction.route(lo13);
+            JunctionProbe.rows = leftExitSet;
+            JunctionProbe.route(lo13);
             boolean test3aLeft = clu13.clu14.size() == base13 + 3
                     && clu13.clu14.get(base13 + 1)[0] == DanpungJunction.NONE
                     && clu13.clu14.get(base13 + 2)[0] == LEFT_ONE[0];
             // Test 3B: DM=13 at 150m with pastRightSet -> PAST_RIGHT_ONE, then 120m leftExitSet -> LEFT_ONE!
             m13.DM = 13;
             jr13.ba = 150; DanpungCpStandard.rawDistance(jr13, 150);
-            DanpungJunction.setForTest = pastRightSet;
-            DanpungJunction.route(lo13);
+            JunctionProbe.rows = pastRightSet;
+            JunctionProbe.route(lo13);
             int afterPast = clu13.clu14.size();
             boolean test3bPast = clu13.clu14.get(afterPast - 1)[0] == PAST_RIGHT_ONE[0]
                     && clu13.clu14.get(afterPast - 1)[1] == PAST_RIGHT_ONE[1];
             jr13.ba = 120; DanpungCpStandard.rawDistance(jr13, 120);
-            DanpungJunction.setForTest = leftExitSet;
-            DanpungJunction.route(lo13);
+            JunctionProbe.rows = leftExitSet;
+            JunctionProbe.route(lo13);
             boolean test3bLeft = clu13.clu14.size() == afterPast + 2
                     && clu13.clu14.get(afterPast)[0] == DanpungJunction.NONE
                     && clu13.clu14.get(afterPast + 1)[0] == LEFT_ONE[0];
             // 0x5204 ACT_APPLY after 0x5201 triggers DanpungJunction.route() immediately (without waiting for next 0x5201)
-            DanpungJunction.useSetForTest = false;
-            DanpungJunction.resetForTest();
-            DanpungCpLaneSet.resetForTest();
+
+            JunctionProbe.resetForTest();
+            RuntimeFixture.resetCpLanes();
             clu13.clu14.clear();
             m13.DM = 51;
             jr13.ba = 150; DanpungCpStandard.rawDistance(jr13, 150);
@@ -1056,18 +1723,28 @@ public final class HostCpStandardTest {
                     test3aRight && zeroDupOnSameTemplate && test3aLeft && test3bPast && test3bLeft
                     && noneBeforeApply && junctionOnApply);
 
+            // The next DiPO instance has announced its turn but no lane packet.
+            // Reusing the same numeric index and the same cluster is not evidence.
+            LaneOwner nextOwner = new LaneOwner();
+            nextOwner.Ak = clu13;
+            nextOwner.Am.put(1,map13);
+            DanpungJunction.context(nextOwner,1,jr13);
+            int beforeForeign = clu13.clu14.size();
+            DanpungJunction.route(nextOwner);
+            check("new junction cannot borrow previous DiPO lanes",clu13.clu14.size()==beforeForeign
+                    && clu13.clu14.get(beforeForeign-1)[0]==DanpungJunction.NONE);
             // ---- C2-14: ANGLE_INVALID (+-180 / out-of-range) & opposite-sign directional ramp rejection ----
-            DanpungCpStandard.resetForTest();
-            DanpungJunction.resetForTest();
+            RuntimeFixture.resetCpDistances();
+            JunctionProbe.resetForTest();
             window(350);
-            boolean rejectInvalidAngle = DanpungJunction.select(8, DanpungCpStandard.ANGLE_INVALID, -1, 0, rightExitSet)[0] < 0
-                    && DanpungJunction.select(23, DanpungCpStandard.ANGLE_INVALID, -1, 0, rightExitSet)[0] < 0
-                    && DanpungJunction.select(23, -1, -1, 0, rightExitSet)[0] < 0
-                    && DanpungJunction.select(53, -1, -1, 0, rightExitSet)[0] < 0
-                    && DanpungJunction.select(22, 1, -1, 0, leftExitSet)[0] < 0
-                    && DanpungJunction.select(52, 1, -1, 0, leftExitSet)[0] < 0
-                    && !DanpungJunction.rightExit(8, DanpungCpStandard.ANGLE_INVALID)
-                    && !DanpungJunction.rightExit(23, DanpungCpStandard.ANGLE_INVALID);
+            boolean rejectInvalidAngle = JunctionProbe.select(8, DanpungCpStandard.ANGLE_INVALID, -1, 0, rightExitSet)[0] < 0
+                    && JunctionProbe.select(23, DanpungCpStandard.ANGLE_INVALID, -1, 0, rightExitSet)[0] < 0
+                    && JunctionProbe.select(23, -1, -1, 0, rightExitSet)[0] < 0
+                    && JunctionProbe.select(53, -1, -1, 0, rightExitSet)[0] < 0
+                    && JunctionProbe.select(22, 1, -1, 0, leftExitSet)[0] < 0
+                    && JunctionProbe.select(52, 1, -1, 0, leftExitSet)[0] < 0
+                    && !JunctionProbe.rightExit(8, DanpungCpStandard.ANGLE_INVALID)
+                    && !JunctionProbe.rightExit(23, DanpungCpStandard.ANGLE_INVALID);
             // In-place reroute on DM=8 flipping DU=+45 -> DU=180 clears RIGHT_ONE immediately
             FakeCluster clu14 = new FakeCluster();
             LaneOwner lo14 = new LaneOwner();
@@ -1078,48 +1755,35 @@ public final class HostCpStandardTest {
             LinkedHashMap<Integer, JvManeuver> map14 = new LinkedHashMap<Integer, JvManeuver>();
             map14.put(Integer.valueOf(0), m14);
             lo14.Am.put(Integer.valueOf(1), map14);
-            DanpungJunction.useSetForTest = true;
-            DanpungJunction.setForTest = rightExitSet;
+
+            JunctionProbe.rows = rightExitSet;
             DanpungJunction.context(lo14, Integer.valueOf(1), jr14);
             int base14 = clu14.clu14.size();
             jr14.ba = 100; DanpungCpStandard.rawDistance(jr14, 100);
-            DanpungJunction.route(lo14);
+            JunctionProbe.route(lo14);
             boolean shownAt45 = clu14.clu14.size() == base14 + 1 && clu14.clu14.get(base14)[0] == RIGHT_ONE[0];
             m14.DU = 180; DanpungCpStandard.rawAngle(m14, 180);
-            DanpungJunction.route(lo14);
+            JunctionProbe.route(lo14);
             boolean clearedAt180 = clu14.clu14.size() == base14 + 2 && clu14.clu14.get(base14 + 1)[0] == DanpungJunction.NONE;
-            DanpungJunction.useSetForTest = false;
+
             check("C2-14 ANGLE_INVALID (+-180/out-of-range) and opposite-sign 22/23/52/53 angles reject/clear HUD exit diagrams",
                     rejectInvalidAngle && shownAt45 && clearedAt180);
         } finally {
             android.os.SystemClock.T = savedT;
             DanpungGuide.noHandler = savedNoHandler;
-            DanpungCpLaneSet.resetForTest();
-            DanpungJunction.resetForTest();
-            DanpungGuide.resetForTest();
-            DanpungLane.resetNaviForTest();
-            DanpungMainOwner.resetForTest();
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpLanes();
+            JunctionProbe.resetForTest();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetNavi();
+            RuntimeFixture.resetMain();
+            RuntimeFixture.resetCpTurn();
             android.os.SystemProperties.S.clear();
             android.os.SystemProperties.P.clear();
         }
     }
 
-    private static final class FakeSurfaceFrame {
-        public final int left, top, right, bottom;
-        FakeSurfaceFrame(int left, int top, int right, int bottom) {
-            this.left = left; this.top = top; this.right = right; this.bottom = bottom;
-        }
-    }
-    private static final class FakeSurfaceHolder {
-        private final FakeSurfaceFrame frame;
-        FakeSurfaceHolder(int w, int h) { this.frame = new FakeSurfaceFrame(0, 0, w, h); }
-        public Object getSurfaceFrame() { return frame; }
-    }
-    private static final class FakeSurfaceView extends android.view.View {
-        private final FakeSurfaceHolder holder;
-        FakeSurfaceView(int holderW, int holderH) { this.holder = new FakeSurfaceHolder(holderW, holderH); }
-        public Object getHolder() { return holder; }
+    private static final class FakeSurfaceView extends android.view.SurfaceView {
+        FakeSurfaceView(int w, int h) { frame.right = w; frame.bottom = h; }
     }
 
     /** Send one finger through the split path and compare the coordinates delivered to the phone. */
@@ -1549,11 +2213,13 @@ public final class HostCpStandardTest {
             int callsAfterFirst = compactView.setLayoutParamsCalls;
             int parentCallsAfterFirst = fixedParent.setLayoutParamsCalls;
             DanpungAaSide.fixCompactSurfaceLayout(compactView, false); // idempotent
+            int activeListeners = compactView.layoutListenerCountForTest();
             android.view.View nullLpView = new android.view.View();
             DanpungAaSide.fixCompactSurfaceLayout(nullLpView, false);
             check("aaside-surface-layout-compact-and-parent",
                     wideUntouched && callsAfterFirst == 1 && compactView.setLayoutParamsCalls == 1
-                    && compactView.layoutListenerCountForTest() == 1
+                    && activeListeners == 1 && compactView.layoutListenerCountForTest() == 0
+                    && nullLpView.layoutListenerCountForTest() == 1
                     && compactView.getLayoutParams().width == -1 && compactView.getLayoutParams().height == -1
                     && parentCallsAfterFirst == 1 && fixedParent.setLayoutParamsCalls == 1
                     && fixedParent.getLayoutParams().width == -1
@@ -1781,7 +2447,7 @@ public final class HostCpStandardTest {
                 DanpungLane.root = snapRoot.toString() + java.io.File.separator;
 
                 // No wide snapshots, layout or touch logs. One numeric record for the chosen codec when logging.
-                DanpungAaSide.simulateProcessRestartForTest();
+                RuntimeFixture.restartAa();
                 android.os.SystemProperties.P.clear();
                 android.os.SystemProperties.P.put("persist.danpung.log", 0);
                 android.os.SystemProperties.P.put(DanpungAaSide.KEY_CLIMATE, 1);
@@ -1792,7 +2458,7 @@ public final class HostCpStandardTest {
                 DanpungAaSide.width(1920, 720, 240, 167, 60, 3);
                 DanpungAaSide.fixCompactSurfaceLayout(wideView, true);
                 DanpungAaSide.onCompactVideoConfig(1920, 1080, 0, 358, true);
-                DanpungAaSide.flushSnapForTest();
+                RuntimeFixture.flushAa();
                 boolean wideNoSnapOff = !java.nio.file.Files.exists(gpmFiles.resolve("danpung-aa.snap"))
                         && android.util.Log.LINES.isEmpty();
 
@@ -1803,7 +2469,7 @@ public final class HostCpStandardTest {
                 DanpungAaSide.width(1920, 720, 240, 167, 60, 3);
                 DanpungAaSide.fixCompactSurfaceLayout(wideView, true);
                 DanpungAaSide.onCompactVideoConfig(1920, 1080, 0, 358, true);
-                DanpungAaSide.flushSnapForTest();
+                RuntimeFixture.flushAa();
                 boolean wideNoExtraLogsOn = !java.nio.file.Files.exists(gpmFiles.resolve("danpung-aa.snap"));
                 int wideChoices = 0;
                 for (String line : android.util.Log.LINES) {
@@ -1816,7 +2482,7 @@ public final class HostCpStandardTest {
                 boolean wideNoSnap = wideNoSnapOff && wideNoExtraLogsOn && wideChoices == 1;
 
                 // Session 1 while log=off in real GPM startup order (MainActivity.az -> fixCompactSurfaceLayout BEFORE begin()):
-                // 4-level parent tree (p0..p3) + private FakeSurfaceHolder 1920x1080 + rail touches -> saved to danpung-aa.snap!
+                // 4-level parent tree (p0..p3) + private Android SurfaceHolder 1920x1080 + rail touches -> saved to danpung-aa.snap!
                 android.os.SystemProperties.P.put("persist.danpung.log", 0);
                 DanpungLog.reset();
                 android.util.Log.LINES.clear();
@@ -1865,7 +2531,7 @@ public final class HostCpStandardTest {
                 // 5s idle flush while log=off updates snapTouchSum in danpung-aa.snap without emitting logcat
                 android.os.SystemClock.T += 5001L;
                 DanpungAaSide.flushIdleTouchIfDue();
-                DanpungAaSide.flushSnapForTest();
+                RuntimeFixture.flushAa();
                 java.nio.file.Path snapPath = gpmFiles.resolve("danpung-aa.snap");
                 java.nio.file.Path prevPath = gpmFiles.resolve("danpung-aa.snap.prev");
                 java.nio.file.Path tmpPath = gpmFiles.resolve(".danpung-aa.snap.tmp");
@@ -1892,7 +2558,7 @@ public final class HostCpStandardTest {
                 android.view.MotionEvent tMultiUp = android.view.MotionEvent.obtain(
                         200L, 210L, 6 /* ACTION_POINTER_UP */, 2, pp2, pc2, 0, 0, 1f, 1f, 5, 0, 4098, 0);
                 DanpungAaSide.scaleCompactMotion(tMultiUp, 1280, 720, false);
-                DanpungAaSide.flushSnapForTest();
+                RuntimeFixture.flushAa();
                 String snap1AfterMulti = new String(java.nio.file.Files.readAllBytes(snapPath), "US-ASCII");
 
                 android.os.SystemProperties.P.put("persist.danpung.log", 1);
@@ -1913,7 +2579,7 @@ public final class HostCpStandardTest {
 
                 // Simulate head-unit reboot / GPM process restart with MainActivity.az() -> fixCompactSurfaceLayout BEFORE begin():
                 // snap1AfterMulti MUST rotate to danpung-aa.snap.prev and MUST NOT be overwritten by az()'s pre-begin aadisp!
-                DanpungAaSide.simulateProcessRestartForTest();
+                RuntimeFixture.restartAa();
                 android.view.ViewGroup twoP1 = new android.view.ViewGroup();
                 twoP1.setSizeForTest(1280, 720);
                 android.view.ViewGroup twoP0 = new android.view.ViewGroup();
@@ -1932,7 +2598,7 @@ public final class HostCpStandardTest {
                 DanpungAaSide.compactTouchHeight(465, false);
                 DanpungAaSide.onCompactVideoConfig(800, 480, 0, 15, false); // Config 1 fallback negotiation!
                 DanpungAaSide.scaleCompactMotion(tUpRail, 1280, 720, false);
-                DanpungAaSide.flushSnapForTest();
+                RuntimeFixture.flushAa();
                 boolean rotatedRebootPrevOk = java.nio.file.Files.isRegularFile(prevPath)
                         && snap1AfterMulti.equals(new String(java.nio.file.Files.readAllBytes(prevPath), "US-ASCII"));
 
@@ -1944,7 +2610,7 @@ public final class HostCpStandardTest {
                         sawSessionEndSum = true;
                     }
                 }
-                DanpungAaSide.flushSnapForTest();
+                RuntimeFixture.flushAa();
                 String snap2 = new String(java.nio.file.Files.readAllBytes(snapPath), "US-ASCII");
                 boolean snap2Ok = snap2.contains("aavcfg v=1 wide=0 clim=1 w=800 h=480 dpi=160 real=129 wm=0 hm=15")
                         && snap2.contains("dpi=160 real=129")
@@ -1952,7 +2618,7 @@ public final class HostCpStandardTest {
 
                 // Session 3 in the same process rotates snap2 -> danpung-aa.snap.prev
                 DanpungAaSide.width(800, 465, 160, 129, 30, 3);
-                DanpungAaSide.flushSnapForTest();
+                RuntimeFixture.flushAa();
                 boolean rotatedInProcPrevOk = snap2.equals(new String(java.nio.file.Files.readAllBytes(prevPath), "US-ASCII"));
 
                 // Session 3 (log=off): ACTION_MOVE never queues a snapshot, even on the 30th (periodic) event;
@@ -1961,10 +2627,10 @@ public final class HostCpStandardTest {
                 DanpungAaSide.compactTouchWidth(800, false);
                 DanpungAaSide.compactTouchHeight(465, false);
                 DanpungAaSide.onCompactVideoConfig(1920, 1080, 0, 0, false);
-                DanpungAaSide.flushSnapForTest();
+                RuntimeFixture.flushAa();
                 DanpungAaSide.scaleCompactMotion(tDown, 1280, 720, false);
                 for (int mv = 0; mv < 29; mv++) DanpungAaSide.scaleCompactMotion(tMove, 1280, 720, false); // events 2..30
-                DanpungAaSide.flushSnapForTest();
+                RuntimeFixture.flushAa();
                 String snap3Moves = new String(java.nio.file.Files.readAllBytes(snapPath), "US-ASCII");
                 boolean moveNeverSaves = !snap3Moves.contains("aatouch ");
                 java.lang.reflect.Field ioLock = DanpungAaSide.class.getDeclaredField("SNAP_IO");
@@ -1977,7 +2643,7 @@ public final class HostCpStandardTest {
                 boolean upQueuedNotWrittenInline = snap3WhileIoHeld.equals(snap3Moves);
                 boolean upWrittenAsync = awaitAaIdleSum(snapPath, "kind=sum count=31 ", 10_000L);
                 boolean snapThreadOk = aaSnapThreadIsSingleDaemon();
-                DanpungAaSide.flushSnapForTest();
+                RuntimeFixture.flushAa();
                 check("aaside-snap-move-never-saves-and-async-writer",
                         moveNeverSaves && upQueuedNotWrittenInline && upWrittenAsync && snapThreadOk);
 
@@ -1987,7 +2653,7 @@ public final class HostCpStandardTest {
             } catch (Exception snapErr) {
                 check("aaside-snap-exception-" + snapErr, false);
             } finally {
-                DanpungAaSide.flushSnapForTest();
+                RuntimeFixture.flushAa();
                 DanpungLane.root = savedRoot;
                 android.os.SystemClock.T = savedClock;
                 if (snapRoot != null) {
@@ -2059,22 +2725,22 @@ public final class HostCpStandardTest {
             android.os.SystemClock.T = 50_000L;
             android.os.SystemProperties.P.clear();
             android.os.SystemProperties.S.clear();
-            DanpungGuide.resetForTest();
-            DanpungCpTurn.resetForTest();
-            DanpungCpStandard.resetForTest();
-            DanpungCpLaneSet.resetForTest();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetCpDistances();
+            RuntimeFixture.resetCpLanes();
 
             // 1. CP detailed lanes NEVER show updateRemainDis: laneMeters(CP) is always -1,
             // activating CP lanes only emits OFF (0xFFFF) to wipe stale stock/AA labels, and DanpungResend never resends K_BOX.
             FakeCluster clu = new FakeCluster();
-            DanpungGuide.cpTbt(clu, 0x42, 300f, 0);
+            DanpungGuide.tbt(DanpungGuide.CP,clu, 0x42, 300f, 0);
             check("cp-lane-meters-always-minus-one-before-lanes",
-                    DanpungGuide.CP.bd == 300 && DanpungGuide.laneMeters(DanpungGuide.CP) == -1);
-            DanpungGuide.sent(DanpungGuide.CP, clu, 3, 1 << DanpungLane.FAM_R);
-            DanpungGuide.cpTbt(clu, 0x42, 250f, 0);
+                    DanpungGuide.CP.wire[3] == 300 && RuntimeFixture.laneMeters(DanpungGuide.CP) == -1);
+            DanpungGuide.recordLaneOutput(DanpungGuide.CP, clu, 3);
+            DanpungGuide.tbt(DanpungGuide.CP,clu, 0x42, 250f, 0);
             check("cp-lane-meters-always-minus-one-while-lanes-shown",
-                    DanpungGuide.CP.shown && DanpungGuide.CP.n == 3
-                    && DanpungGuide.laneMeters(DanpungGuide.CP) == -1
+                    DanpungGuide.CP.shown() && DanpungGuide.CP.lanes() == 3
+                    && RuntimeFixture.laneMeters(DanpungGuide.CP) == -1
                     && !DanpungGuide.CP.label.on);
             boolean onlyOffRemain = clu.remainCalls.size() > 0;
             for (int[] rc : clu.remainCalls) {
@@ -2096,38 +2762,38 @@ public final class HostCpStandardTest {
 
             // 2. DanpungGuide.cpDistanceInvalidate clears CP.bd and CP.ld immediately;
             // triggered by DanpungCpTurn.projection() returning 0 (non-lane-only) and DanpungCpLaneSet.decide (moved/back/restarted).
-            DanpungGuide.cpTbt(clu, 0x42, 420f, 0);
+            DanpungGuide.tbt(DanpungGuide.CP,clu, 0x42, 420f, 0);
             DanpungGuide.cpDistanceInvalidate(clu);
             check("cp-distance-invalidate-direct",
-                    DanpungGuide.CP.bd == -1 && DanpungGuide.CP.ld == -1 && !DanpungGuide.CP.label.on);
+                    DanpungGuide.CP.wire[3] == -1 && DanpungGuide.CP.wire[4] == -1 && !DanpungGuide.CP.label.on);
 
             // projection() returning 0 on non-lane-only unsupported turn invalidates CP.bd / CP.ld
             Fixture fx = new Fixture(99, 0, 0); // unsupported maneuver type -> projection() returns 0
-            DanpungGuide.cpTbt(clu, 0x42, 350f, 0);
+            DanpungGuide.tbt(DanpungGuide.CP,clu, 0x42, 350f, 0);
             int projRejected = DanpungCpTurn.projection(fx.owner, Integer.valueOf(1), fx.route, 0);
             check("cp-projection-zero-invalidates-distance",
-                    projRejected == 0 && DanpungGuide.CP.bd == -1 && DanpungGuide.CP.ld == -1);
+                    projRejected == 0 && DanpungGuide.CP.wire[3] == -1 && DanpungGuide.CP.wire[4] == -1);
 
             // DanpungCpLaneSet.route() moved / back / restarted invalidates CP.bd / CP.ld
             LaneOwner lo = new LaneOwner();
             lo.Ak = clu;
             DanpungCpLaneSet.route(lo, routeMsg(1, 0, 3, 1)); // initial seen=false -> cur=0
-            DanpungGuide.cpTbt(clu, 0x42, 310f, 0);
+            DanpungGuide.tbt(DanpungGuide.CP,clu, 0x42, 310f, 0);
             DanpungCpLaneSet.route(lo, routeMsg(1, 1, 3, 1)); // moved (0 -> 1)
-            boolean movedInv = DanpungGuide.CP.bd == -1 && DanpungGuide.CP.ld == -1;
-            DanpungGuide.cpTbt(clu, 0x42, 290f, 0);
+            boolean movedInv = DanpungGuide.CP.wire[3] == -1 && DanpungGuide.CP.wire[4] == -1;
+            DanpungGuide.tbt(DanpungGuide.CP,clu, 0x42, 290f, 0);
             DanpungCpLaneSet.route(lo, routeMsg(1, 0, 3, 1)); // back (1 -> 0)
-            boolean backInv = DanpungGuide.CP.bd == -1 && DanpungGuide.CP.ld == -1;
+            boolean backInv = DanpungGuide.CP.wire[3] == -1 && DanpungGuide.CP.wire[4] == -1;
             DanpungCpLaneSet.route(lo, routeMsg(0, 0, 3, 1)); // ended
-            DanpungGuide.cpTbt(clu, 0x42, 260f, 0);
+            DanpungGuide.tbt(DanpungGuide.CP,clu, 0x42, 260f, 0);
             DanpungCpLaneSet.route(lo, routeMsg(1, 0, 3, 1)); // restarted (0 -> 1)
-            boolean restartInv = DanpungGuide.CP.bd == -1 && DanpungGuide.CP.ld == -1;
+            boolean restartInv = DanpungGuide.CP.wire[3] == -1 && DanpungGuide.CP.wire[4] == -1;
             check("cp-laneset-decide-invalidates-moved-back-restarted",
                     movedInv && backInv && restartInv);
 
             // 3. cpTbtRaw uses DanpungCpStandard.exactMeters() (NOT derived guidanceMeters()).
-            DanpungCpTurn.resetForTest();
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetCpDistances();
             Fixture fEx = new Fixture(2, 0, 0);
             Object exScope = DanpungCpTurn.currentGuidanceScope();
             Object exTok = DanpungCpTurn.standaloneToken();
@@ -2142,27 +2808,27 @@ public final class HostCpStandardTest {
             DanpungCpStandard.routeBegin(fEx.route);
             DanpungCpStandard.rawTrip(fEx.route, 500);
             DanpungCpStandard.bindRouteContext(fEx.owner, fEx.route, exScope, exTok, true, 0);
-            DanpungCpStandard.observeRouteList(fEx.owner, fEx.route, exScope, exTok, 0);
+            DanpungCpStandard.bindRouteContext(fEx.owner, fEx.route, exScope, exTok, true, 0);
             DanpungCpStandard.rawLeg(exMan, 120);
             DanpungCpStandard.resolveDistanceForTurn(fEx.owner, Integer.valueOf(1), fEx.route, exScope, exTok, true);
             int derivedM = DanpungCpStandard.guidanceMeters(fEx.route); // 120 (derived estimate)
             int exactNone = DanpungCpStandard.exactMeters(fEx.route);   // -1 (no item 10)
             DanpungGuide.cpTbtRaw(clu, 0x42, fEx.route);
-            int bdWhenDerivedOnly = DanpungGuide.CP.bd;
+            int bdWhenDerivedOnly = DanpungGuide.CP.wire[3];
             fEx.distance(185); // real item 10 exactMeters == 185 (sets route.ba + rawDistance)
             DanpungGuide.cpTbtRaw(clu, 0x42, fEx.route);
-            int bdWhenExact = DanpungGuide.CP.bd;
+            int bdWhenExact = DanpungGuide.CP.wire[3];
             check("cp-tbt-raw-uses-exact-meters-only",
                     derivedM == 120 && exactNone == -1 && bdWhenDerivedOnly == -1 && bdWhenExact == 185);
 
-            // 4. DanpungStandard.detail() follows persist.danpung.log == 1 alone (no persist.danpung.detail.log).
+            // 4. DanpungLog.on() follows persist.danpung.log == 1 alone (no persist.danpung.detail.log).
             android.os.SystemProperties.P.clear();
             android.os.SystemProperties.S.clear();
             DanpungLog.reset();
-            boolean detailOff = !DanpungStandard.detail();
+            boolean detailOff = !DanpungLog.on();
             android.os.SystemProperties.P.put("persist.danpung.log", 1);
             DanpungLog.reset();
-            boolean detailOn = DanpungStandard.detail();
+            boolean detailOn = DanpungLog.on();
             check("standard-detail-follows-log-switch-only", detailOff && detailOn);
         } finally {
             android.os.SystemClock.T = savedT;
@@ -2170,11 +2836,34 @@ public final class HostCpStandardTest {
             android.os.SystemProperties.P.clear();
             android.os.SystemProperties.S.clear();
             DanpungLog.reset();
-            DanpungGuide.resetForTest();
-            DanpungCpTurn.resetForTest();
-            DanpungCpStandard.resetForTest();
-            DanpungCpLaneSet.resetForTest();
+            RuntimeFixture.resetGuide();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetCpDistances();
+            RuntimeFixture.resetCpLanes();
         }
+    }
+
+    // Independent reference for the original OEM frame and the existing
+    // callback path. Compare it with the production batch conversion as well.
+    private static byte[] stockFrame(int lanes, int[] status, int[] a, int[] b, int[] c) {
+        byte[] f = new byte[81];
+        f[0] = (byte) 0xf1;
+        f[1] = (byte) lanes;
+        int[] plan = new int[81];
+        plan[2] = lanes;
+        for (int k = 0; k < lanes; k++) {
+            plan[4 + k*4] = status[k]; plan[5 + k*4] = a[k];
+            plan[6 + k*4] = b[k]; plan[7 + k*4] = c[k];
+            f[3 + k] = (byte) status[k];
+            f[19 + 3 * k] = (byte) a[k];
+            f[20 + 3 * k] = (byte) b[k];
+            f[21 + 3 * k] = (byte) c[k];
+        }
+        byte[] expected = DanpungLane.encodeCp(f, status, a, b, c);
+        byte[] batch = DanpungCpLaneSet.compose(plan);
+        if (!java.util.Arrays.equals(expected == null ? f : expected, batch))
+            throw new AssertionError("lane batch differs from applyLanes");
+        return f;
     }
 
     private static void cpFork(String name, int status, int[] angles, int[] highlights,
@@ -2183,7 +2872,7 @@ public final class HostCpStandardTest {
         int[] straight = DanpungLane.cpLane(new int[]{1, 0, 0, 0}, new int[]{0}, new int[]{0}, 2);
         int[] states = {fork[0], straight[0]}, a = {fork[1], straight[1]};
         int[] b = {fork[2], straight[2]}, c = {fork[3], straight[3]};
-        byte[] original = DanpungCpLaneSet.frame(2, states, a, b, c);
+        byte[] original = stockFrame(2, states, a, b, c);
         byte[] out = DanpungLane.encodeCp(original, states, a, b, c);
         if (out == null) out = original;
         check(name, out[3] == color && out[4] == 2 && out[19] == first && out[20] == second
@@ -2214,7 +2903,7 @@ public final class HostCpStandardTest {
             b[i] = rows[4 * i + 2];
             c[i] = rows[4 * i + 3];
         }
-        byte[] input = DanpungCpLaneSet.frame(n, status, a, b, c);
+        byte[] input = stockFrame(n, status, a, b, c);
         byte[] out = DanpungLane.encodeCp(input, status, a, b, c);
         if (out == null) out = input;
         for (int i = 0; i < n; i++) {
@@ -2272,7 +2961,7 @@ public final class HostCpStandardTest {
         cpFork("usable single", 1, straight, null, 1, 1, 0, 0);
         int[] fork = DanpungLane.cpLane(new int[]{1, 0, 0, 0}, leftFork, null, 1);
         int[] states = {fork[0]}, a = {fork[1]}, b = {fork[2]}, c = {0};
-        byte[] frame = DanpungCpLaneSet.frame(1, states, a, b, c);
+        byte[] frame = stockFrame(1, states, a, b, c);
         c[0] = DanpungLane.ARROW_HIGHLIGHT;
         byte[] encoded = DanpungLane.encodeCp(frame, states, a, b, c);
         check("highlight in unused slot leaves usable fork neutral", encoded != null && encoded[3] == 5);
@@ -2282,8 +2971,8 @@ public final class HostCpStandardTest {
     }
 
     private static void boundManeuverLanes() {
-        DanpungCpLaneSet.resetForTest();
-        DanpungCpTurn.resetForTest();
+        RuntimeFixture.resetCpLanes();
+        RuntimeFixture.resetCpTurn();
         FakeCluster cluster = new FakeCluster();
         LaneOwner owner = new LaneOwner();
         owner.Ak = cluster;
@@ -2335,7 +3024,7 @@ public final class HostCpStandardTest {
         private final int id, type;
         private final int[] ints;
         private long[] longs;
-        private final String[] strings;
+        private String[] strings;
         LateItem(int id, int type, int... ints) {
             this.id = id; this.type = type; this.ints = ints; this.strings = null;
         }
@@ -2370,12 +3059,19 @@ public final class HostCpStandardTest {
         Integer lastComp;
         Object lastRoute;
         boolean heldLockInA;
+        Runnable firstComponent;
 
         // Mimics stock u.d(msg) behavior: populates Am[compId][idx] (when item 0 omitted, iterates Am.keySet()!)
+        private int[] stockFirst(LateMsg msg,int id) {
+            for (LateItem item : msg.items) {
+                if (item!=null && item.id==id) return item.ints;
+            }
+            return null;
+        }
         void stockD(LateMsg msg) {
-            int[] idx = DanpungCpRoute.itemInts(msg, 1);
+            int[] idx=stockFirst(msg,1);
             if (idx == null || idx.length == 0) return;
-            int[] ids = DanpungCpRoute.itemInts(msg, 0);
+            int[] ids=stockFirst(msg,0);
             if (ids != null && ids.length > 0) {
                 for (int id : ids) {
                     Integer key = Integer.valueOf(id);
@@ -2398,6 +3094,7 @@ public final class HostCpStandardTest {
         private void a(Integer compId, Object route) {
             heldLockInA = Thread.holdsLock(DanpungCpTurn.class);
             aCalls++;
+            if (aCalls == 1 && firstComponent != null) firstComponent.run();
             lastComp = compId;
             lastRoute = route;
         }
@@ -2450,6 +3147,26 @@ public final class HostCpStandardTest {
 
     static void lateManeuverDetailTests() {
         try {
+            // Both components have the same index, turn, direction and near distance.
+            // A hold may cross the window for the same component, never for another.
+            int win=DanpungStandard.window(false);
+            int nearStep=DanpungStandard.cpStep(1,7);
+            int otherStep=DanpungStandard.cpStep(32769,7);
+            RuntimeFixture.resetHold();
+            DanpungStandard.stockHeld(nearStep,13,270,70,270,win-1);
+            int[] continued=DanpungStandard.stockHeld(nearStep,13,270,70,270,win+1);
+            int[] changed=DanpungStandard.stockHeld(otherStep,13,270,70,270,win+1);
+            check("cp-component-hold key="+nearStep+"/"+otherStep+" bar="+continued[2]+"/"+changed[2],
+                    nearStep!=otherStep && continued[2]>0 && changed[2]==0);
+            RuntimeFixture.resetHold();
+
+            // Distance text and unit are scalars, even when the first entry is plausible.
+            LateItem multiText=new LateItem(11,10,"25");
+            multiText.strings=new String[]{"25","400"};
+            LateMsg mixedText=new LateMsg(multiText,new LateItem(12,8,1));
+            check("duplicate-display-values", !DanpungCpRoute.hasFreshDisplayDistance(mixedText,"25")
+                    && new DanpungCpTurn.DistanceItems(mixedText,false).digits("25",1)<0);
+
             // 0. DanpungCpRoute.itemInts boundary checks
             LateMsg goodMsg = new LateMsg(new LateItem(0, 5, 1, 2), new LateItem(1, 5, 7));
             LateMsg badTypeMsg = new LateMsg(new LateItem(1, 10, 7));
@@ -2463,7 +3180,7 @@ public final class HostCpStandardTest {
                     && DanpungCpRoute.itemInts(null, 0) == null);
 
             // 1. Explicit item 0: 0x5201 -> 0x5202 fires u.a once, lock-free, one-shot on duplicate
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpTurn();
             LateU u1 = new LateU();
             Route r1 = new Route(); r1.aR = 1; r1.bd = new int[]{0};
             u1.Al.put(Integer.valueOf(1), r1);
@@ -2477,8 +3194,54 @@ public final class HostCpStandardTest {
             dispatchManeuver(u1, mMsg1); // duplicate 0x5202 must be strict one-shot
             check("101-explicit-item0-oneshot-lockfree", firstOk && u1.aCalls == 1);
 
+            // Callback A may remove or replace B's maneuver, or replace the
+            // distance on the same route object. Recheck the specific receipt.
+            for (final int action : new int[]{0,1,2,3}) {
+                RuntimeFixture.resetCpTurn();
+                final LateU two = new LateU();
+                for (int component : new int[]{1,2}) {
+                    Route route = new Route(); route.aR = 1; route.bd = new int[]{0};
+                    two.Al.put(Integer.valueOf(component), route);
+                }
+                two.firstComponent = new Runnable() {
+                    public void run() {
+                        if (action == 1) two.Am.get(2).remove(0);
+                        if (action == 2) two.Am.get(2).put(0, new Maneuver());
+                        if (action == 3) DanpungCpTurn.routeUpdated(two, new LateMsg(
+                                new LateItem(0,5,2),new LateItem(1,8,1),new LateItem(10,6,100)));
+                    }
+                };
+                LateItem both = new LateItem(0,5,1,2);
+                DanpungCpTurn.routeUpdated(two, new LateMsg(both,new LateItem(1,8,1),new LateItem(10,6,350)));
+                dispatchManeuver(two,new LateMsg(both,new LateItem(1,5,0)));
+                check("late-multi-identity-" + action + " calls=" + two.aCalls,
+                        two.aCalls == (action == 0 ? 2 : 1) && !two.heldLockInA);
+            }
+
+            // An omitted target is legal. A corrupt explicit selector must never imply a broadcast.
+            LateItem targetOne = new LateItem(0,5,1), indexZero = new LateItem(1,5,0);
+            LateMsg[] ambiguous = {
+                new LateMsg(new LateItem(0,5),indexZero),
+                new LateMsg(new LateItem(0,8,1),indexZero),
+                new LateMsg(targetOne,new LateItem(0,5,2),indexZero),
+                new LateMsg(targetOne,indexZero,new LateItem(1,5,1)),
+                new LateMsg(targetOne,new LateItem(1,5,0,1)),
+                new LateMsg(new LateItem(0,5,1,65536),indexZero),
+            };
+            for (int i=0;i<ambiguous.length;i++) {
+                RuntimeFixture.resetCpTurn();
+                LateU mix=new LateU();
+                Route active=new Route(); active.aR=1;active.bd=new int[]{0};
+                mix.Al.put(Integer.valueOf(1),active);
+                DanpungCpTurn.routeUpdated(mix,rMsg1);
+                dispatchManeuver(mix,ambiguous[i]);
+                check("late-invalid-selector-"+i+" calls="+mix.aCalls, mix.aCalls==0);
+                dispatchManeuver(mix,mMsg1);
+                check("late-selector-recovery-"+i,mix.aCalls==1);
+            }
+
             // 2. Omitted item 0 with empty Am: beforeManeuver pre-seeds Am[1] so stock u.d populates it
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpTurn();
             LateU u2 = new LateU();
             Route r2 = new Route(); r2.aR = 1; r2.bd = new int[]{3};
             u2.Al.put(Integer.valueOf(1), r2);
@@ -2492,7 +3255,7 @@ public final class HostCpStandardTest {
                     && u2.Am.get(Integer.valueOf(1)).get(Integer.valueOf(3)) != null);
 
             // 3. Non-current maneuver index ignored, then matching index still fires
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpTurn();
             LateU u3 = new LateU();
             Route r3 = new Route(); r3.aR = 1; r3.bd = new int[]{0};
             u3.Al.put(Integer.valueOf(1), r3);
@@ -2503,7 +3266,7 @@ public final class HostCpStandardTest {
             check("101-noncurrent-index-ignored-then-current-fires", nonCurrentIgnored && u3.aCalls == 1);
 
             // 4. Wrong component ID ignored
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpTurn();
             LateU u4 = new LateU();
             Route r4 = new Route(); r4.aR = 1; r4.bd = new int[]{0};
             u4.Al.put(Integer.valueOf(1), r4);
@@ -2512,7 +3275,7 @@ public final class HostCpStandardTest {
             check("101-wrong-compId-ignored", u4.aCalls == 0);
 
             // 5. Post-stop (aR==0) & release() ignored
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpTurn();
             LateU u5a = new LateU();
             Route r5a = new Route(); r5a.aR = 1; r5a.bd = new int[]{0};
             u5a.Al.put(Integer.valueOf(1), r5a);
@@ -2521,7 +3284,7 @@ public final class HostCpStandardTest {
             dispatchManeuver(u5a, mMsg1);
             boolean ar0Ignored = u5a.aCalls == 0;
 
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpTurn();
             LateU u5b = new LateU();
             Route r5b = new Route(); r5b.aR = 1; r5b.bd = new int[]{0};
             u5b.Al.put(Integer.valueOf(1), r5b);
@@ -2531,7 +3294,7 @@ public final class HostCpStandardTest {
             check("101-post-stop-aR0-and-release-ignored", ar0Ignored && u5b.aCalls == 0);
 
             // 6. Stale route, reset(), guidanceMode(DISABLE), sessionCreated(), expireRoute() ignored
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpTurn();
             LateU u6a = new LateU();
             Route r6a = new Route(); r6a.aR = 1; r6a.bd = new int[]{0};
             u6a.Al.put(Integer.valueOf(1), r6a);
@@ -2541,7 +3304,7 @@ public final class HostCpStandardTest {
             dispatchManeuver(u6a, mMsg1);
             boolean staleRouteIgnored = u6a.aCalls == 0;
 
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpTurn();
             LateU u6b = new LateU();
             Route r6b = new Route(); r6b.aR = 1; r6b.bd = new int[]{0};
             u6b.Al.put(Integer.valueOf(1), r6b);
@@ -2550,7 +3313,7 @@ public final class HostCpStandardTest {
             dispatchManeuver(u6b, mMsg1);
             boolean resetIgnored = u6b.aCalls == 0;
 
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpTurn();
             LateU u6c = new LateU();
             Route r6c = new Route(); r6c.aR = 1; r6c.bd = new int[]{0};
             u6c.Al.put(Integer.valueOf(1), r6c);
@@ -2560,7 +3323,7 @@ public final class HostCpStandardTest {
             dispatchManeuver(u6c, mMsg1);
             boolean disableIgnored = u6c.aCalls == 0;
 
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpTurn();
             LateU u6d = new LateU();
             Route r6d = new Route(); r6d.aR = 1; r6d.bd = new int[]{0};
             u6d.Al.put(Integer.valueOf(1), r6d);
@@ -2569,8 +3332,8 @@ public final class HostCpStandardTest {
             dispatchManeuver(u6d, mMsg1);
             boolean sessionCreatedIgnored = u6d.aCalls == 0;
 
-            DanpungCpTurn.resetForTest();
-            DanpungMainOwner.resetForTest();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetMain();
             LateU u6e = new LateU();
             Route r6e = new Route(); r6e.aR = 1; r6e.bd = new int[]{0};
             u6e.Al.put(Integer.valueOf(1), r6e);
@@ -2588,8 +3351,56 @@ public final class HostCpStandardTest {
                     staleRouteIgnored && resetIgnored && disableIgnored
                     && sessionCreatedIgnored && expireRouteIgnored);
 
+            for (final int point : new int[]{1,2}) {
+                RuntimeFixture.resetCpTurn(); RuntimeFixture.resetMain();
+                final LateU replace=new LateU();
+                final Route road=new Route(); road.aR=1; road.bd=new int[]{0};
+                replace.Al.put(Integer.valueOf(1),road);
+                DanpungCpTurn.sent(replace,Integer.valueOf(1),road,67,null);
+                Object first=DanpungCpTurn.routeReceipt(replace);
+                final Object[] second={null};
+                DanpungCpTurn.expireRoute(replace,first,new java.util.concurrent.Callable<Boolean>() {
+                    int calls;
+                    public Boolean call() {
+                        if (++calls==point) {
+                            DanpungCpTurn.sent(replace,Integer.valueOf(1),road,70,null);
+                            second[0]=DanpungCpTurn.routeReceipt(replace);
+                        }
+                        return Boolean.TRUE;
+                    }
+                });
+                FakeCluster output=(FakeCluster)replace.Ak;
+                check("expire-reentrant-"+point+" blanked="+output.tbt.size(),second[0]!=null && second[0]!=first
+                        && second[0]==DanpungCpTurn.routeReceipt(replace) && output.tbt.isEmpty());
+            }
+            for (final boolean fail : new boolean[]{true,false}) {
+                RuntimeFixture.resetCpTurn(); RuntimeFixture.resetMain();
+                final LateU replace=new LateU();
+                final Route road=new Route(); road.aR=1; road.bd=new int[]{0};
+                replace.Al.put(Integer.valueOf(1),road);
+                DanpungCpTurn.sent(replace,Integer.valueOf(1),road,67,null);
+                final Object[] next={null};
+                FakeCluster output=(FakeCluster)replace.Ak;
+                DanpungCpTurn.distanceSent(output);
+                output.duringHudDistance=new Runnable() {
+                    public void run() {
+                        DanpungCpTurn.sent(replace,Integer.valueOf(1),road,70,null);
+                        next[0]=DanpungCpTurn.routeReceipt(replace);
+                        if(fail) throw new IllegalStateException("synthetic HUD failure after replacement");
+                    }
+                };
+                try {
+                    java.lang.reflect.Method clear=DanpungCpTurn.class.getDeclaredMethod("clearOwnedTurnOutputs",
+                            Object.class,Integer.TYPE,Object.class);
+                    clear.setAccessible(true);
+                    clear.invoke(null,replace,Integer.valueOf(1),new Object());
+                } catch (Exception problem) { throw new AssertionError(problem); }
+                check("clear-reentrant-"+fail+" blanked="+output.tbt.size(),next[0]!=null
+                        && next[0]==DanpungCpTurn.routeReceipt(replace) && output.tbt.isEmpty());
+            }
+
             // 7. Superseded bd[0] index ignored
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpTurn();
             LateU u7 = new LateU();
             Route r7 = new Route(); r7.aR = 1; r7.bd = new int[]{0};
             u7.Al.put(Integer.valueOf(1), r7);
@@ -2598,39 +3409,40 @@ public final class HostCpStandardTest {
             dispatchManeuver(u7, mMsg1);
             check("101-superseded-bd0-ignored", u7.aCalls == 0);
 
+            long beforeTtl = android.os.SystemClock.T;
             // 8. Monotonic TTL boundary: <= 10,000 ms renders, 10,001 ms & backward clock drop, re-route refreshes atMs
-            DanpungCpTurn.resetForTest();
-            DanpungCpTurn.clockForTest = Long.valueOf(50000L);
+            RuntimeFixture.resetCpTurn();
+            android.os.SystemClock.T = 50000L;
             LateU u8a = new LateU();
             Route r8a = new Route(); r8a.aR = 1; r8a.bd = new int[]{0};
             u8a.Al.put(Integer.valueOf(1), r8a);
             DanpungCpTurn.routeUpdated(u8a, rMsg1);
-            DanpungCpTurn.clockForTest = Long.valueOf(60000L); // exactly 10,000 ms -> valid
+            android.os.SystemClock.T = 60000L; // exactly 10,000 ms -> valid
             dispatchManeuver(u8a, mMsg1);
             boolean atLimitOk = u8a.aCalls == 1;
 
-            DanpungCpTurn.resetForTest();
-            DanpungCpTurn.clockForTest = Long.valueOf(50000L);
+            RuntimeFixture.resetCpTurn();
+            android.os.SystemClock.T = 50000L;
             LateU u8b = new LateU();
             Route r8b = new Route(); r8b.aR = 1; r8b.bd = new int[]{0};
             u8b.Al.put(Integer.valueOf(1), r8b);
             DanpungCpTurn.routeUpdated(u8b, rMsg1);
-            DanpungCpTurn.clockForTest = Long.valueOf(60001L); // 10,001 ms -> expired
+            android.os.SystemClock.T = 60001L; // 10,001 ms -> expired
             dispatchManeuver(u8b, mMsg1);
             boolean pastLimitDropped = u8b.aCalls == 0;
 
-            DanpungCpTurn.resetForTest();
-            DanpungCpTurn.clockForTest = Long.valueOf(50000L);
+            RuntimeFixture.resetCpTurn();
+            android.os.SystemClock.T = 50000L;
             LateU u8c = new LateU();
             Route r8c = new Route(); r8c.aR = 1; r8c.bd = new int[]{0};
             u8c.Al.put(Integer.valueOf(1), r8c);
             DanpungCpTurn.routeUpdated(u8c, rMsg1);
-            DanpungCpTurn.clockForTest = Long.valueOf(49999L); // backward clock -> expired
+            android.os.SystemClock.T = 49999L; // backward clock -> expired
             dispatchManeuver(u8c, mMsg1);
             boolean backwardDropped = u8c.aCalls == 0;
 
-            DanpungCpTurn.resetForTest();
-            DanpungCpTurn.clockForTest = Long.valueOf(50000L);
+            RuntimeFixture.resetCpTurn();
+            android.os.SystemClock.T = 50000L;
             LateU u8d = new LateU();
             Route r8d = new Route(); r8d.aR = 1; r8d.bd = new int[]{0};
             u8d.Al.put(Integer.valueOf(1), r8d);
@@ -2638,19 +3450,20 @@ public final class HostCpStandardTest {
             LateMsg rMsgDist1 = new LateMsg(new LateItem(0, 5, 1), new LateItem(1, 8, 1), new LateItem(10, 6, 220));
             LateMsg rMsgPartial = new LateMsg(new LateItem(0, 5, 1), new LateItem(7, 6, 900));
             DanpungCpTurn.routeUpdated(u8d, rMsgDist0);
-            DanpungCpTurn.clockForTest = Long.valueOf(65000L); // partial/state-only without Item 10 must NOT refresh atMs
+            android.os.SystemClock.T = 65000L; // partial/state-only without Item 10 must NOT refresh atMs
             DanpungCpTurn.routeUpdated(u8d, rMsgPartial);
             DanpungCpTurn.routeUpdated(u8d, rMsgStateOnly);
-            DanpungCpTurn.clockForTest = Long.valueOf(65100L);
+            android.os.SystemClock.T = 65100L;
             dispatchManeuver(u8d, mMsg1);
             boolean partialDidNotRefresh = u8d.aCalls == 0;
             u8d.Am.clear();
-            DanpungCpTurn.clockForTest = Long.valueOf(65200L); // re-route reusing idx=0 WITH fresh Item 10 refreshes atMs
+            android.os.SystemClock.T = 65200L; // re-route reusing idx=0 WITH fresh Item 10 refreshes atMs
             DanpungCpTurn.routeUpdated(u8d, rMsgDist1);
-            DanpungCpTurn.clockForTest = Long.valueOf(65500L);
+            android.os.SystemClock.T = 65500L;
             dispatchManeuver(u8d, mMsg1);
+            android.os.SystemClock.T = beforeTtl;
             // Fresh route with state-only (no Item 10) must NOT register a pending maneuver.
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpTurn();
             LateU u8e = new LateU();
             Route r8e = new Route(); r8e.aR = 1; r8e.bd = new int[]{0};
             u8e.Al.put(Integer.valueOf(1), r8e);
@@ -2663,7 +3476,7 @@ public final class HostCpStandardTest {
                     atLimitOk && pastLimitDropped && backwardDropped && rerouteRefreshOk);
 
             for (boolean exactOnly : new boolean[]{false, true}) {
-                DanpungCpTurn.resetForTest();
+                RuntimeFixture.resetCpTurn();
                 LateU owner = new LateU();
                 Route route = new Route();
                 route.bd = new int[]{0};
@@ -2680,7 +3493,7 @@ public final class HostCpStandardTest {
             }
 
             for (boolean priorPair : new boolean[]{false, true}) {
-                DanpungCpTurn.resetForTest();
+                RuntimeFixture.resetCpTurn();
                 LateU owner = new LateU();
                 Route route = new Route();
                 route.bd = new int[]{0};
@@ -2696,34 +3509,75 @@ public final class HostCpStandardTest {
                 check("rounded-km-repeat-after-exact-80-prior-pair-" + priorPair, owner.aCalls == 1);
             }
         } finally {
-            DanpungCpTurn.resetForTest();
-            DanpungMainOwner.resetForTest();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetMain();
+        }
+    }
+
+    public static final class AddressCursor {
+        final int[] address;
+        final int replaced;
+        int groups;
+        final boolean aliased;
+        AddressCursor(int original,int replaced,boolean aliased) {
+            this.address = new int[]{original};
+            this.replaced = replaced;
+            this.aliased = aliased;
+        }
+        public AddressCursor getItemGroup() {
+            if (++groups > 1) address[0]=replaced;
+            return this;
+        }
+        public int getItemCnt() { return 2; }
+        public LateItem getObjItem(int pos) {
+            if (pos==0) return new LateItem(0,5,address);
+            if (aliased) address[0]=replaced;
+            return new LateItem(18,8,0);
         }
     }
 
     static void laneOnlyPacketShape() {
+        RuntimeFixture.resetCpTurn();
+        LateU owner=new LateU();
+        owner.Al.put(1,new Route());
+        Route stopped=new Route();
+        stopped.aR=0;
+        owner.Al.put(2,stopped);
+        for(boolean reused:new boolean[]{false,true}) {
+            for(int first:new int[]{1,2}) {
+                AddressCursor cursor=new AddressCursor(first,3-first,reused);
+                boolean allowed=DanpungCpTurn.isLaneOnlyRouteSignal(owner,cursor);
+                check("first validated target="+first+" reused="+reused+" passes="+cursor.groups
+                        +" accepted="+allowed, cursor.groups==1 && allowed==(first==1));
+            }
+        }
+        check("unaddressed lanes require all live routes",!DanpungCpTurn.isLaneOnlyRouteSignal(owner,
+                new LateMsg(new LateItem(18,8,0))));
+        stopped.aR=3;
+        check("unaddressed lanes allow a fully live table",DanpungCpTurn.isLaneOnlyRouteSignal(owner,
+                new LateMsg(new LateItem(18,8,0))));
         LateItem address = new LateItem(0, 5, 1), hide = new LateItem(18, 8, 0);
-        check("lane-only-independent-scalars", DanpungCpRoute.isLaneOnlyUpdate(
+        check("lane-only-independent-scalars", CpRouteProbe.isLaneOnlyUpdate(
                 new LateMsg(address, new LateItem(16, 5, 1), new LateItem(17, 5, 3), hide), 1, false));
         for (int id = 16; id <= 18; id++) {
             LateItem field = new LateItem(id, 5, 1);
-            check("lane-only-duplicate-" + id, !DanpungCpRoute.isLaneOnlyUpdate(new LateMsg(address, field, field), 1, true));
-            check("lane-only-vector-" + id, !DanpungCpRoute.isLaneOnlyUpdate(
+            check("lane-only-duplicate-" + id, !CpRouteProbe.isLaneOnlyUpdate(new LateMsg(address, field, field), 1, true));
+            check("lane-only-vector-" + id, !CpRouteProbe.isLaneOnlyUpdate(
                     new LateMsg(address, new LateItem(id, 5, 1, 0)), 1, true));
         }
         for (int id : new int[]{5, 6, 15, 20}) {
-            check("lane-only-unrelated-item-" + id, !DanpungCpRoute.isLaneOnlyUpdate(
+            check("lane-only-unrelated-item-" + id, !CpRouteProbe.isLaneOnlyUpdate(
                     new LateMsg(address, hide, new LateItem(id, 5, 1)), 1, false));
         }
-        check("lane-only-null-entry", !DanpungCpRoute.isLaneOnlyUpdate(new LateMsg(address, null, hide), 1, false));
-        check("lane-only-duplicate-address-entries", !DanpungCpRoute.isLaneOnlyUpdate(new LateMsg(address, hide, address), 1, false));
-        check("lane-only-duplicate-destinations", !DanpungCpRoute.isLaneOnlyUpdate(
+        check("lane-only-null-entry", !CpRouteProbe.isLaneOnlyUpdate(new LateMsg(address, null, hide), 1, false));
+        check("lane-only-duplicate-address-entries", !CpRouteProbe.isLaneOnlyUpdate(new LateMsg(address, hide, address), 1, false));
+        check("lane-only-duplicate-destinations", !CpRouteProbe.isLaneOnlyUpdate(
                 new LateMsg(new LateItem(0, 5, 1, 1), hide), -1, true));
         LateMsg multi = new LateMsg(new LateItem(0, 5, 1, 2), hide);
-        check("lane-only-distinct-multiple-destinations", DanpungCpRoute.isLaneOnlyUpdate(multi, -1, false)
-                && !DanpungCpRoute.isLaneOnlyUpdate(multi, 1, false));
-        check("lane-only-unaddressed-opt-in", DanpungCpRoute.isLaneOnlyUpdate(new LateMsg(hide), 1, true)
-                && !DanpungCpRoute.isLaneOnlyUpdate(new LateMsg(hide), 1, false));
+        check("lane-only-distinct-multiple-destinations", CpRouteProbe.isLaneOnlyUpdate(multi, -1, false)
+                && !CpRouteProbe.isLaneOnlyUpdate(multi, 1, false));
+        check("lane-only-unaddressed-opt-in", CpRouteProbe.isLaneOnlyUpdate(new LateMsg(hide), 1, true)
+                && !CpRouteProbe.isLaneOnlyUpdate(new LateMsg(hide), 1, false));
     }
 
     static void auxiliaryRouteItemsAndMixedLanes() {
@@ -2741,12 +3595,28 @@ public final class HostCpStandardTest {
             check("aux-boolean-bound-" + id, DanpungCpRoute.routeSignal(new LateMsg(address, new LateItem(id, 9, 0, 2)), 1) == -1);
             LateMsg piggy = new LateMsg(address, new LateItem(18, 8, 1), new LateItem(id, 5, 1));
             check("aux-wrong-type-" + id, DanpungCpRoute.routeSignal(piggy, 1) == -1
-                    && !DanpungCpRoute.isLaneOnlyUpdate(piggy, 1, false));
+                    && !CpRouteProbe.isLaneOnlyUpdate(piggy, 1, false));
         }
 
         int missing = Integer.MIN_VALUE;
         LateItem[] fields = {new LateItem(1, 8, 1), new LateItem(16, 5, 1), new LateItem(17, 5, 2),
                 new LateItem(18, 8, 0), new LateItem(13, 5, 7, 8)};
+        LateItem[] jumbo = Arrays.copyOf(fields, 257);
+        Arrays.fill(jumbo, fields.length, 256, new LateItem(3, 8, 0));
+        jumbo[256] = new LateItem(18, 8, 1); // conflicting flag just beyond the old truncation
+        check("no partial lane decision on oversized route",
+                DanpungCpLaneSet.readRoute(new LateMsg(jumbo)) == null);
+        check("last legal route item is examined", Arrays.equals(
+                DanpungCpLaneSet.readRoute(new LateMsg(Arrays.copyOf(jumbo,256))), new int[]{1,1,2,0,7}));
+        for (int size : new int[]{1, 255, 256, 257}) {
+            int[] ids = new int[size];
+            ids[0] = 7;
+            LateItem[] outer = fields.clone();
+            outer[4] = new LateItem(13, 5, ids);
+            check("native list bound " + size, DanpungCpLaneSet.readRoute(new LateMsg(outer))[4] == (size > 256 ? missing : 7));
+            ids[size-1] = -1;
+            check("native full list validation " + size, DanpungCpLaneSet.readRoute(new LateMsg(outer))[4] == missing);
+        }
         check("mixed-lane-valid", Arrays.equals(DanpungCpLaneSet.readRoute(new LateMsg(fields)), new int[]{1, 1, 2, 0, 7}));
         for (int i = 0; i < fields.length; i++) {
             int[] expected = i == 0 ? new int[]{missing, 1, 2, 0, 7} : i == 4 ? new int[]{1, 1, 2, 0, missing}
@@ -2762,12 +3632,12 @@ public final class HostCpStandardTest {
 
     static void checkRounding(int exact, String display, int unit, boolean coarse, boolean rounded) {
         String label = "rounding-" + exact + "-" + display + "-unit-" + unit;
-        check(label + "-format", DanpungCpRoute.isCoarseUnitFormat(display, unit) == coarse);
-        check(label + "-distance", DanpungCpRoute.isCoarseRoundedDisplay(exact, display, unit) == rounded);
+        check(label + "-format", CpRouteProbe.isCoarseUnitFormat(display, unit) == coarse);
+        check(label + "-distance", CpRouteProbe.isCoarseRoundedDisplay(exact, display, unit) == rounded);
     }
 
     static void checkStepdown(int start, String first, int firstUnit, int exact, String next, int nextUnit, boolean accepted) {
-        DanpungCpTurn.resetForTest();
+        RuntimeFixture.resetCpTurn();
         LateU owner = new LateU();
         Route route = new Route();
         route.bd = new int[]{0};
@@ -2782,7 +3652,7 @@ public final class HostCpStandardTest {
         DanpungCpTurn.routeUpdated(owner, new LateMsg(new LateItem(11, 10, next), new LateItem(12, 8, nextUnit)));
         dispatchManeuver(owner, new LateMsg(new LateItem(0, 5, 1), new LateItem(1, 5, 0)));
         check("stepdown-" + start + "-" + exact + "-" + next, owner.aCalls == (accepted ? 1 : 0));
-        DanpungCpTurn.resetForTest();
+        RuntimeFixture.resetCpTurn();
     }
 
     static void coarseDisplayHistory() {
@@ -2798,7 +3668,7 @@ public final class HostCpStandardTest {
         checkRounding(0, "0", 0, true, false);
         for (String raw : new String[]{"0", ".000000000000001", " 0.00000000000001\n",
                 "9999999999999999", "9007199254740993", "000000000000.110", "99999.999"}) {
-            check("numeric-display-bits-" + raw, Double.doubleToLongBits(DanpungCpRoute.parseNonNegativeDouble(raw))
+            check("numeric-display-bits-" + raw, Double.doubleToLongBits(CpRouteProbe.parseNonNegativeDouble(raw))
                     == Double.doubleToLongBits(Double.parseDouble(raw)));
         }
         for (String raw : new String[]{null, ".", "", "  ", "0xFF", "+1", ".0.", "1e0", "-0",
@@ -2847,8 +3717,8 @@ public final class HostCpStandardTest {
 
     static void checkDetailHistory(int start, int leg, boolean inPlace, int exactMeters, int secondLeg,
                                    String nextKm, boolean accepted) {
-        DanpungCpTurn.resetForTest();
-        DanpungCpStandard.resetForTest();
+        RuntimeFixture.resetCpTurn();
+        RuntimeFixture.resetCpDistances();
         LateU owner = new LateU();
         Route route = new Route();
         owner.Al.put(1, route);
@@ -2880,7 +3750,7 @@ public final class HostCpStandardTest {
         dispatchManeuver(owner, detail);
         check("detail-history-" + start + "-" + leg + "-in-place-" + inPlace
                 + "-exact-" + exactMeters + "-second-leg-" + secondLeg, owner.aCalls == (accepted ? 1 : 0));
-        DanpungCpTurn.resetForTest();
+        RuntimeFixture.resetCpTurn();
     }
 
     private static void sendDistance(LateU owner, Route route, int meters, String display, int unit) {
@@ -2892,8 +3762,8 @@ public final class HostCpStandardTest {
     }
 
     private static void checkCompanionOrder(int oldLeg, boolean detailFirst, boolean delayedLeft) {
-        DanpungCpTurn.resetForTest();
-        DanpungCpStandard.resetForTest();
+        RuntimeFixture.resetCpTurn();
+        RuntimeFixture.resetCpDistances();
         LateU owner = new LateU();
         Route route = new Route();
         owner.Al.put(1, route);
@@ -2917,7 +3787,7 @@ public final class HostCpStandardTest {
         dispatchManeuver(owner, detail);
         check("reroute-old-leg-" + oldLeg + "-detail-first-" + detailFirst + "-delayed-left-" + delayedLeft,
                 owner.aCalls == (newLongerTurn ? 1 : 0));
-        DanpungCpTurn.resetForTest();
+        RuntimeFixture.resetCpTurn();
     }
 
     static void maneuverStampAndProgress() {
@@ -2933,16 +3803,16 @@ public final class HostCpStandardTest {
                 && DanpungCpStandard.maneuverStamp(other) == otherTicket);
         DanpungCpStandard.clearAllProgress();
         check("session-reset-removes-maneuver-stamps", DanpungCpStandard.maneuverStamp(other) == null);
-        check("display-meters-unit-and-range", DanpungCpRoute.displayMeters("0.125", 0) == 125.0
-                && DanpungCpRoute.displayMeters("99999999", 2) == 99999999.0
-                && DanpungCpRoute.displayMeters("100000", 0) < 0 && DanpungCpRoute.displayMeters("1e2", 2) < 0
-                && DanpungCpRoute.displayMeters("0", 5) < 0);
+        check("display-meters-unit-and-range", CpRouteProbe.displayMeters("0.125", 0) == 125.0
+                && CpRouteProbe.displayMeters("99999999", 2) == 99999999.0
+                && CpRouteProbe.displayMeters("100000", 0) < 0 && CpRouteProbe.displayMeters("1e2", 2) < 0
+                && CpRouteProbe.displayMeters("0", 5) < 0);
         check("verified-bound-allows-approach-and-rounding",
-                !DanpungCpRoute.exceedsVerifiedUpperBound(120, "20", 2)
-                && !DanpungCpRoute.exceedsVerifiedUpperBound(20, "35", 2)
-                && DanpungCpRoute.exceedsVerifiedUpperBound(20, "36", 2)
-                && DanpungCpRoute.exceedsVerifiedUpperBound(45, "0.9", 0)
-                && DanpungCpRoute.exceedsVerifiedUpperBound(20, "bad", 0));
+                !CpRouteProbe.exceedsVerifiedUpperBound(120, "20", 2)
+                && !CpRouteProbe.exceedsVerifiedUpperBound(20, "35", 2)
+                && CpRouteProbe.exceedsVerifiedUpperBound(20, "36", 2)
+                && CpRouteProbe.exceedsVerifiedUpperBound(45, "0.9", 0)
+                && CpRouteProbe.exceedsVerifiedUpperBound(20, "bad", 0));
         check("no-progress-has-no-trip-bound", !DanpungCpStandard.isStampIncompatibleWithProgress(f.route, 120, null, -1));
         DanpungCpStandard.rawTrip(f.route, 50);
         check("trip-bounds-exact-and-rounded-distance", DanpungCpStandard.isStampIncompatibleWithProgress(f.route, 51, null, -1)
@@ -3002,8 +3872,64 @@ public final class HostCpStandardTest {
         } catch (ReflectiveOperationException failure) {
             throw new AssertionError(failure);
         } finally {
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpTurn();
         }
+    }
+
+    private static void legSequenceWrap() {
+        RuntimeFixture.resetCpTurn();
+        RuntimeFixture.resetCpDistances();
+        try {
+            java.lang.reflect.Field next = DanpungCpStandard.class.getDeclaredField("nextLegSeq");
+            next.setAccessible(true);
+            long saved = next.getLong(null);
+            try {
+                next.setLong(null,Long.MAX_VALUE-1);
+                Maneuver first = new Maneuver(), second = new Maneuver();
+                DanpungCpStandard.rawLeg(first,49);
+                DanpungCpStandard.rawLeg(second,21);
+                check("leg-sequence-advances-after-wrap",
+                        DanpungCpStandard.legSeq(first)==1 && DanpungCpStandard.legSeq(second)==2);
+            } finally {
+                next.setLong(null,saved);
+                RuntimeFixture.resetCpDistances();
+                RuntimeFixture.resetCpTurn();
+            }
+        } catch (ReflectiveOperationException missing) { throw new AssertionError(missing); }
+    }
+
+    private static int receipt(int[] row,int event,int slot,int data,long now,long aux) {
+        return (int)kr.danpung.usbexisting.WirelessPolicy.evaluate(919,event,slot,data,row,now,aux);
+    }
+
+    private static void outputJournal() {
+        int[] row=new int[27];
+        row[4]=32; row[5]=330; row[7]=0;
+        check("CarPlay receipt ABI rejects old and short buffers",
+                receipt(new int[26],6,107,0,4,0)<0);
+        check("CarPlay main written",receipt(row,6,107,0,4,0)>=0 && row[8]==4 && row[0]==107);
+        for(int id:new int[]{1,2,241,242})receipt(row,8,id,4,0,0);
+        check("five receipts",row[8]==31);
+        check("retire on lost ownership",receipt(row,16,0,0,0,0)>=0 && row[8]==0);
+        receipt(row,9,0,0,0,0);
+        receipt(row,10,0,0,0,0);
+        check("unsent HUD distance has no lease",row[8]==0);
+        receipt(row,9,0,0,0,0);
+        receipt(row,8,2,0,0,0);
+        receipt(row,10,0,0,0,0);
+        check("actual distance has its own lease",row[8]==129);
+        check("expire just the distance",receipt(row,14,65,0,0,0)==1 && row[8]==4096);
+        int[] next=new int[27];
+        receipt(next,6,107,0,4,0);
+        receipt(next,8,242,4,0,0);
+        receipt(next,12,0,0,0,0);
+        long start=(1L<<35)-112;
+        check("clear HUD",receipt(next,1,1,0,start,0)==18 && next[8]==260);
+        check("failed main keeps its slot",receipt(next,2,2,0,start,0)==0 && next[8]==260);
+        check("retry timer",receipt(next,4,1,0,start,0)==64000
+                && receipt(next,0,2,0,start+249,0)==0 && receipt(next,0,2,0,start+250,0)==1);
+        check("uncertain send seals main once",receipt(next,3,2,0,start+250,0)==196
+                && receipt(next,4,1,0,start+250,0)==0 && next[8]==64);
     }
 
     public static void main(String[] args) {
@@ -3021,8 +3947,10 @@ public final class HostCpStandardTest {
             if (failed != 0) throw new AssertionError("cp39 failures=" + failed);
             return;
         }
+        outputJournal();
         junctionNameTests();
         disableNativeDuringTurn();
+        legSequenceWrap();
         maneuverStampCapacity();
         maneuverStampAndProgress();
         coarseDisplayHistory();
@@ -3055,6 +3983,7 @@ public final class HostCpStandardTest {
         missingCpRouteDistance();
         cpTripRebound();
         arWindow();
+        compactCpRoundabout();
         window(500); 
         namedSemantics();exactAngles();rawDistanceBoundaries();longDistanceKm();destinationAndRoundabout();zeroIconAndFailures();zeroIconIntegration();
         reviewLaneAndJunctionFixes();
@@ -3120,9 +4049,29 @@ public final class HostCpStandardTest {
                 DanpungLane.capture("aa", "write-fault", 0, null);
                 check("lane-append-failure-sets-write-fault", writeFault.getBoolean(null));
                 Files.delete(active);
+                // The failed frame must be retried even when the next callback is byte-identical.
+                DanpungLane.capture("aa", "write-fault", 0, null);
+                check("retry-original-after-write-fault", Files.isRegularFile(active)
+                        && new String(Files.readAllBytes(active), "UTF-8").contains("caller=write-fault "));
                 DanpungLane.capture("aa", "write-recovered", 0, null);
                 check("lane-append-recovery-clears-write-fault", Files.isRegularFile(active)
                         && !writeFault.getBoolean(null));
+
+                byte[] row = HostStockLanesTest.lane(2);
+                DanpungLane.capture("aa", "handoff", 7, row, null, "");
+                for (int i=0; i<201; i++)
+                    DanpungLane.capture("aa", "handoff", 7, row, null, " gate=block");
+                DanpungLane.capture("aa", "handoff", 7, row, null, " gate=block");
+                DanpungLane.capture("aa", "handoff", 8, row, null, "");
+                DanpungLane.capture("aa", "handoff", 7, row, null, "");
+                StringBuilder events = new StringBuilder();
+                for (String line : Files.readAllLines(active)) {
+                    if (!line.contains(" caller=handoff ")) continue;
+                    if (line.contains(" repeat=")) events.append(line.substring(line.indexOf(" repeat=")+8, line.indexOf(" same-frame")));
+                    else events.append(line.contains(" gate=block") ? "X" : line.contains(" mode=8 ") ? "B" : "A");
+                    events.append('/');
+                }
+                check("same-bytes-different-outcome " + events, "A/X/200/1/B/A/".equals(events.toString()));
 
                 Path rotated = Files.createDirectory(active.resolveSibling(active.getFileName() + ".1"));
                 Path obstacle = Files.createFile(rotated.resolve("obstacle"));
@@ -3213,8 +4162,8 @@ public final class HostCpStandardTest {
                     && !DanpungCpRoute.hasExplicitArrivedState(null));
 
             // 2. resolveDistanceForTurn one-shot handoff, clearTurnHandoff, (owner, scope, token) isolation
-            DanpungCpStandard.resetForTest();
-            DanpungCpTurn.resetForTest();
+            RuntimeFixture.resetCpDistances();
+            RuntimeFixture.resetCpTurn();
             android.os.SystemClock.T = 20000L;
             Fixture f = new Fixture(2, 0, 0);
             f.route.bb = "";
@@ -3226,7 +4175,7 @@ public final class HostCpStandardTest {
             DanpungCpStandard.rawTrip(f.route, f.route.aX = 3100);
             Object scope1 = DanpungCpTurn.currentGuidanceScope(), scope2 = new Object();
             Object tok1 = new Object(), tok2 = new Object();
-            int resolved = DanpungCpStandard.resolveDistanceForTurn(f.owner, Integer.valueOf(1), f.route, scope1, tok1);
+            int resolved = DanpungCpStandard.resolveDistanceForTurn(f.owner, Integer.valueOf(1), f.route, scope1, tok1, true);
             boolean verifiedOk = DanpungCpStandard.hasVerifiedDerivedDistance(f.owner, f.route, scope1, tok1)
                     && !DanpungCpStandard.hasVerifiedDerivedDistance(f.owner, f.route, scope2, tok1)
                     && !DanpungCpStandard.hasVerifiedDerivedDistance(f.owner, f.route, scope1, tok2)
@@ -3241,12 +4190,12 @@ public final class HostCpStandardTest {
             // clearTurnHandoff cancels pending handoff cleanly
             DanpungCpStandard.routeBegin(f.route);
             DanpungCpStandard.rawTrip(f.route, f.route.aX = 3090);
-            int resolved2 = DanpungCpStandard.resolveDistanceForTurn(f.owner, Integer.valueOf(1), f.route, scope1, tok1);
+            int resolved2 = DanpungCpStandard.resolveDistanceForTurn(f.owner, Integer.valueOf(1), f.route, scope1, tok1, true);
             DanpungCpStandard.clearTurnHandoff(f.route);
             int afterClear = DanpungCpStandard.prepareDistance(f.owner, Integer.valueOf(1), f.route);
             // Token change invalidates bound Progress & old token-bound Leg (even with fresh <5000ms rawLeg & explicitList),
             // while preserving currentTrip so a valid NEW rawLeg on tok2 renders immediately on the 1st packet!
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpDistances();
             android.os.SystemClock.T = 25000L;
             Fixture fTok = new Fixture(2, 0, 0);
             fTok.route.bb = ""; fTok.route.bd = new int[]{0}; fTok.owner.Am.get(1).clear();
@@ -3267,7 +4216,7 @@ public final class HostCpStandardTest {
             int tok2Partial2 = DanpungCpStandard.resolveDistanceForTurn(fTok.owner, Integer.valueOf(1), fTok.route, scope1, tok2, false);
             int tok2StaleList = DanpungCpStandard.resolveDistanceForTurn(fTok.owner, Integer.valueOf(1), fTok.route, scope1, tok2, true);
             // Now test P0 #1 directly: fresh tok1 anchor -> immediate tok2 renewal with NEW rawLeg(80) + full 0x5201
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpDistances();
             android.os.SystemClock.T = 26000L;
             Fixture fRenew = new Fixture(2, 0, 0);
             fRenew.route.bb = ""; fRenew.route.bd = new int[]{0}; fRenew.owner.Am.get(1).clear();
@@ -3294,11 +4243,11 @@ public final class HostCpStandardTest {
                     && DanpungCpStandard.hasVerifiedDerivedDistance(fRenew.owner, fRenew.route, scope1, tok2));
 
             // 2b. Packet order 0x5201[item13=0] -> 0x5202[49m] -> 0x5201[item7-only] anchors on same (owner, scope, token)
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpDistances();
             android.os.SystemClock.T = 28000L;
             Fixture fOrder = new Fixture(2, 0, 0);
             fOrder.route.bb = ""; fOrder.route.bd = new int[]{0}; fOrder.owner.Am.get(1).clear();
-            DanpungCpStandard.observeRouteList(fOrder.owner, fOrder.route, scope1, tok1, 0);
+            DanpungCpStandard.bindRouteContext(fOrder.owner, fOrder.route, scope1, tok1, true, 0);
             fOrder.maneuver.DK = 0; fOrder.maneuver.DO = 49; fOrder.maneuver.DP = "49"; fOrder.maneuver.DQ = 2;
             fOrder.owner.Am.get(1).put(0, fOrder.maneuver);
             DanpungCpStandard.rawLeg(fOrder.maneuver, 49);
@@ -3309,7 +4258,7 @@ public final class HostCpStandardTest {
 
             // 3. clearOwnerProgress purges owner's PROGRESS & LEGS (blocking <5000ms bd={0} re-anchor) while isolating ownerB;
             //    clearAllProgress wipes both PROGRESS & LEGS across all owners.
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpDistances();
             android.os.SystemClock.T = 30000L;
             Fixture fA = new Fixture(2, 0, 0);
             fA.route.bb = ""; fA.route.bd = new int[]{0}; fA.owner.Am.get(1).clear();
@@ -3317,7 +4266,7 @@ public final class HostCpStandardTest {
             fA.owner.Am.get(1).put(0, fA.maneuver);
             DanpungCpStandard.rawLeg(fA.maneuver, 40);
             DanpungCpStandard.rawTrip(fA.route, fA.route.aX = 1000);
-            int rA = DanpungCpStandard.resolveDistanceForTurn(fA.owner, Integer.valueOf(1), fA.route, scope1, tok1);
+            int rA = DanpungCpStandard.resolveDistanceForTurn(fA.owner, Integer.valueOf(1), fA.route, scope1, tok1, true);
             Owner ownerB = new Owner();
             Route routeB = new Route(); routeB.bb = ""; routeB.bd = new int[]{0}; routeB.aX = 1000;
             Maneuver mB = new Maneuver(); mB.DM = 2; mB.DK = 0; mB.DO = 60; mB.DP = "60"; mB.DQ = 2;
@@ -3325,7 +4274,7 @@ public final class HostCpStandardTest {
             mapB.put(Integer.valueOf(0), mB); ownerB.Am.put(Integer.valueOf(1), mapB);
             DanpungCpStandard.rawLeg(mB, 60);
             DanpungCpStandard.rawTrip(routeB, 1000);
-            int rB = DanpungCpStandard.resolveDistanceForTurn(ownerB, Integer.valueOf(1), routeB, scope1, tok1);
+            int rB = DanpungCpStandard.resolveDistanceForTurn(ownerB, Integer.valueOf(1), routeB, scope1, tok1, true);
             android.os.SystemClock.T += 300L; // < 5000ms!
             DanpungCpStandard.clearOwnerProgress(fA.owner);
             // Attempting bd={0} partial item 7 on fA within < 5000ms MUST return -1 (LEGS purged!)
@@ -3344,7 +4293,7 @@ public final class HostCpStandardTest {
             check("r4-clearOwnerProgress-and-clearAllProgress", rA == 40 && rB == 60 && ownerIsolated && allCleared);
 
             // 4. Mid-route forward-leg recovery 3 -> 4 via seenUnanchored, rejecting direct 3, backward 3->2, and post-rebound 3->4
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpDistances();
             android.os.SystemClock.T = 40000L;
             Fixture fMid = new Fixture(2, 0, 0);
             fMid.route.bb = ""; fMid.route.bd = new int[]{3}; fMid.owner.Am.get(1).clear();
@@ -3389,8 +4338,8 @@ public final class HostCpStandardTest {
                     && afterRebound3to4 == -1 && direct3c == -1 && stillBlocked3 == -1 && recovered3to4 == 21);
 
             // 5. cpdiag stage=15 format, bounds clamping, and DanpungCpTurn transition deduplication
-            DanpungCpTurn.resetForTest();
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetCpDistances();
             android.util.Log.LINES.clear();
             android.os.SystemProperties.P.put("persist.danpung.log", 1);
             DanpungLog.reset();
@@ -3443,8 +4392,8 @@ public final class HostCpStandardTest {
                     && android.util.Log.LINES.get(0).endsWith(" stage=15 comp=1 index=0 kind=0 in=67 out=67 why=0"));
 
             // 6. routeUpdated() clears unconsumed turn handoff (e.g., early Ak==null exit in e/u.a after projection)
-            DanpungCpTurn.resetForTest();
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetCpDistances();
             android.os.SystemClock.T = 50000L;
             LateU uHandoff = new LateU();
             uHandoff.Ak = null;
@@ -3512,7 +4461,7 @@ public final class HostCpStandardTest {
                     && !DanpungCpRoute.hasConsistentDisplay(dispDupUnit, 45, "45", 2));
 
             // clearExactDistance & noteCurrentDisplayValidity override stale bb, restored on routeBegin
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpDistances();
             Fixture fDisp = new Fixture(2, 0, 0);
             fDisp.route.bb = "900";
             fDisp.distance(45);
@@ -3527,8 +4476,8 @@ public final class HostCpStandardTest {
                     beforeInvalid == -1 && afterInvalid == 45 && afterValid == -1 && exactCleared == -1);
 
             // Arrival-scope isolation & same-step fresh-detail recovery (stationary + moving + rebound guard) & mid-leg dup
-            DanpungCpTurn.resetForTest();
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetCpDistances();
             android.os.SystemClock.T = 60000L;
             Fixture fR2 = new Fixture(2, 0, 0);
             fR2.route.bb = ""; fR2.route.bd = new int[]{0}; fR2.owner.Am.get(1).clear();
@@ -3601,12 +4550,12 @@ public final class HostCpStandardTest {
             LateMsg wrongType12 = new LateMsg(new LateItem(0, 5, 1), new LateItem(12, 6, 2));
             LateMsg wrongType13 = new LateMsg(new LateItem(0, 5, 1), new LateItem(13, 8, 7));
             check("r4-r3-param-type-and-zero-guard",
-                    DanpungCpRoute.validParamTypeForId(0, 5) && !DanpungCpRoute.validParamTypeForId(0, 8)
-                    && DanpungCpRoute.validParamTypeForId(10, 2) && DanpungCpRoute.validParamTypeForId(10, 6)
-                    && !DanpungCpRoute.validParamTypeForId(10, 8)
-                    && DanpungCpRoute.validParamTypeForId(12, 8) && !DanpungCpRoute.validParamTypeForId(12, 6)
-                    && DanpungCpRoute.validParamTypeForId(13, 1) && DanpungCpRoute.validParamTypeForId(13, 5)
-                    && !DanpungCpRoute.validParamTypeForId(13, 8)
+                    CpRouteProbe.validParamTypeForId(0, 5) && !CpRouteProbe.validParamTypeForId(0, 8)
+                    && CpRouteProbe.validParamTypeForId(10, 2) && CpRouteProbe.validParamTypeForId(10, 6)
+                    && !CpRouteProbe.validParamTypeForId(10, 8)
+                    && CpRouteProbe.validParamTypeForId(12, 8) && !CpRouteProbe.validParamTypeForId(12, 6)
+                    && CpRouteProbe.validParamTypeForId(13, 1) && CpRouteProbe.validParamTypeForId(13, 5)
+                    && !CpRouteProbe.validParamTypeForId(13, 8)
                     && DanpungCpRoute.uniqueItemInt(wrongType10, 10, 99999999) == -2
                     && DanpungCpRoute.uniqueItemInt(wrongType12, 12, 4) == -2
                     && DanpungCpRoute.itemInts(wrongType13, 13) == null
@@ -3621,8 +4570,8 @@ public final class HostCpStandardTest {
                     && !DanpungCpRoute.isConsistentValueAndUnit(45, "45", -1)
                     && !DanpungCpRoute.isConsistentValueAndUnit(45, "45", 5));
 
-            DanpungCpTurn.resetForTest();
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetCpDistances();
             Fixture fOv = new Fixture(2, 0, 0);
             fOv.route.bb = "0.9";
             fOv.route.bc = 0;
@@ -3647,11 +4596,11 @@ public final class HostCpStandardTest {
             LateMsg pairOverflow = new LateMsg(new LateItem(0, 5, 1), new LateItem(11, 10, "100000"), new LateItem(12, 8, 0));
             LateMsg pairMaxOk = new LateMsg(new LateItem(0, 5, 1), new LateItem(11, 10, "99999.9"), new LateItem(12, 8, 0));
             check("r4-r4-plain-decimal-and-precision-tolerance",
-                    !DanpungCpRoute.hasFreshDisplayPair(pairSci, "1e30", 2)
-                    && !DanpungCpRoute.hasFreshDisplayPair(pairHex, "0x1p20", 2)
-                    && !DanpungCpRoute.hasFreshDisplayPair(pairPlus, "+50", 2)
-                    && !DanpungCpRoute.hasFreshDisplayPair(pairOverflow, "100000", 0)
-                    && DanpungCpRoute.hasFreshDisplayPair(pairMaxOk, "99999.9", 0)
+                    !CpRouteProbe.hasFreshDisplayPair(pairSci, "1e30", 2)
+                    && !CpRouteProbe.hasFreshDisplayPair(pairHex, "0x1p20", 2)
+                    && !CpRouteProbe.hasFreshDisplayPair(pairPlus, "+50", 2)
+                    && !CpRouteProbe.hasFreshDisplayPair(pairOverflow, "100000", 0)
+                    && CpRouteProbe.hasFreshDisplayPair(pairMaxOk, "99999.9", 0)
                     && !DanpungCpRoute.isConsistentValueAndUnit(1, "0.12", 0)
                     && !DanpungCpRoute.isConsistentValueAndUnit(2, "0.07", 1)
                     && DanpungCpRoute.isConsistentValueAndUnit(80, "0.1", 0)
@@ -3659,8 +4608,8 @@ public final class HostCpStandardTest {
                     && !DanpungCpRoute.isConsistentValueAndUnit(20, "100", 2)
                     && !DanpungCpRoute.isConsistentValueAndUnit(20, "100000", 0));
 
-            DanpungCpTurn.resetForTest();
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetCpDistances();
             Route unparsedRoute = new Route();
             boolean beforeBegin = DanpungCpStandard.hasRouteBegin(unparsedRoute);
             DanpungCpStandard.routeBegin(unparsedRoute);
@@ -3679,15 +4628,32 @@ public final class HostCpStandardTest {
             fBind.owner.Am.get(1).put(0, bindMan);
             DanpungCpStandard.rawTrip(fBind.route, 500);
             DanpungCpStandard.bindRouteContext(fBind.owner, fBind.route, bindScope, bindTok1, true, 0);
-            DanpungCpStandard.observeRouteList(fBind.owner, fBind.route, bindScope, bindTok1, 0);
+            DanpungCpStandard.bindRouteContext(fBind.owner, fBind.route, bindScope, bindTok1, true, 0);
             DanpungCpStandard.rawLeg(bindMan, 120);
             int bindAnchor = DanpungCpStandard.resolveDistanceForTurn(
                     fBind.owner, Integer.valueOf(1), fBind.route, bindScope, bindTok1, true);
-            // Same context preserves anchor past LEG_JOIN_MS even across observeRouteList with non-empty bb
+            // Same context preserves anchor past LEG_JOIN_MS even across an explicit list with non-empty bb
+            // Two DiPO dispatchers can still have the same object in Am while
+            // the former owner is ending. A bound leg belongs to just one.
+            Owner retiredOwner = new Owner();
+            retiredOwner.Am.put(1, fBind.owner.Am.get(1));
+            Route shadow = new Route();
+            shadow.aX = 500; shadow.bd = new int[]{0}; shadow.bb = "0.1";
+            DanpungCpStandard.routeBegin(shadow);
+            DanpungCpStandard.rawTrip(shadow, 500);
+            DanpungCpStandard.bindRouteContext(retiredOwner,shadow,bindScope,bindTok1,true,0);
+            int staleDistance = DanpungCpStandard.resolveDistanceForTurn(
+                    retiredOwner,Integer.valueOf(1),shadow,bindScope,bindTok1,true);
+            check("foreign owner cannot derive distance from shared leg value="+staleDistance, staleDistance == -1);
+            long liveLeg = DanpungCpStandard.legSeq(bindMan);
+            DanpungCpStandard.clearOwnerProgress(retiredOwner);
+            check("retired owner cannot remove another owner's bound leg", liveLeg>0
+                    && DanpungCpStandard.legSeq(bindMan)==liveLeg);
+
             android.os.SystemClock.T += 5001L;
             fBind.route.aX = 475;
             DanpungCpStandard.rawTrip(fBind.route, 475);
-            DanpungCpStandard.observeRouteList(fBind.owner, fBind.route, bindScope, bindTok1, 0);
+            DanpungCpStandard.bindRouteContext(fBind.owner, fBind.route, bindScope, bindTok1, true, 0);
             int bindMoved = DanpungCpStandard.resolveDistanceForTurn(
                     fBind.owner, Integer.valueOf(1), fBind.route, bindScope, bindTok1, true);
             // Subscription renewal (bindTok2 != bindTok1) purges old anchor; stale leg cannot re-anchor
@@ -3702,8 +4668,8 @@ public final class HostCpStandardTest {
             android.os.SystemProperties.P.remove("persist.danpung.log");
             DanpungLog.reset();
             android.util.Log.LINES.clear();
-            DanpungCpTurn.resetForTest();
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetCpDistances();
         }
     }
 
@@ -3714,14 +4680,12 @@ public final class HostCpStandardTest {
         final LateU owner = new LateU();
         final Route route = new Route();
         final FakeCluster cluster = new FakeCluster();
-        long now = 5000000L;
 
         HoldRig() {
-            DanpungCpTurn.resetForTest();
-            DanpungCpStandard.resetForTest();
-            DanpungMainOwner.resetForTest();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetCpDistances();
+            RuntimeFixture.resetMain();
             android.os.SystemProperties.P.remove(DanpungMainOwner.KEY);
-            DanpungCpTurn.clockForTest = Long.valueOf(now);
             owner.Ak = cluster;
             owner.Al.put(1, route);
             route.bb = "";
@@ -3729,9 +4693,7 @@ public final class HostCpStandardTest {
         }
 
         void advance(long ms) {
-            now += ms;
             android.os.SystemClock.T += ms;
-            DanpungCpTurn.clockForTest = Long.valueOf(now);
         }
 
         /** 0x5202 for one index: the stock parser creates or updates Am[1][index] in place. */
@@ -3827,7 +4789,6 @@ public final class HostCpStandardTest {
             check(name + " control keeps the derived distance", !r.blankedSince(mark)
                     && DanpungCpStandard.guidanceMeters(r.route) == leg && r.arRenewal());
         }
-        DanpungCpTurn.clockForTest = null;
     }
 
     static void cpTripJumpTurnHoldTests() {
@@ -3931,8 +4892,8 @@ public final class HostCpStandardTest {
             check("r3-hold-real-passage-clears", r.blankedSince(mark));
         } finally {
             android.os.SystemClock.T = savedT;
-            DanpungCpTurn.resetForTest();
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetCpDistances();
         }
     }
 
@@ -3960,18 +4921,18 @@ public final class HostCpStandardTest {
         long savedT = android.os.SystemClock.T;
         try {
             check("cp39-coarse-step-windows",
-                    DanpungCpStandard.isCoarseTripStep(3154, 3100)
-                    && DanpungCpStandard.isCoarseTripStep(3046, 3100)
-                    && DanpungCpStandard.isCoarseTripStep(3199, 3100)
-                    && !DanpungCpStandard.isCoarseTripStep(3200, 3100)
-                    && !DanpungCpStandard.isCoarseTripStep(3000, 3100)
-                    && !DanpungCpStandard.isCoarseTripStep(3154, 3090)
-                    && DanpungCpStandard.isCoarseTripStep(17999, 17000)
-                    && DanpungCpStandard.isCoarseTripStep(16001, 17000)
-                    && !DanpungCpStandard.isCoarseTripStep(18000, 17000)
-                    && !DanpungCpStandard.isCoarseTripStep(954, 900)
-                    && DanpungCpStandard.isCoarseTripStep(17230, 17000)
-                    && DanpungCpStandard.isCoarseTripStep(5375, 5400));
+                    CpRouteProbe.isCoarseTripStep(3154, 3100)
+                    && CpRouteProbe.isCoarseTripStep(3046, 3100)
+                    && CpRouteProbe.isCoarseTripStep(3199, 3100)
+                    && !CpRouteProbe.isCoarseTripStep(3200, 3100)
+                    && !CpRouteProbe.isCoarseTripStep(3000, 3100)
+                    && !CpRouteProbe.isCoarseTripStep(3154, 3090)
+                    && CpRouteProbe.isCoarseTripStep(17999, 17000)
+                    && CpRouteProbe.isCoarseTripStep(16001, 17000)
+                    && !CpRouteProbe.isCoarseTripStep(18000, 17000)
+                    && !CpRouteProbe.isCoarseTripStep(954, 900)
+                    && CpRouteProbe.isCoarseTripStep(17230, 17000)
+                    && CpRouteProbe.isCoarseTripStep(5375, 5400));
 
             // Field: 3,154 -> 3,100 m floor right after the 0..2 -> 3..5 resend keeps the KIND_HOLD turn icon.
             Cp39Rig c = new Cp39Rig(3154, 40);
@@ -3994,7 +4955,6 @@ public final class HostCpStandardTest {
             c.r.route(3, 3100, 12, 1);
             check("cp39-floor-new-item10-resumes", !c.r.blankedSince(mark)
                     && DanpungCpStandard.guidanceMeters(c.r.route) == 12);
-            DanpungCpTurn.clockForTest = null;
 
             // A genuine passage of the same short leg (fine 3,090 m) still clears at once.
             c = new Cp39Rig(3154, 40);
@@ -4002,17 +4962,16 @@ public final class HostCpStandardTest {
             c.r.advance(4000L);
             c.r.route(3, 3090, -1, 1);
             check("cp39-real-passage-3154-3090-clears", c.r.blankedSince(mark));
-            DanpungCpTurn.clockForTest = null;
 
             // R2 P1-3: 3,154 -> 3,100 (floor, KIND_HOLD) -> 3,090 (fine, 64 m >= 40 m leg) clears at once.
             check("cp39-fine-passage-windows",
-                    DanpungCpStandard.finePassage(3154, 40, 3090)
-                    && !DanpungCpStandard.finePassage(3154, 40, 3100)
-                    && !DanpungCpStandard.finePassage(3154, 40, 3130)
-                    && !DanpungCpStandard.finePassage(3100, 40, 3090)
-                    && DanpungCpStandard.finePassage(3100, 40, 2960)
-                    && !DanpungCpStandard.finePassage(17000, 40, 16900)
-                    && DanpungCpStandard.finePassage(980, 40, 930));
+                    CpRouteProbe.finePassage(3154, 40, 3090)
+                    && !CpRouteProbe.finePassage(3154, 40, 3100)
+                    && !CpRouteProbe.finePassage(3154, 40, 3130)
+                    && !CpRouteProbe.finePassage(3100, 40, 3090)
+                    && CpRouteProbe.finePassage(3100, 40, 2960)
+                    && !CpRouteProbe.finePassage(17000, 40, 16900)
+                    && CpRouteProbe.finePassage(980, 40, 930));
             c = new Cp39Rig(3154, 40);
             mark = c.r.cluster.tbt.size();
             c.r.advance(100L);
@@ -4021,7 +4980,6 @@ public final class HostCpStandardTest {
             c.r.advance(1000L);
             c.r.route(3, 3090, -1, 1);
             check("cp39-3pkt-3154-3100-3090-clears-at-once", c.r.blankedSince(mark));
-            DanpungCpTurn.clockForTest = null;
 
             // A fine total still inside the leg after the floor (3,154 -> 3,100 -> 3,130) keeps the hold.
             c = new Cp39Rig(3154, 40);
@@ -4031,17 +4989,30 @@ public final class HostCpStandardTest {
             c.r.advance(1000L);
             c.r.route(3, 3130, -1, 1);
             check("cp39-3pkt-fine-inside-leg-keeps-hold", !c.r.blankedSince(mark));
-            DanpungCpTurn.clockForTest = null;
         } finally {
             android.os.SystemClock.T = savedT;
-            DanpungCpTurn.clockForTest = null;
-            DanpungCpTurn.resetForTest();
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetCpDistances();
         }
     }
 
-    static final class StockOwner {
-        public static void sendClusterData(int type, int[] ints, double[] doubles, String[] strings, byte[] bytes) { }
+    public static final class StockRestoreSpy {
+        static String events;
+        public static void sendClusterData(int type, int[] ints, double[] doubles, String[] strings, byte[] bytes) {
+            events += type + "/" + (ints != null ? Integer.toString(ints[0]) : strings[0]) + " ";
+            if (strings != null) strings[0] = "mutated";
+            if (ints != null) ints[0] = 0;
+            // The hook is re-entered by the OEM function itself.
+            DanpungStockCluster.data(StockRestoreSpy.class, false, type, ints, doubles, strings, bytes);
+        }
+        public static void sendClusterParser(byte[] b, int type) {
+            events += type + "/" + b[0] + " ";
+            b[0] = 0;
+        }
+        public void updateTBTSubInfo2C(int a,int b,int c,int d,int e,int f,int g,int h,int i) {
+            events += "sub2c/" + i + " ";
+        }
+        public void updateRemainDis(int a,int b,int c,int d) { events += "remain/" + a + " "; }
     }
 
     static int[] tbtFrame(int type, int dirIndex) {
@@ -4055,19 +5026,46 @@ public final class HostCpStandardTest {
     }
 
     static void stockClusterRestoreTests() {
+        long savedClock = android.os.SystemClock.T;
         Boolean savedProj = DanpungLane.projForTest;
         try {
             java.util.List<Object[]> replay = new java.util.ArrayList<Object[]>();
-            DanpungStockCluster.resetForTest();
-            DanpungStockCluster.noScheduleForTest = true;
-            DanpungStockCluster.replayForTest = replay;
-            DanpungStockCluster.clockForTest = Long.valueOf(100000L);
+            StockPlayback.reset();
+            StockPlayback.replay = replay;
+            android.os.SystemClock.T = 100000L;
 
+            // Sound notifications are a single subscription. A partial failure
+            // must not leave a second SOUND_ON receiver alongside the retry.
+            android.content.Context nav = new android.content.Context() {
+                boolean failed;
+                public Object getSystemService(String n) { return null; }
+                public android.content.Intent registerReceiver(android.content.BroadcastReceiver cb,
+                        android.content.IntentFilter f,String permission,android.os.Handler handler) {
+                    if (!failed && f.hasAction(DanpungStockCluster.SOUND_OFF)) {
+                        failed = true;
+                        throw new SecurityException("sound subscription");
+                    }
+                    return super.registerReceiver(cb,f,permission,handler);
+                }
+            };
+            DanpungStockCluster.attach(nav,null);
+            DanpungStockCluster.attach(nav,null);
+            DanpungStockCluster.attach(nav,null);
+            int joined=0, arrival=0;
+            for (Object[] registration : nav.registered) {
+                android.content.IntentFilter filter = (android.content.IntentFilter)registration[1];
+                if (filter.hasAction(DanpungStockCluster.SOUND_ON)
+                        && filter.hasAction(DanpungStockCluster.SOUND_OFF) && registration[2]==null) joined++;
+                if (filter.hasAction(DanpungStockArrival.ACTION)
+                        && DanpungTrapBar.PERMISSION.equals(registration[2])) arrival++;
+            }
+            check("one sound pair and separate protected arrival "+nav.registered.size(),
+                    nav.registered.size()==2 && joined==1 && arrival==1);
             // Stock idle frame (heading 135 deg = 18 * 7.5) and names arrive, then a phone route mutes them.
             DanpungLane.projForTest = Boolean.FALSE;
             int[] picture = {10193, 10194, 65535};
             check("r6-stock-junction-without-projection", DanpungStockJunction.keep(null, 0x17e4, picture));
-            DanpungStockCluster.data(StockOwner.class, false, 0, tbtFrame(8, 18), null, null, null);
+            DanpungStockCluster.data(StockPlayback.class, false, 0, tbtFrame(8, 18), null, null, null);
             DanpungLane.projForTest = Boolean.TRUE;
             check("r6-stock-junction-block-only-projected-picture", !DanpungStockJunction.keep(null, 0x17e4, picture)
                     && DanpungStockJunction.keep(null, 0x17e4, null)
@@ -4076,44 +5074,44 @@ public final class HostCpStandardTest {
                     && DanpungStockJunction.keep(null, 0x17e4, new int[]{0, 65535, 0})
                     && DanpungStockJunction.keep(null, 0x17e5, picture));
             // SOUND_OFF arrives through the receiver registered next to the trapbar receiver.
-            DanpungStockCluster.receiverForTest().onReceive(null,
+            StockPlayback.receiver.onReceive(null,
                     new android.content.Intent("com.mnsoft.navi.action.SOUND_OFF"));
-            DanpungStockCluster.data(StockOwner.class, true, 0, tbtFrame(8, 24), null, null, null);
-            DanpungStockCluster.data(StockOwner.class, true, 0x64, null, null, new String[]{"road"}, null);
-            DanpungStockCluster.data(StockOwner.class, true, 2, new int[]{1, 2, 3}, null, null, null);
+            DanpungStockCluster.data(StockPlayback.class, true, 0, tbtFrame(8, 24), null, null, null);
+            DanpungStockCluster.data(StockPlayback.class, true, 0x64, null, null, new String[]{"road"}, null);
+            DanpungStockCluster.data(StockPlayback.class, true, 2, new int[]{1, 2, 3}, null, null, null);
             check("r6-stock-junction-pass-and-cache-remain",
-                    DanpungStockJunction.keep(new Object(), 0x17e6, new int[]{5, 0, 0, 0}));
-            check("r3-stock-watch-armed-by-projection", DanpungStockCluster.watchingForTest());
+                    DanpungStockJunction.keep(new StockPlayback(), 0x17e6, new int[]{5, 0, 0, 0}));
+            check("r3-stock-watch-armed-by-projection", StockPlayback.watching());
 
             // SOUND_ON while the route flag is still set: no replay yet, the edge watch takes over.
-            DanpungStockCluster.receiverForTest().onReceive(null,
+            StockPlayback.receiver.onReceive(null,
                     new android.content.Intent("com.mnsoft.navi.action.SOUND_ON"));
-            DanpungStockCluster.clockForTest = Long.valueOf(100200L);
+            android.os.SystemClock.T = 100200L;
             DanpungStockCluster.tick();
             check("r3-stock-no-restore-while-projecting", replay.isEmpty());
 
             // Falling edge: restore 150 ms later, names first and the cached idle TBT (heading 180) last.
             DanpungLane.projForTest = Boolean.FALSE;
-            DanpungStockCluster.clockForTest = Long.valueOf(100500L);
+            android.os.SystemClock.T = 100500L;
             DanpungStockCluster.tick();
             check("r3-stock-edge-schedules-settle", replay.isEmpty()
-                    && DanpungStockCluster.restoreAtForTest() == 100650L);
-            DanpungStockCluster.clockForTest = Long.valueOf(100650L);
+                    && StockPlayback.restoreAt() == 100650L);
+            android.os.SystemClock.T = 100650L;
             DanpungStockCluster.tick();
             Object[] t = lastTbtReplay(replay);
             check("r3-stock-restore-order-and-idle-heading", replay.size() == 4
                     && Integer.valueOf(0x64).equals(replay.get(0)[0]) && t == replay.get(3)
                     && ((int[]) t[1])[0] == 8 && ((int[]) t[1])[2] == 24);
-            check("r3-stock-watch-ends-after-restore", !DanpungStockCluster.watchingForTest());
+            check("r3-stock-watch-ends-after-restore", !StockPlayback.watching());
             android.os.SystemProperties.P.put("persist.danpung.aa.lanes", 2);
             try {
                 replay.clear();
-                DanpungStockCluster.msg(new Object(), 0x17e6, new int[]{210, 0, 0, 0});
-                DanpungStockCluster.restore();
+                DanpungStockCluster.msg(new StockPlayback(), 0x17e6, new int[]{210, 0, 0, 0});
+                DanpungStockCluster.restore(false);
                 check("no detached ordinary lane distance after projection", replay.size() == 3);
                 replay.clear();
-                DanpungStockCluster.msg(new Object(), 0x17e6, new int[]{200, 0, 0, 1});
-                DanpungStockCluster.restore();
+                DanpungStockCluster.msg(new StockPlayback(), 0x17e6, new int[]{200, 0, 0, 1});
+                DanpungStockCluster.restore(false);
                 check("tollgate distance preserved", replay.size() == 4 && "updateRemainDis".equals(replay.get(2)[0]));
             } finally {
                 android.os.SystemProperties.P.remove("persist.danpung.aa.lanes");
@@ -4121,11 +5119,11 @@ public final class HostCpStandardTest {
 
             // Only an old route turn is cached and a message-path idle came after it: synthesize the idle frame.
             replay.clear();
-            DanpungStockCluster.data(StockOwner.class, true, 0, new int[]{13, 1, 12, 0, 120, 0, 0, 0}, null, null, null);
+            DanpungStockCluster.data(StockPlayback.class, true, 0, new int[]{13, 1, 12, 0, 120, 0, 0, 0}, null, null, null);
             DanpungStandard.tbtStockMessage(8, 0, 0f, 0f, 0, 0, 0, 0, -1);
             DanpungStockCluster.onSoundOff();
             DanpungStockCluster.onSoundOn();
-            DanpungStockCluster.clockForTest = Long.valueOf(101000L);
+            android.os.SystemClock.T = 101000L;
             DanpungStockCluster.tick();
             t = lastTbtReplay(replay);
             check("r3-stock-remnant-turn-becomes-idle-heading", t != null && ((int[]) t[1])[0] == 8
@@ -4135,9 +5133,9 @@ public final class HostCpStandardTest {
             replay.clear();
             DanpungStockCluster.onSoundOff();
             DanpungStockCluster.onSoundOn();
-            DanpungStockCluster.data(StockOwner.class, false, 0, tbtFrame(8, 30), null, null, null);
+            DanpungStockCluster.data(StockPlayback.class, false, 0, tbtFrame(8, 30), null, null, null);
             DanpungStandard.tbtStock(8, 0, 225f, 0f, 0, 0, 0, 0, -1);
-            DanpungStockCluster.clockForTest = Long.valueOf(101500L);
+            android.os.SystemClock.T = 101500L;
             DanpungStockCluster.tick();
             t = lastTbtReplay(replay);
             check("r3-stock-live-cached-frame-replayed-over-late-blank", t != null && ((int[]) t[1])[2] == 30);
@@ -4147,39 +5145,107 @@ public final class HostCpStandardTest {
             DanpungStockCluster.onSoundOff();
             DanpungStockCluster.onSoundOn();
             DanpungStandard.tbtStockMessage(13, 1, 90f, 80f, 0, 0, 0, 0, 0);
-            DanpungStockCluster.clockForTest = Long.valueOf(102000L);
+            android.os.SystemClock.T = 102000L;
             DanpungStockCluster.tick();
             check("r3-stock-newer-message-tbt-wins", lastTbtReplay(replay) == null && !replay.isEmpty());
 
             // No observed phone route in this process: SOUND_ON replays nothing.
             replay.clear();
-            DanpungStockCluster.resetForTest();
-            DanpungStockCluster.noScheduleForTest = true;
-            DanpungStockCluster.replayForTest = replay;
-            DanpungStockCluster.data(StockOwner.class, false, 0, tbtFrame(8, 4), null, null, null);
+            StockPlayback.reset();
+            StockPlayback.replay = replay;
+            DanpungStockCluster.data(StockPlayback.class, false, 0, tbtFrame(8, 4), null, null, null);
             DanpungStockCluster.onSoundOn();
-            DanpungStockCluster.clockForTest = Long.valueOf(102500L);
+            android.os.SystemClock.T = 102500L;
             DanpungStockCluster.tick();
             check("r3-stock-sound-on-without-route-is-noop", replay.isEmpty());
 
+            // SOUND_ON and the edge sample can see the same projection end.
+            replay.clear();
+            DanpungStockCluster.data(StockPlayback.class, true, 0, tbtFrame(8, 18), null, null, null);
+            DanpungStockCluster.onSoundOn();
+            android.os.SystemClock.T = 102650L;
+            DanpungStockCluster.tick();
+            android.os.SystemClock.T = 102800L;
+            DanpungStockCluster.tick();
+            check("SOUND_ON and edge share one write count="+replay.size(),replay.size()==1);
+            replay.clear();
+
             // Media/unmount reset voids the cache: a later restore can only synthesize the idle frame.
             DanpungLane.projForTest = Boolean.TRUE;
-            DanpungStockCluster.data(StockOwner.class, true, 0x64, null, null, new String[]{"old"}, null);
+            DanpungStockCluster.data(StockPlayback.class, true, 0x64, null, null, new String[]{"old"}, null);
             DanpungStandard.tbtStockReset(0, 0, 0f, 0f, -1, 0, 0, 0, -1);
             DanpungLane.projForTest = Boolean.FALSE;
             DanpungStockCluster.onSoundOff();
             DanpungStockCluster.onSoundOn();
-            DanpungStockCluster.clockForTest = Long.valueOf(103000L);
+            android.os.SystemClock.T = 103000L;
             DanpungStockCluster.tick();
             t = lastTbtReplay(replay);
             check("r3-stock-reset-voids-cache", replay.size() == 1 && t != null && ((int[]) t[1])[0] == 8
                     && ((int[]) t[1])[2] == 0);
+
+            // A new projection, stock message or media reset can enter while
+            // the first non-turn frame is inside the OEM binder.
+            for (final int change : new int[]{0,1,2,3,4}) {
+                StockPlayback.reset();
+                DanpungStockCluster.data(StockPlayback.class,false,0,tbtFrame(13,36),null,null,null);
+                DanpungStockCluster.data(StockPlayback.class,false,0x64,null,null,new String[]{"road"},null);
+                DanpungStockCluster.data(StockPlayback.class,false,2,new int[]{3},null,null,null);
+                java.util.List<Object[]> replaced = new java.util.ArrayList<Object[]>() {
+                    @Override public boolean add(Object[] row) {
+                        boolean added = super.add(row);
+                        if (size()==1) {
+                            Thread input = new Thread(new Runnable() {
+                                public void run() {
+                                    if(change==0) DanpungStockCluster.projectionSeen();
+                                    if(change==1) DanpungStockCluster.liveTbt(17,true);
+                                    if(change==2) DanpungStockCluster.invalidate();
+                                    if(change==3) DanpungStockCluster.data(StockPlayback.class,false,0,tbtFrame(8,7),null,null,null);
+                                    if(change==4) DanpungStockCluster.data(StockPlayback.class,false,2,new int[]{6},null,null,null);
+                                }
+                            });
+                            input.start();
+                            try { input.join(1500); }
+                            catch(InterruptedException failure) { throw new AssertionError(failure); }
+                            if(input.isAlive()) throw new AssertionError("cache lock held during OEM call");
+                        }
+                        return added;
+                    }
+                };
+                StockPlayback.replay=replaced;
+                DanpungStockCluster.restore(false);
+                check("stop stale stock restore at ownership change="+change+" writes="+replaced.size(),
+                        change==4 ? replaced.size()==2 && lastTbtReplay(replaced)==replaced.get(1)
+                        : replaced.size()==1 && lastTbtReplay(replaced)==null);
+            }
+
+            StockPlayback.reset();
+            StockPlayback.replay = null;
+            StockRestoreSpy spy = new StockRestoreSpy();
+            String[] road = {"sample"};
+            byte[] parser = {42};
+            int[] primary = tbtFrame(13, 12);
+            DanpungStockCluster.data(spy.getClass(), false, 0x64, null, null, road, null);
+            DanpungStockCluster.data(spy.getClass(), false, 0x65, new int[]{1}, null, road, null);
+            DanpungStockCluster.data(spy.getClass(), false, 2, new int[]{2}, null, road, null);
+            DanpungStockCluster.data(spy.getClass(), false, 3, new int[]{3}, null, null, null);
+            DanpungStockCluster.msg(spy, 0x17ea, new int[]{1,2,3,4,5,6,7,8,9});
+            DanpungStockCluster.msg(spy, 0x17e6, new int[]{345,0,0,1});
+            DanpungStockCluster.data(spy.getClass(), false, 0x66, null, null, null, new byte[]{0});
+            DanpungStockCluster.parser(spy.getClass(), parser);
+            DanpungStockCluster.data(spy.getClass(), false, 0, primary, null, null, null);
+            road[0] = "changed"; parser[0] = 0; primary[0] = 0;
+            for (int repeat=0; repeat < 2; repeat++) {
+                StockRestoreSpy.events = "";
+                DanpungStockCluster.restore(false);
+                check("restore reflected OEM entry points, replay owns private arrays " + repeat + " "
+                        + StockRestoreSpy.events, "100/sample 101/1 2/2 3/3 sub2c/9 remain/345 242/42 0/13 "
+                        .equals(StockRestoreSpy.events));
+            }
         } finally {
             DanpungLane.projForTest = savedProj;
-            DanpungStockCluster.replayForTest = null;
-            DanpungStockCluster.noScheduleForTest = false;
-            DanpungStockCluster.clockForTest = null;
-            DanpungStockCluster.resetForTest();
+            StockPlayback.replay = null;
+            android.os.SystemClock.T = savedClock;
+            StockPlayback.reset();
         }
     }
 
@@ -4280,9 +5346,8 @@ public final class HostCpStandardTest {
             DanpungLog.reset();
             android.util.Log.LINES.clear();
             android.os.SystemClock.T=saved;
-            DanpungCpTurn.clockForTest=null;
-            DanpungCpTurn.resetForTest();
-            DanpungCpStandard.resetForTest();
+            RuntimeFixture.resetCpTurn();
+            RuntimeFixture.resetCpDistances();
         }
     }
 }

@@ -138,6 +138,12 @@ pub mod settings {
         default: "off",
     };
     const _: () = assert!(MEDIA_AUTO_POPUP.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
+    pub const KNOB_FOCUS: Setting = Setting {
+        key: "knob_focus",
+        property: "persist.danpung.knob.focus",
+        default: "off",
+    };
+    const _: () = assert!(KNOB_FOCUS.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
     pub const CP_SCALE: Setting = Setting {
         key: "cp_scale",
         property: "persist.danpung.cp.scale",
@@ -228,7 +234,7 @@ pub mod settings {
         default: "on",
     };
     const _: () = assert!(CP_STABILITY.property.len() <= MAX_WRITABLE_PROPERTY_BYTES);
-    pub const PUBLIC: [Setting; 30] = [
+    pub const PUBLIC: [Setting; 31] = [
         CP_DEMO,
         AR_DIST_M,
         AR_SPEED,
@@ -250,6 +256,7 @@ pub mod settings {
         BOOT_CONFIRM,
         CP_APPEARANCE,
         MEDIA_AUTO_POPUP,
+        KNOB_FOCUS,
         CP_SCALE,
         CP_DOCK,
         CP_FPS,
@@ -408,7 +415,7 @@ pub mod dcc4 {
 }
 
 pub mod climate_wire {
-    pub const BUILD_HASH: u64 = 0x4562743d4c2ba049;
+    pub const BUILD_HASH: u64 = 0x4d2bb3b452011e03;
     pub const VERSION: u32 = 2;
     pub const BYTE_ORDER: &str = "little";
     pub const HEADER_BYTES: usize = 8;

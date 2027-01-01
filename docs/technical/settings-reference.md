@@ -43,9 +43,9 @@
 
 <a id="정식-102-r7-기준"></a>
 
-## 정식 1.0.3-r4 기준
+## 정식 1.0.5-r9 기준
 
-`1.0.3-r4`는 사용자 설정 30개, 내부 값 6개, 은퇴 키 24개로 구분합니다. 이전 `persist.danpung.lane.log` 별칭까지 포함해 제거 시 정리할 영구 속성은 61개입니다. 정식 신규 설치는 `dev=off`와 `log=off`입니다. [조립 방식](native-dex-porter.md) · [설정 계약](../../src/d-native/schema/danpung_contract.toml)
+`1.0.5-r9`는 사용자 설정 31개, 내부 값 6개, 은퇴 키 24개로 구분합니다. 이전 `persist.danpung.lane.log` 별칭까지 포함해 제거 시 정리할 영구 속성은 62개입니다. 정식 신규 설치는 `dev=off`와 `log=off`입니다. [조립 방식](native-dex-porter.md) · [설정 계약](../../src/d-native/schema/danpung_contract.toml)
 
 관련 문서 · [정식 설치 설정 적용](../../src/d-native/crates/d-core/src/hooks/install.rs) · [DCore 설정 파서·검증기](../../src/d-native/crates/d-core/src/ctl/settings.rs) · [트랜잭션 저널·이주](../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs) · [제어 트램펄린](../../packaging/runtime/dp-manager/control.sh) · [제거 훅](../../src/d-native/crates/d-core/src/hooks/uninstall.rs) · [패키지 설정 계약](../../tools/package_format.py) · [관리 앱 요청 흐름](manager-operations.md)
 
@@ -61,9 +61,11 @@
 
 <a id="1-영구-저장되는-31개-공개-설정-키-settingsconf"></a>
 
-## 1. 영구 저장되는 30개 공개 설정 키 (`settings.conf`)
+## 1. 영구 저장되는 31개 공개 설정 키 (`settings.conf`)
 
-[1.0.3-r4](manager-103.md)에서 직전 정식판과 비교해 추가한 항목은 25~30번입니다. 기존 저장값이 없는 경우 공통 공조는 켜짐, 분할 화면 DPI는 자동, 나머지 추가 기능은 꺼짐입니다.
+1.0.5에서 31번 지도 노브가 추가되었습니다. [안내·경보 첫 소리 보정](../USER_GUIDE_KO.md#prompt-audio)은 자동으로 적용되며 저장하는 설정이 없습니다.
+
+[1.0.3-r4](../changelogs/1.0.3-r4_DETAILS_KO.md)에서 직전 정식판과 비교해 추가한 항목은 25~30번입니다. 기존 저장값이 없는 경우 공통 공조는 켜짐, 분할 화면 DPI는 자동, 나머지 추가 기능은 꺼짐입니다.
 
 사용자 설정 파일은 `/data/nemesis/danpung-control/settings.conf`입니다. 새 설치 및 기본값 복원 시 [기본 설정](../../packaging/runtime/files/settings-default.conf)을 사용합니다. [설정 트랜잭션](../../src/d-native/crates/d-core/src/ctl/settings/transaction.rs)에서 사용자 값과 내부 정책을 구분합니다.
 
@@ -99,6 +101,7 @@
 | 28 | `aa_split_dpi` | `auto` | `auto`, 160, 180, 200, 216, 240 | `persist.danpung.split.dpi` | 설정값 | Android Auto | 분할 전용 DPI |
 | 29 | `cp_demo` | `off` | `on`, `off` | `persist.danpung.cp.demo` | `1` / `0` | CarPlay | 무선 S2 차량 앱 테크 데모 |
 | 30 | `projection_climate` | `on` | `on`, `off` | `persist.danpung.proj.climate` | `1` / `0` | 공통 공조 | [AA 공조와 CP 공조·테마를 함께 요청](climate-103.md#aa와-carplay-공조를-함께-켜거나-끄기)하며 재연결 후 적용합니다. |
+| 31 | `knob_focus` | `off` | `on`, `off` | `persist.danpung.knob.focus` | `1` / `0` | 공통 설정 | [지도 역할 조작부](../USER_GUIDE_KO.md#map-knob)로 AA와 무선 CarPlay에서 포커스 이동과 선택. 재연결 후 적용 |
 
 ### 1.1 연결에 사용하는 내부 값
 
@@ -173,7 +176,7 @@
 
 과거 `cp_theme`·`cp_climate`·`aa_version` 등의 값은 내부 정책에 따라 정리합니다. 공조 배치와 안내 프리셋은 별도로 보존합니다. 유선과 분할 연결에서 확장 기능을 보류해도 사용자 배치는 바꾸지 않습니다.
 
-정리 대상 영구 속성은 공개 30개, 내부 6개, 은퇴 24개 및 이전 별칭 1개를 합한 61개입니다. `package_format.py` 및 `DCore` 검사에서 개수와 구성 항목을 대조합니다.
+정리 대상 영구 속성은 공개 31개, 내부 6개, 은퇴 24개 및 이전 별칭 1개를 합한 62개입니다. `package_format.py` 및 `DCore` 검사에서 개수와 구성 항목을 대조합니다.
 
 ---
 
@@ -193,7 +196,7 @@
 
 ### 3.1 `/data/nemesis/danpung-control/` 파일 배치와 `DCore` 설정 파서 제약
 
-`DCore`의 [`settings.rs`](../../src/d-native/crates/d-core/src/ctl/settings.rs) `load()`는 설정 파일을 셸로 실행하지 않고 순수 데이터로 파싱하며, **최대 300줄 · 총 16,384바이트 · 행당 200자 · UTF-8/ASCII 정규화** 상한을 강제합니다. 1행의 UTF-8 BOM, `\r`(CRLF), 주석은 안전하게 무시하고, 같은 키가 중복되면 뒤에 나온 유효 값이 앞 값을 덮어씁니다. 파일이 정규 파일이 아니거나 상한을 넘기면 오류를 반환합니다. 설치 시(`install_settings`)에는 기본값 30개로 안전 폴백하지만, 관리 앱 편집(`DCore ctl set`)에서는 기존 파일이 존재하는 한 읽기·파싱 실패 시 어떠한 속성 변경이나 파일 덮어쓰기 없이 즉시 거부합니다.
+`DCore`의 [`settings.rs`](../../src/d-native/crates/d-core/src/ctl/settings.rs) `load()`는 설정 파일을 셸로 실행하지 않고 순수 데이터로 파싱하며, **최대 300줄 · 총 16,384바이트 · 행당 200자 · UTF-8/ASCII 정규화** 상한을 강제합니다. 1행의 UTF-8 BOM, `\r`(CRLF), 주석은 안전하게 무시하고, 같은 키가 중복되면 뒤에 나온 유효 값이 앞 값을 덮어씁니다. 파일이 정규 파일이 아니거나 상한을 넘기면 오류를 반환합니다. 설치 시(`install_settings`)에는 기본값 31개를 적용하지만, 관리 앱 편집(`DCore ctl set`)에서는 기존 파일이 존재하는 한 읽기·파싱 실패 시 어떠한 속성 변경이나 파일 덮어쓰기 없이 즉시 거부합니다.
 
 | 파일 (`/data/nemesis/danpung-control/`) | 권한 | 기록 주체 | 소비 주체 | 실제 `Uninstall` 시 처리 |
 |---|---:|---|---|---|
@@ -277,7 +280,7 @@
 1. **공유 계약 및 출하 기본 설정:** [`src/d-native/schema/danpung_contract.toml`](../../src/d-native/schema/danpung_contract.toml)(`[settings.public]`, `[settings.defaults]`) 및 생성 계약(`contract_generated.rs`)을 동기화하고 [`packaging/runtime/files/settings-default.conf`](../../packaging/runtime/files/settings-default.conf)에 `key=default` 추가.
 2. **`DCore` 설정 파서 및 트랜잭션 (`src/d-native/crates/d-core/src/ctl/settings.rs` · `transaction.rs`):**
    - `valid()`에 허용 범위/열거값 검증 추가, `stored()`에 속성 저장 변환 규칙(필요 시) 추가, `state.rs`의 `ui()`/`write_sysinfo()` 출력 반영.
-   - `settings.rs` 단위 시험의 활성·은퇴·별칭 속성 합계(공개 30개, 내부 6개와 은퇴 24개, 별칭 1개를 더한 **61개**) 검증을 갱신(보조 파일이 있으면 `transaction.rs` 커밋·롤백에 반영).
+   - `settings.rs` 단위 시험의 활성·은퇴·별칭 속성 합계(공개 31개, 내부 6개와 은퇴 24개, 별칭 1개를 더한 **62개**) 검증을 갱신(보조 파일이 있으면 `transaction.rs` 커밋·롤백에 반영).
 3. **제거 훅 (`src/d-native/crates/d-core/src/hooks/uninstall.rs`):**
    - 계약 테이블을 통해 새 `persist.danpung.<prop>` 정리가 포함되는지 확인하고, 새 `sys.danpung.*`나 보조 플래그 파일이 있다면 `uninstall.rs` 정리 목록에 추가.
 4. **관리 앱 Java (`toolchain/manager/app/src/kr/danpung/manager/`):**

@@ -53,7 +53,11 @@ public class FakeBinder implements IBinder {
     public volatile boolean failLinkToDeath = false;
     public final List<DeathRecipient> recipients = new ArrayList<DeathRecipient>();
     public int linkCalls, unlinkCalls;
-    @Override public boolean isBinderAlive() { return alive; }
+    public Runnable onAlive;
+    @Override public boolean isBinderAlive() {
+        if(onAlive!=null) { Runnable cb=onAlive;onAlive=null;cb.run(); }
+        return alive;
+    }
     @Override public synchronized void linkToDeath(DeathRecipient r, int flags) throws RemoteException {
         linkCalls++;
         if (failLinkToDeath || !alive) throw new RemoteException("dead binder");
@@ -126,6 +130,7 @@ public final class Looper {
 package android.os;
 public class HandlerThread extends Thread {
     public HandlerThread(String name) { super(name); }
+    public boolean quit() { return true; }
     @Override public void start() { }
     public Looper getLooper() { return Looper.MAIN; }
 }
@@ -223,6 +228,7 @@ package android.content;
 public class IntentFilter {
     public final String action;
     public IntentFilter(String action) { this.action = action; }
+    public void addAction(String action) { }
 }
 """,
     "android/content/Intent.java": """\
@@ -325,10 +331,11 @@ public class Context {
     }
     public File getFilesDir() { return new File(System.getProperty("java.io.tmpdir")); }
     public String getPackageName() { return "com.daudio.app.dipo"; }
-    public void registerReceiver(BroadcastReceiver r, IntentFilter f) { registerReceiverCalls++; }
+    public Intent registerReceiver(BroadcastReceiver r, IntentFilter f) { registerReceiverCalls++; return null; }
     public void unregisterReceiver(BroadcastReceiver r) { unregisterReceiverCalls++; }
     public void sendBroadcast(Intent intent) { broadcasts.add(intent); }
-    public void startActivity(Intent intent) { }
+    public final List<Intent> openedApps = new ArrayList<Intent>();
+    public void startActivity(Intent intent) { openedApps.add(intent); }
 }
 """,
     "android/media/AudioManager.java": """\
@@ -403,8 +410,23 @@ public class DiPOManager {
         if (connectStatusOverride != -2) return connectStatusOverride;
         return active ? STATUS_SESSION_ACTIVATED : mConnectStatus;
     }
-    public boolean isDiPOActivated() { return getDiPOConnectStatus() == STATUS_SESSION_ACTIVATED; }
+    public Runnable onActivatedRead;
+    public boolean isDiPOActivated() {
+        boolean result=getDiPOConnectStatus()==STATUS_SESSION_ACTIVATED;
+        if (onActivatedRead!=null) {Runnable h=onActivatedRead; onActivatedRead=null; h.run();}
+        return result;
+    }
     public int getCurrentDiPOStat() { return active ? 1 : 0; }
+    public DiPOMode mode = new DiPOMode();
+    public DiPOMode getCurrentDiPOMode() { return mode; }
+}
+""",
+    "android/dipo/DiPOMode.java": """\
+package android.dipo;
+public final class DiPOMode {
+    public int phone, speech;
+    public int getPhoneCall() { return phone; }
+    public int getSpeech() { return speech; }
 }
 """,
     "android/phoneprojection/WLDeviceInfo.java": """\
@@ -499,7 +521,12 @@ import android.content.Context;
 public class UserProfileManager {
     public static int type = 0;
     public UserProfileManager(Context ctx) { }
-    public int getUserType() { return type; }
+    public static boolean deny;
+    public static int errors;
+    public int getUserType() {
+        if(deny) { errors++;throw new IllegalStateException("profile unavailable"); }
+        return type;
+    }
 }
 """,
     "com/broadcom/bt/hfdevice/hfbtcm/HfDeviceBTCMManager.java": """\
@@ -507,7 +534,11 @@ package com.broadcom.bt.hfdevice.hfbtcm;
 import java.util.HashSet;
 public class HfDeviceBTCMManager {
     public final HashSet<String> sppUp = new HashSet<String>();
-    public boolean IbtcmIsSppConnectedDevice(String addr) { return sppUp.contains(addr); }
+    public Runnable onProbe;
+    public boolean IbtcmIsSppConnectedDevice(String addr) {
+        if (onProbe!=null) {Runnable h=onProbe;onProbe=null;h.run();}
+        return sppUp.contains(addr);
+    }
 }
 """,
     "com/daudio/app/dipo/telechips/CarPlayReturn.java": """\
@@ -526,6 +557,7 @@ import java.util.ArrayDeque;
 public class CarPlayService extends Context {
     public final android.app.Application app = new android.app.Application();
     public android.app.Application getApplication() { return app; }
+    public Runnable onConnect;
     public int connects, disconnects, reregisters;
     public String lastConnectId;
     public CarPlayReturn connectResult = CarPlayReturn.OK;
@@ -534,6 +566,7 @@ public class CarPlayService extends Context {
     public final ArrayDeque<CarPlayReturn> disconnectQueue = new ArrayDeque<CarPlayReturn>();
     public CarPlayReturn connectCarPlay(String id) {
         connects++;
+        if(onConnect!=null)onConnect.run();
         lastConnectId = id;
         if (connectThrow != null) throw connectThrow;
         return connectResult;
@@ -553,7 +586,21 @@ public class CarPlayService extends Context {
 package com.daudio.app.dipo.service;
 public class DipoService {
     public static DipoService at;
-    public boolean jo;
+    public boolean jo, gD, hK;
+    public static final class KeyMode {
+        public int screen = 1;
+        public int getScreen() { return screen; }
+        public int getCallStatus() { return 0; }
+        public int getPhoneCall() { return 0; }
+        public boolean isRearViewOn() { return false; }
+        public Runnable afterRead;
+        public Object dw = new Object();
+        public boolean bf() {
+            if (afterRead != null) afterRead.run();
+            return false;
+        }
+    }
+    public KeyMode dY, fI, gi;
     public static int stopDipoMsgs;
     public void b(int msg, long delay) {
         if (msg == 0x1c) stopDipoMsgs++;
@@ -635,8 +682,14 @@ public final class DanpungClimate {
     public static int publishScreenWidth(Object cp) { return 0; }
     public static void panelChanged() {}
     public static void attach(Object cp) { }
-    public static void finalized(int tr) { finalizedCalls++; }
-    public static void reset() { finalizedCalls = 0; }
+    public static Runnable duringFinal;
+    public static void finalized(int tr) {
+        finalizedCalls++;
+        Runnable hook = duringFinal;
+        duringFinal = null;
+        if (hook != null) hook.run();
+    }
+    public static void reset() { finalizedCalls = 0; duringFinal = null; }
 }
 """,
     "kr/danpung/cpc/DanpungTheme.java": """\
@@ -659,9 +712,21 @@ public final class DanpungTheme {
     public static void noteSessionFailed() { sessionFailedNotes++; }
     public static void attach(Object cp) { }
     public static void detach(Object cp) { }
-    public static void cancelPreSession() { cancelPreSessionCalls++; }
+    public static Runnable duringCancel;
+    public static void cancelPreSession() {
+        cancelPreSessionCalls++;
+        Runnable changed=duringCancel;
+        duringCancel=null;
+        if(changed!=null)changed.run();
+    }
     public static void noteWirelessBootstrap() { noteWirelessBootstrapCalls++; }
-    public static boolean attachMayWait() { return false; }
+    public static Runnable duringOffer;
+    public static boolean attachMayWait() {
+        Runnable swap=duringOffer;
+        duringOffer=null;
+        if(swap!=null)swap.run();
+        return false;
+    }
     public static void attachHeld(long ageMs, boolean held, int end) { }
     public static long openSessions() {
         return createdCount > finalizedCount ? createdCount - finalizedCount : 0L;
@@ -697,7 +762,7 @@ public final class DanpungTheme {
         overlapSinceMs = -1L;
         channelEndCalls = 0;
         lastEndOwnerDisconnect = -99;
-        cancelPreSessionCalls = 0;
+        cancelPreSessionCalls = 0;duringCancel=null;
         noteWirelessBootstrapCalls = 0;
         publishAppearanceCalls = sessionFailedNotes = 0;
         lastAppearanceMode = lastAppearanceSetting = -1;
@@ -815,6 +880,18 @@ public final class DeleteTestHelper {
         IPPManager.Stub.map.put(bDead, mDead);
         check(Boolean.FALSE.equals(reg2.invoke(del, bDead, mDead)), "dead binder returns false");
         check(addDead[0] == 0, "dead binder had 0 add calls");
+
+        // Death notification can lag the addWLDeviceInfoListener reply.
+        final FakeBinder lost=new FakeBinder();
+        final IPPManager late=(IPPManager)Proxy.newProxyInstance(DeleteTestHelper.class.getClassLoader(),
+            new Class<?>[]{IPPManager.class},(self,m,argv)->{
+                if("addWLDeviceInfoListener".equals(m.getName())) { lost.alive=false;return null; }
+                if("asBinder".equals(m.getName()))return lost;
+                throw new AssertionError(m.getName());
+            });
+        ServiceManager.setService("phoneprojection",lost);
+        IPPManager.Stub.map.put(lost,late);
+        check(Boolean.FALSE.equals(reg2.invoke(del,lost,late)),"listener must survive its registration");
 
         // Live binder D throws during addWLDeviceInfoListener -> BIND_UNKNOWN, 0 duplicate add on live D
         FakeBinder bD = new FakeBinder();
@@ -961,30 +1038,37 @@ public final class DeleteTestHelper {
         IPPManager mA2g = makeFullDeletePp(bA2g, A, addA2g, delA2g, null, null, null);
         ServiceManager.setService("phoneprojection", bA2g);
         IPPManager.Stub.map.put(bA2g, mA2g);
-        check(DanpungProjectionDelete.maybeDelete(ctx, aw, A), "C2-02(2a3) maybeDelete held");
+        final FakeBinder bB2g = new FakeBinder();
+        final int[] addB2g = {0}, delB2g = {0};
+        final IPPManager mB2g = makeFullDeletePp(bB2g, A, addB2g, delB2g, null, null, null);
+        // Re-enter through an actual ch() call, without mutating a ticket
+        // after the fact. Recovery must not consume the early end.
+        aW reentrant = new aW() {
+            @Override public void ch() {
+                super.ch();
+                try {
+                    Object instance = instField.get(null);
+                    android.os.Handler worker = (android.os.Handler) workerField.get(instance);
+                    Field field = DanpungProjectionDelete.class.getDeclaredField("pending");
+                    field.setAccessible(true);
+                    java.util.Map<?, ?> pending = (java.util.Map<?, ?>) field.get(instance);
+                    Object before = pending.get("0:" + A);
+                    check(before != null, "C2-02(2a3) pending present");
+                    ServiceManager.setService("phoneprojection", bB2g);
+                    IPPManager.Stub.map.put(bB2g, mB2g);
+                    dipo.active = false;
+                    bA2g.die();
+                    worker.drainDue();
+                    check(addB2g[0] == 1 && delB2g[0] == 0 && pending.get("0:" + A) == before,
+                            "C2-02(2a3) recovery before ch returned retired the pending ticket");
+                } catch (Exception e) { throw new AssertionError(e); }
+            }
+        };
+        check(DanpungProjectionDelete.maybeDelete(ctx, reentrant, A), "C2-02(2a3) maybeDelete held");
         delObj = (DanpungProjectionDelete) instField.get(null);
         delWorker = (android.os.Handler) workerField.get(delObj);
-        Field pendingField = DanpungProjectionDelete.class.getDeclaredField("pending");
-        pendingField.setAccessible(true);
-        java.util.Map<?, ?> pendingMap = (java.util.Map<?, ?>) pendingField.get(delObj);
-        Object pendingA2g = pendingMap.get("0:" + A);
-        check(pendingA2g != null, "C2-02(2a3) pending present");
-        Field discInitField = pendingA2g.getClass().getDeclaredField("disconnectInitiated");
-        discInitField.setAccessible(true);
-        Field queuedField = pendingA2g.getClass().getDeclaredField("queued");
-        queuedField.setAccessible(true);
-        discInitField.setBoolean(pendingA2g, false); // simulate race before owner.ch() completes
-        FakeBinder bB2g = new FakeBinder();
-        final int[] addB2g = {0}, delB2g = {0};
-        IPPManager mB2g = makeFullDeletePp(bB2g, A, addB2g, delB2g, null, null, null);
-        ServiceManager.setService("phoneprojection", bB2g);
-        IPPManager.Stub.map.put(bB2g, mB2g);
-        dipo.active = false;
-        bA2g.die();
         delWorker.drainDue();
-        check(addB2g[0] == 1 && delB2g[0] == 0 && !queuedField.getBoolean(pendingA2g),
-                "C2-02(2a3) recover skipped pre-disconnectInitiated Pending: add=" + addB2g[0] + " del=" + delB2g[0]);
-        discInitField.setBoolean(pendingA2g, true);
+        check(reentrant.disconnectCalls == 1 && delB2g[0] == 0, "C2-02(2a3) no finish queued before ch returned");
         Method recoverMethod = DanpungProjectionDelete.class.getDeclaredMethod("recover", Long.TYPE);
         recoverMethod.setAccessible(true);
         recoverMethod.invoke(delObj, Long.valueOf(1L));
@@ -1052,6 +1136,126 @@ public final class DeleteTestHelper {
         l5[0].requestWLDeviceConnectStatusUpdate(recA, 4);
         delWorker.drainDue();
         check(del5[0] == 0, "C2-02(2b-iii) stale Pending cleared on false return");
+
+        // A profile or the listener can change during the final isDiPOActivated call.
+        StringBuilder staleDelete=new StringBuilder();
+        for(int n=0;n<10;n++) {
+            ServiceManager.reset();
+            IPPManager.Stub.reset();
+            instField.set(null,null);
+            com.hkmc.userprofile.UserProfileManager.type=0;
+            final DiPOManager state=new DiPOManager();
+            state.active=true;
+            ctx.dipoService=state;
+            final IWLDeviceListener[] acquired={null};
+            final int[] calls={0},steps={0};
+            final int change=n;
+            final FakeBinder endpoint=new FakeBinder() {
+                // The last liveness probe must not freeze an old profile or service.
+                @Override public boolean isBinderAlive() {
+                    if(steps[0]==2) {
+                        if(change==6)com.hkmc.userprofile.UserProfileManager.type=1;
+                        if(change==7)ServiceManager.setService("phoneprojection",new FakeBinder());
+                        if(change==8)ServiceManager.setService("phoneprojection",null);
+                        if(change==9)die();
+                    }
+                    return alive;
+                }
+            };
+            IPPManager current=makeFullDeletePp(endpoint,A,new int[]{0},calls,acquired,null,null);
+            ServiceManager.setService("phoneprojection",endpoint);
+            IPPManager.Stub.map.put(endpoint,current);
+            check(DanpungProjectionDelete.maybeDelete(ctx,aw,A),"R1 wait for a confirmed end");
+            final WLDeviceInfo sameRow=new WLDeviceInfo(A,"Phone","02:00:00:00:00:01","ID-A",0,1,1,false,true,true);
+            state.active=false;
+            state.onActivatedRead=new Runnable(){public void run() {
+                steps[0]++;
+                state.onActivatedRead=new Runnable() {public void run(){
+                    steps[0]++;
+                    if(change==1)com.hkmc.userprofile.UserProfileManager.type=1;
+                    if(change==2)acquired[0].requestWLDeviceConnectStatusUpdate(sameRow,3);
+                    if(change==3)ServiceManager.setService("phoneprojection",new FakeBinder());
+                    if(change==4)acquired[0].requestWLDeviceConnectStatusUpdate(sameRow,2);
+                    if(change==5)ServiceManager.setService("phoneprojection",null);
+                }};
+            }};
+            acquired[0].requestWLDeviceConnectStatusUpdate(sameRow,4);
+            android.os.Handler worker=(android.os.Handler)workerField.get(instField.get(null));
+            worker.drainDue();
+            worker.advance(16000);
+            check(steps[0]==2,"R1 last read "+n);
+            if(calls[0]!=(n==0?1:0))staleDelete.append(" ").append(n).append("=").append(calls[0]);
+        }
+        for(int n=0;n<12;n++) {
+            final int change=n;
+            final boolean aa=n<5;
+            ServiceManager.reset();
+            IPPManager.Stub.reset();
+            instField.set(null,null);
+            com.hkmc.userprofile.UserProfileManager.type=0;
+            android.os.SystemProperties.set("persist.danpung.delete.aa",aa?"1":"");
+            final DiPOManager state=new DiPOManager();state.active=!aa;ctx.dipoService=state;
+            final IWLDeviceListener[] captured={null};
+            final int[] calls={0},reads={0};
+            final FakeBinder endpoint=new FakeBinder();
+            final WLDeviceInfo original=new WLDeviceInfo(A,"Phone","02:00:00:00:00:01","ID-A",0,aa?2:1,1,false,true,true);
+            IPPManager current=(IPPManager)Proxy.newProxyInstance(DeleteTestHelper.class.getClassLoader(),
+                    new Class<?>[]{IPPManager.class}, (self,method,argv)->{
+                String name=method.getName();
+                if("asBinder".equals(name))return endpoint;
+                if("addWLDeviceInfoListener".equals(name)) {
+                    captured[0]=(IWLDeviceListener)argv[0];
+                    if(change==8)com.hkmc.userprofile.UserProfileManager.type=1;
+                    if(change==9)captured[0].requestWLDeviceConnectStatusUpdate(original,4);
+                    return null;
+                }
+                if("getWLDeviceInfo".equals(name)) {
+                    reads[0]++;
+                    if(reads[0]>1&&change==2)return new WLDeviceInfo(A,"Replacement","02:00:00:00:00:02","ID-B",0,2,1,false,true,true);
+                    if(reads[0]>1&&change==3)captured[0].requestWLDeviceConnectStatusUpdate(original,3);
+                    if(reads[0]>1&&change==4)ServiceManager.setService("phoneprojection",new FakeBinder());
+                    return original;
+                }
+                if(change==10&&"getCPConnectedBTAddress".equals(name)
+                        ||change==11&&"getWLDeviceTransferType".equals(name))throw new android.os.RemoteException("restart");
+                if("getWLDeviceTransferType".equals(name))return 1;
+                if("getAAConnectedBTAddress".equals(name))return aa?A:"";
+                if("getCPConnectedBTAddress".equals(name))return aa?"":A;
+                if("isCPAutoConnectionAvailableDevice".equals(name))return true;
+                if("onWLDeviceDeleteDB".equals(name)){
+                    calls[0]++;
+                    check("ID-A".equals(argv[1])&&((Integer)argv[2])==0,"R1 precise deletion target");return true;
+                }
+                throw new AssertionError(name);
+            });
+            ServiceManager.setService("phoneprojection",endpoint);IPPManager.Stub.map.put(endpoint,current);
+            aW selected=new aW(){
+                @Override public void ch(){
+                    disconnectCalls++;
+                    if(change==9)state.active=false;
+                    if(change>=5&&change<=7) {
+                        state.active=false;
+                        captured[0].requestWLDeviceConnectStatusUpdate(original,4);
+                        if(change==6)captured[0].requestWLDeviceConnectStatusUpdate(original,2);
+                        if(change==7)throw new IllegalStateException("lost disconnect");
+                    }
+                }
+            };
+            check(DanpungProjectionDelete.maybeDelete(ctx,selected,A),"R1 held action "+change);
+            if(change>=10) {
+                check(selected.disconnectCalls==0&&calls[0]==0&&captured[0]==null,"CP identity unavailable");
+                continue;
+            }
+            if(change==1)com.hkmc.userprofile.UserProfileManager.type=1;
+            android.os.Handler worker=(android.os.Handler)workerField.get(instField.get(null));
+            worker.drainDue();worker.advance(16000);
+            check(selected.disconnectCalls==(change==8?0:1),"R1 stale disconnect "+change);
+            check(calls[0]==(change==0||change==5?1:0),"R1 timeout or quick reply "+change+"="+calls[0]);
+        }
+        android.os.SystemProperties.set("persist.danpung.delete.aa","");
+        com.hkmc.userprofile.UserProfileManager.type=0;
+        ctx.dipoService=dipo;
+        check(staleDelete.length()==0,"R1 stale delete calls"+staleDelete);
 
         // C2-05 (1) REPRO-3: T1 BIND_IN_FLIGHT on bA, T2 waits on bA, ServiceManager swaps to bB,
         // T3 enters BIND_IN_FLIGHT on bB, T1 finishes on bA & calls notifyAll() while T3 is STILL BIND_IN_FLIGHT on bB
@@ -1162,12 +1366,13 @@ public final class DeleteTestHelper {
 """,
 }
 
-# The owner reaches the cp_appearance policy by name; the suite also compiles the real pure-Java class.
+# Exercise the real resolution path. Only the Android video sample is supplied by the host.
 STUBS["kr/danpung/cpc/CpAppearance.java"] = APPEARANCE_SRC.read_text(encoding="utf-8")
 STUBS["kr/danpung/cpc/CarPlayPolicy.java"] = """package kr.danpung.cpc;
 public final class CarPlayPolicy {
     public static int edges;
     public static void refreshAppearance() { edges++; }
+    public static void kickUiSync() { }
 }
 """
 
@@ -1241,7 +1446,7 @@ public final class OwnerRegressionSuite {
         boolean failAddListener, failNextReady, failNextStatus3, acceptBeforeFailStatus3;
         boolean failNextStatus4, acceptBeforeFailStatus4, failAllStatus4;
         CountDownLatch addEntered, addRelease;
-        Runnable onGetInfo, onStatus4BeforeFail;
+        Runnable onGetInfo, onStatus4BeforeFail, onRemoteQuery, onReady, onRegister;
 
         FakePp(IBinder binder) { this.binder = binder; }
         String rowKey(String addr, int user) { return user + ":" + addr; }
@@ -1252,6 +1457,7 @@ public final class OwnerRegressionSuite {
         @Override public IBinder asBinder() { return binder; }
         @Override public void addPPActionListener(IPPActionListener l) throws Exception {
             addListenerCalls++;
+            if (onRegister != null) { Runnable r = onRegister; onRegister = null; r.run(); }
             if (addEntered != null) addEntered.countDown();
             if (addRelease != null) addRelease.await(5, TimeUnit.SECONDS);
             if (failAddListener) throw new RemoteException("add listener failed");
@@ -1268,6 +1474,7 @@ public final class OwnerRegressionSuite {
         }
         @Override public void requestWLDeviceReadyStatusUpdate(WLDeviceInfo info, int ready) throws Exception {
             readyCalls++;
+            if (onReady!=null) {Runnable h=onReady;onReady=null;h.run();}
             if (failNextReady) {
                 failNextReady = false;
                 throw new RemoteException("ready failed");
@@ -1306,6 +1513,7 @@ public final class OwnerRegressionSuite {
             }
         }
         @Override public String getCPConnectedBTAddress() throws Exception {
+            if (onRemoteQuery != null) { Runnable hook = onRemoteQuery; onRemoteQuery = null; hook.run(); }
             if (!supportGetCpConnected) throw new UnsupportedOperationException();
             return cpConnected;
         }
@@ -1340,8 +1548,6 @@ public final class OwnerRegressionSuite {
             DanpungProjectionOwner.actions.bindState = DanpungProjectionOwner.BIND_NONE;
             DanpungProjectionOwner.actions.inFlightThread = null;
             DanpungProjectionOwner.actions.deathRecipient = null;
-            DanpungProjectionOwner.actions.attempted = false;
-            DanpungProjectionOwner.actions.registered = false;
         }
 
         ppBinder = new FakeBinder();
@@ -1365,6 +1571,24 @@ public final class OwnerRegressionSuite {
         Bridge.sHandler.advance(ms);
     }
     static DanpungProjectionOwner owner() { return DanpungProjectionOwner.current; }
+    static int[] endState() {
+        try {
+            java.lang.reflect.Field key=DanpungProjectionOwner.class.getDeclaredField("ending");
+            key.setAccessible(true);
+            return (int[])key.get(owner());
+        } catch(Exception missing) { throw new AssertionError(missing); }
+    }
+    static boolean recheckArmed() { return (endState()[0]&16)!=0; }
+    static long recheckGeneration() {
+        if(!recheckArmed())return -1L;
+        for (Handler.Entry pending : Bridge.sHandler.queue) {
+            if (!(pending.task instanceof DanpungProjectionOwner.Work)) continue;
+            DanpungProjectionOwner.Work w=(DanpungProjectionOwner.Work)pending.task;
+            if (w.operation==DanpungProjectionOwner.OP_RECHECK_FINALIZE &&
+                    w.owner==owner() && w.receipt==endState()) return w.generation;
+        }
+        throw new AssertionError("armed recheck lost its handler receipt");
+    }
 
     static void publishSession(String addr, String serial) {
         DanpungProjectionOwner.created(cp);
@@ -1380,6 +1604,59 @@ public final class OwnerRegressionSuite {
         int n = 0;
         for (String e : pp.events) if (target.equals(e)) n++;
         return n;
+    }
+
+    static void testIdleKey() {
+        reset(false);
+        publishSession(A, IDA);
+        DipoService ds = DipoService.at;
+        ds.dY = ds.fI = ds.gi = new DipoService.KeyMode();
+        check(!DanpungProjectionOwner.openIdlePhone(cp,0,0),"idle down is observed");
+        check(DanpungProjectionOwner.openIdlePhone(cp,1,0) && cp.openedApps.size()==1,"idle release");
+        check(!DanpungProjectionOwner.openIdlePhone(cp,1,0),"consumed press");
+        DanpungProjectionOwner.openIdlePhone(cp,0,0);
+        ds.gi.afterRead=new Runnable() { public void run() { owner().generation++; } };
+        boolean stale=DanpungProjectionOwner.openIdlePhone(cp,1,0);
+        check(!stale && cp.openedApps.size()==1,"call released during generation change, opens="+cp.openedApps.size());
+        ds.gi.afterRead=null;
+        dipo.mode.phone=1;
+        DanpungProjectionOwner.openIdlePhone(cp,0,0);
+        dipo.mode.phone=0;
+        check(!DanpungProjectionOwner.openIdlePhone(cp,1,0),"not idle on down");
+        for(int flag:new int[]{0x20,0x80,0x100}) {
+            DanpungProjectionOwner.openIdlePhone(cp,0,0);
+            check(!DanpungProjectionOwner.openIdlePhone(cp,1,flag),"flagged input");
+            check(!DanpungProjectionOwner.openIdlePhone(cp,1,0),"cannot revive a rejected input");
+        }
+        DanpungProjectionOwner.openIdlePhone(cp,0,0);
+        DanpungProjectionOwner.testMonoNs+=499999999L;
+        check(DanpungProjectionOwner.openIdlePhone(cp,1,0),"short press at 499999999ns");
+        DanpungProjectionOwner.openIdlePhone(cp,0,0);
+        DanpungProjectionOwner.testMonoNs+=500000000L;
+        check(!DanpungProjectionOwner.openIdlePhone(cp,1,0),"long press at 500ms");
+        DanpungProjectionOwner.openIdlePhone(cp,0,0);
+        ds.gi.afterRead=new Runnable() {
+            public void run() { DanpungProjectionOwner.testMonoNs+=500000000L; }
+        };
+        check(!DanpungProjectionOwner.openIdlePhone(cp,1,0),"expired during BT read");
+        ds.gi.afterRead=null;
+        for(final int fault:new int[]{1,2,3,4}) {
+            final Object headset=ds.gi.dw;
+            DanpungProjectionOwner.openIdlePhone(cp,0,0);
+            ds.gi.afterRead=new Runnable() {
+                public void run() {
+                    if(fault==1)dipo.mode.phone=1;
+                    if(fault==2)ds.gD=true;
+                    if(fault==3)ds.gi.dw=null;
+                    if(fault==4)ds.hK=true;
+                }
+            };
+            check(!DanpungProjectionOwner.openIdlePhone(cp,1,0),"late phone mode change "+fault);
+            ds.gi.afterRead=null;
+            ds.gD=ds.hK=false;ds.gi.dw=headset;dipo.mode.phone=0;
+        }
+        check(cp.openedApps.size()==2,"only two accepted short presses");
+        System.out.println("PASS idle phone key");
     }
 
     // ==================== #1: Active vs retiring generations ====================
@@ -1398,11 +1675,12 @@ public final class OwnerRegressionSuite {
                 advance(lateMs);
                 // Late A finalize arrives (>2s when lateMs=5000)
                 DanpungProjectionOwner.finalized(cp, 1);
+                check(DanpungProjectionOwner.labAttached(cp), "map registration follows the active wireless session");
                 dipo.active = true;
                 DanpungProjectionOwner.status(cp, 1);
                 drain();
 
-                check(owner().connectedPosted && !owner().nativeFinalized && owner().nativeStarted,
+                check(owner().status3Confirmed() && !owner().has(DanpungProjectionOwner.FINALIZED) && owner().has(DanpungProjectionOwner.STARTED),
                         "#1 B stays alive theme=" + themeOn + " lateMs=" + lateMs);
                 check(countEvent("B/0=3") == 1, "#1 B=3 exactly 1x: " + pp.events);
                 check(countEvent("A/0=4") == 1, "#1 A=4 exactly 1x: " + pp.events);
@@ -1411,7 +1689,8 @@ public final class OwnerRegressionSuite {
                 // Duplicate late A finalize while B is live -> recheck live evidence, keep B live!
                 DanpungProjectionOwner.finalized(cp, 1);
                 drain();
-                check(!owner().nativeFinalized && countEvent("B/0=4") == 0, "#1 dup A finalize spares live B");
+                check(!owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 0, "#1 dup A finalize spares live B");
+                check(DanpungProjectionOwner.labAttached(cp), "map registration follows the active wireless session");
 
                 // Real passive end of B (with B controller removal inside the 3s overlap window)
                 DanpungProjectionOwner.controllerRemoved(cp, IDB);
@@ -1420,6 +1699,7 @@ public final class OwnerRegressionSuite {
                 DanpungProjectionOwner.status(cp, 0);
                 drain();
                 check(countEvent("B/0=4") == 1, "#1 real B end posts B=4 1x: " + pp.events);
+                check(!DanpungProjectionOwner.labAttached(cp), "map registration follows the active wireless session");
 
                 // Duplicate B finalize after B already ended -> still max 1x
                 DanpungProjectionOwner.finalized(cp, 1);
@@ -1473,7 +1753,7 @@ public final class OwnerRegressionSuite {
             publishSession(B, IDB);
             DanpungProjectionOwner.finalized(cp, 1); // unpublished A ends
             drain();
-            check(countEvent("A/0=4") == 0 && countEvent("B/0=3") == 1 && !owner().nativeFinalized,
+            check(countEvent("A/0=4") == 0 && countEvent("B/0=3") == 1 && !owner().has(DanpungProjectionOwner.FINALIZED),
                     "#1d unpublished A posts 0 status=4: " + pp.events);
         }
         System.out.println("PASS test01_handoverGenerations");
@@ -1569,6 +1849,33 @@ public final class OwnerRegressionSuite {
 
         // DanpungProjectionDelete full binder binding matrix
         DeleteTestHelper.runDeleteBinderTests();
+        reset(false);
+        Bridge.sHandler.rejectPost=true;
+        owner().stop();
+        check(cp.unregisterReceiverCalls==1, "teardown lost its receiver when post was refused");
+
+        reset(false);
+        final boolean[] attached={false};
+        CarPlayService raced=new CarPlayService() {
+            @Override public android.content.Intent registerReceiver(android.content.BroadcastReceiver b,
+                    android.content.IntentFilter f) {
+                owner().stop();
+                drain();
+                android.content.Intent sticky = super.registerReceiver(b,f);
+                attached[0]=true;
+                return sticky;
+            }
+            public void unregisterReceiver(android.content.BroadcastReceiver b) {
+                if(attached[0]) {
+                    attached[0]=false;
+                    super.unregisterReceiver(b);
+                }
+            }
+        };
+        DanpungProjectionOwner.attach(raced);
+        drain();
+        check(raced.registerReceiverCalls==1 && raced.unregisterReceiverCalls==1 && !attached[0],
+                "a late registerReceiver survived teardown");
         System.out.println("PASS test02_binderBindingOwnerAndDelete");
     }
 
@@ -1689,7 +1996,16 @@ public final class OwnerRegressionSuite {
         reset(false);
         Bridge.sCpWireless=true;
         publishSession(A, IDA);
-        FakeAutoOps ops=new FakeAutoOps();
+        final int[] videoEvent = {0};
+        FakeAutoOps ops=new FakeAutoOps() {
+            public DanpungProjectionOwner.ScreenSample video(long gen) {
+                if (videoEvent[0]==1) phoneCall=1;
+                if (videoEvent[0]==2) rearView=true;
+                if (videoEvent[0]==3) foreground=false;
+                if (videoEvent[0]==4) vehicleMode=2;
+                return sample;
+            }
+        };
         DanpungProjectionOwner.AutoCarPlay.useOps(ops);
         Object svc=new Object();
         ops.mainAudio=1;
@@ -1699,6 +2015,14 @@ public final class OwnerRegressionSuite {
         DanpungProjectionOwner.cpAutoActivated(svc,1);
         check(DanpungProjectionOwner.allowMusicPanel(),"live DiPO music");
         check(DanpungProjectionOwner.volumeGate()==0,"gauge on the screen");
+        for(int event=1; event<=4; event++) {
+            videoEvent[0]=event;
+            check(!DanpungProjectionOwner.allowMusicPanel(),"video sample raced audio gate "+event);
+            ops.phoneCall=0;ops.rearView=false;ops.foreground=true;ops.vehicleMode=115;
+            check(DanpungProjectionOwner.volumeGate()==new int[]{0,4,5,2,0}[event],"video sample raced panel "+event);
+            ops.phoneCall=0;ops.rearView=false;ops.foreground=true;ops.vehicleMode=115;
+        }
+        videoEvent[0]=0;
         java.util.Map<String,Integer> gates=new java.util.HashMap<String,Integer>();
         for(String s : ("background=2 screen=2 no-frame=3 old-offer=3 audio=0 radio=0 power=6 off=6 camera=5 call=4 status=4 "
                 +"siri=7 voice=7 settings=8 teardown=8 aa=2 paused=2").split(" "))
@@ -1804,7 +2128,7 @@ public final class OwnerRegressionSuite {
         DanpungProjectionOwner.cpAutoActivated(svc, 1);
         DanpungProjectionOwner.cpAutoScreenEnabled(svc);
         ops.clock.advance(600);
-        check(ops.playCalls == 0 && !DanpungProjectionOwner.AutoCarPlay.playAttempted,
+        check(ops.playCalls == 0 && (DanpungProjectionOwner.AutoCarPlay.playback[0]&2)==0,
                 "#6a +600ms not ready yields without consuming right");
         ops.activated = true;
         ops.clock.advance(900); // +1500ms
@@ -1831,7 +2155,7 @@ public final class OwnerRegressionSuite {
         ops.clock.advance(600);
         check(ops.playCalls == 0, "#6c +600ms blocked");
         ops.clock.advance(900); // +1500ms still blocked -> closes initial window!
-        check(ops.playCalls == 0 && DanpungProjectionOwner.AutoCarPlay.initialWindowClosed,
+        check(ops.playCalls == 0 && (DanpungProjectionOwner.AutoCarPlay.playback[0]&4)!=0,
                 "#6c +1500ms closes initial window");
         // 20 minutes later, call ends & user returns to CarPlay screen
         ops.clock.advance(1200000);
@@ -1991,12 +2315,12 @@ public final class OwnerRegressionSuite {
     static void testReturningSpp() {
         for (String path : new String[]{"ready", "late", "both", "duplicate", "stale", "other",
                 "wrong-user", "aa", "usb", "new-session", "manual", "deleted", "pending",
-                "other-address", "other-transport", "missing", "power", "already-open"}) {
+                "other-address", "other-transport", "missing", "power", "already-open", "adapter-changed"}) {
             reset(false);
             Bridge.sCpWireless = true; Bridge.sCpClient = true; Bridge.sSession = true; Bridge.sAddr = A;
             publishSession(A, IDA);
             Bridge.sBtcm.sppUp.add(A);
-            if ("manual".equals(path)) owner().disconnectRequested = true;
+            if ("manual".equals(path)) owner().requestStopLocked();
             DanpungProjectionOwner.finalized(cp, 1);
             Bridge.sCpWireless = false; Bridge.sCpClient = false; Bridge.sCpConnected = false;
             Bridge.sSession = false;
@@ -2018,6 +2342,9 @@ public final class OwnerRegressionSuite {
             if ("other-address".equals(path)) Bridge.sAddr = B;
             if ("other-transport".equals(path)) Bridge.sCpClient = true;
             if ("missing".equals(path)) Bridge.sBtcm.sppUp.clear();
+            if ("adapter-changed".equals(path)) Bridge.sBtcm.onProbe=new Runnable() {
+                public void run() { Bridge.sBtcm=new com.broadcom.bt.hfdevice.hfbtcm.HfDeviceBTCMManager(); }
+            };
             if ("power".equals(path)) {
                 try {
                     java.lang.reflect.Field f = owner().getClass().getDeclaredField("wirelessCycle");
@@ -2118,9 +2445,22 @@ public final class OwnerRegressionSuite {
     }
 
     static void testAutoPlayInterruption() {
-        for (final String point : new String[]{"focus-call", "main-rear", "focus-playing", "pause", "focus-retry"}) {
+        for (final String point : new String[]{"focus-call", "main-rear", "focus-playing", "pause", "focus-retry",
+                "audio-call", "before-focus", "before-play", "mode-switch"}) {
             reset(false);
             FakeAutoOps ops = new FakeAutoOps() {
+                int checks;
+                public boolean isMusicPlaying(Object svc) {
+                    checks++;
+                    if (checks == 1 && "before-focus".equals(point)) phoneCall = 1;
+                    if (checks == 2 && "before-play".equals(point)) rearView = true;
+                    return super.isMusicPlaying(svc);
+                }
+                public int getMainAudio(Object svc) {
+                    if ("audio-call".equals(point)) phoneCall = 1;
+                    if ("mode-switch".equals(point)) screenOn = false;
+                    return super.getMainAudio(svc);
+                }
                 public boolean acquireAudioFocusAndMicom(Object svc) {
                     if ("focus-call".equals(point)) phoneCall = 1;
                     if ("focus-playing".equals(point)) musicPlaying = true;
@@ -2140,14 +2480,16 @@ public final class OwnerRegressionSuite {
             DanpungProjectionOwner.cpAutoScreenEnabled(svc);
             ops.clock.advance(600);
             check(ops.playCalls == (sent ? 1 : 0), "initial play " + point);
-            if ("focus-call".equals(point)) check(ops.mainAudioCalls == 0, "call acquired MainAudio");
+            if ("focus-call".equals(point) || "audio-call".equals(point) || "mode-switch".equals(point))
+                check(ops.mainAudioCalls == 0, "late guard acquired MainAudio " + point);
+            if ("before-focus".equals(point)) check(ops.focusCalls == 0, "call acquired focus");
             // A pause or the end of a call must not trigger another Play.
             ops.phoneCall = 0;
             ops.rearView = false;
             ops.musicPlaying = false;
             ops.focusGranted = true;
             ops.clock.advance(5000);
-            check(ops.focusCalls == (retry ? 2 : 1) && ops.playCalls == (sent || retry ? 1 : 0),
+            check(ops.focusCalls == (retry ? 2 : "before-focus".equals(point) ? 0 : 1) && ops.playCalls == (sent || retry ? 1 : 0),
                     "unexpected focus or play on retry " + point);
             if (sent) check((cpFacts() & 72) == 64, "paused is not confirmed playback");
             DanpungProjectionOwner.cpAutoFinalized(svc);
@@ -2321,6 +2663,70 @@ public final class OwnerRegressionSuite {
         DanpungProjectionOwner.created(cp); // generation bumped
         advance(3000);
         check(DipoService.stopDipoMsgs == 0, "#39d generation change prevents late fallback");
+        StringBuilder leaked=new StringBuilder();
+        for (int mode=0;mode<6;mode++) {
+            reset(true);
+            publishSession(A,IDA);
+            cp.disconnectQueue.add(CarPlayReturn.NOT_FOUND);
+            cp.disconnectQueue.add(CarPlayReturn.NOT_INITIALIZED);
+            if (mode==2) Bridge.sHandler.rejectDelayed=true;
+            DanpungProjectionOwner.actions.disconnectPP(1,A,IDA,1);
+            if (mode==3) UserProfileManager.type=1;
+            drain();
+            if (mode==0) Bridge.sUsb=true;
+            if (mode==1) UserProfileManager.type=1;
+            if (mode==4) replacePpService();
+            if (mode==5) {
+                DanpungProjectionOwner.finalized(cp,1);
+                dipo.active=false;
+                publishSession(B,IDB);
+            }
+            advance(4000);
+            if (cp.disconnects!=(mode==3?0:1) || cp.reregisters!=0 || DipoService.stopDipoMsgs!=0)
+                leaked.append(" stop").append(mode).append("=").append(cp.disconnects).append("/").append(DipoService.stopDipoMsgs);
+            if(mode==2&&(owner().stopPeer!=null||owner().has(DanpungProjectionOwner.STOPPING)))leaked.append(" held");
+            if(mode==2) {
+                Bridge.sHandler.rejectDelayed=false;
+                DanpungProjectionOwner.actions.disconnectPP(1,A,IDA,1);
+                drain();
+                if(cp.disconnects!=2)leaked.append(" retry-lost");
+            }
+        }
+        for(int mode=0;mode<2;mode++) {
+            reset(true);
+            Bridge.sUsb=true;
+            DanpungProjectionOwner.created(cp);
+            DanpungProjectionOwner.started(cp,0);
+            dipo.active=true;
+            drain();
+            final int action=mode;
+            dipo.onActivatedRead=new Runnable() {public void run(){
+                Bridge.sUsb=false;
+                if(action==0)DanpungProjectionOwner.created(cp);
+                else DanpungProjectionOwner.attach(new CarPlayService());
+            }};
+            DanpungProjectionOwner.actions.disconnectPP(1,A,IDA,0);
+            drain();
+            check(dipo.onActivatedRead==null,"R1 wired admission ran "+mode);
+            if(cp.disconnects!=0)leaked.append(" wired").append(mode);
+        }
+        for (int mode=0; mode<3; mode++) {
+            reset(true);
+            if(mode==0) {
+                publishSession(A,IDA);
+                cp.disconnectQueue.add(CarPlayReturn.NOT_FOUND);
+                DanpungProjectionOwner.actions.disconnectPP(1,A,IDA,1);
+            } else {
+                if(mode==2) { Bridge.sSession=true; Bridge.sAddr=B; }
+                DanpungProjectionOwner.actions.connectPP(1,A,IDA,1);
+            }
+            drain();
+            ServiceManager.setService("phoneprojection",null);
+            for(int j=0;j<12;j++)advance(1000);
+            if(owner().stopPeer!=null||owner().has(DanpungProjectionOwner.STOPPING)||owner().explicitConnect!=null
+                    ||owner().activeAttempt!=null) leaked.append(" no-service").append(mode);
+        }
+        check(leaked.length()==0,"R1 late disconnect:"+leaked);
         System.out.println("PASS test39_stopRetryFallback");
     }
 
@@ -2470,7 +2876,7 @@ public final class OwnerRegressionSuite {
         drain();
         Bridge.sUsb = true;
         DanpungProjectionOwner.created(cp);
-        check(owner().explicitConnect == null && owner().nativeWired, "#42b wired created revokes wireless reservation");
+        check(owner().explicitConnect == null && owner().has(DanpungProjectionOwner.WIRED), "#42b wired created revokes wireless reservation");
         DanpungProjectionOwner.started(cp, 0);
         dipo.active = true;
         DanpungProjectionOwner.status(cp, 1);
@@ -2496,10 +2902,11 @@ public final class OwnerRegressionSuite {
         DanpungProjectionOwner.started(cp, 1);
         DanpungProjectionOwner.finalized(cp, 0); // late wired finalize!
         DanpungProjectionOwner.finalized(cp, 0); // duplicate late wired finalize!
+        check(DanpungProjectionOwner.labAttached(cp), "map registration follows the active wireless session");
         dipo.active = true;
         DanpungProjectionOwner.status(cp, 1);
         drain();
-        check(owner().connectedPosted && !owner().nativeFinalized && countEvent("B/0=3") == 1,
+        check(owner().status3Confirmed() && !owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=3") == 1,
                 "#42b late wired finalize spared wireless B: " + pp.events);
 
         // 42c. Wired ownership via started(cp, 0) (without sUsb at created) also revokes stale wireless reservation
@@ -2508,11 +2915,124 @@ public final class OwnerRegressionSuite {
         drain();
         DanpungProjectionOwner.created(cp); // sUsb was false
         DanpungProjectionOwner.started(cp, 0); // first confirmed wired ownership event!
-        check(owner().explicitConnect == null && owner().nativeWired, "#42c started(0) revokes wireless reservation");
+        check(owner().explicitConnect == null && owner().has(DanpungProjectionOwner.WIRED), "#42c started(0) revokes wireless reservation");
         System.out.println("PASS test42_wiredOwnershipAndLateFinalize");
     }
 
     // ==================== #49: Profile-bound selection & isolation ====================
+    static FakePp replacePpService() {
+        FakeBinder replacement = new FakeBinder();
+        FakePp now = new FakePp(replacement);
+        IPPManager.Stub.map.put(replacement, now);
+        ServiceManager.setService("phoneprojection", replacement);
+        return now;
+    }
+
+    static void testR1_asyncAdmission() {
+        StringBuilder leaked = new StringBuilder();
+        for (int i=0; i<8; ++i) {
+            reset(true);
+            final int mode=i;
+            final int[] hits={0};
+            final Runnable change = new Runnable() { public void run() {
+                hits[0]++;
+                switch (mode) {
+                    case 0: replacePpService(); break;
+                    case 1: UserProfileManager.type=1; break;
+                    case 2: Bridge.sUsb=true; break;
+                    case 3: dipo.active=true; break;
+                    case 4: Bridge.sBtcm=new com.broadcom.bt.hfdevice.hfbtcm.HfDeviceBTCMManager(); break;
+                    case 5: BluetoothAdapter.instance.getRemoteDevice(A).bondState=BluetoothDevice.BOND_NONE; break;
+                    case 6: DanpungProjectionOwner.actions.connectPP(1,B,IDB,1); break;
+                    case 7: DanpungProjectionOwner.actions.cancelConnectionPP(1,A,IDA,1); break;
+                }
+            }};
+            if (i==0) pp.onGetInfo=change;
+            else if (i==1 || i>=5) pp.onGetInfo=new Runnable() { public void run() { dipo.onActivatedRead=change; } };
+            else Bridge.sBtcm.onProbe=change;
+            DanpungProjectionOwner.actions.connectPP(1,A,IDA,1);
+            drain();
+            check(hits[0]==1,"R1 did not reach selection callback "+i);
+            if (Bridge.scheduled.contains(A) || Bridge.sppUps.contains(A) || cp.connects!=0
+                    || owner().explicitConnect!=null && A.equals(owner().explicitConnect.address))
+                leaked.append(" select").append(i).append("=").append(Bridge.scheduled.size());
+            if (i==6 && !Bridge.scheduled.equals(Arrays.asList(B))) leaked.append(" B-lost");
+        }
+        for (int i=0; i<7; ++i) {
+            reset(true);
+            final int mode=i;
+            Bridge.sSession=true;
+            Bridge.sAddr=B;
+            DanpungProjectionOwner.actions.connectPP(1,A,IDA,1);
+            drain();
+            check(owner().explicitConnect!=null && Bridge.scheduled.isEmpty(), "R1 waiting for detach "+i);
+            if (i==0) UserProfileManager.type=1;
+            else if (i==1) Bridge.sUsb=true;
+            else if (i==2) dipo.active=true;
+            else {
+                Bridge.sSession=false;
+                Bridge.sBtcm.onProbe=new Runnable() { public void run() {
+                    if (mode==3) UserProfileManager.type=1;
+                    if (mode==4) Bridge.sUsb=true;
+                    if (mode==5) DanpungProjectionOwner.actions.cancelConnectionPP(1,A,IDA,1);
+                    if (mode==6) dipo.active=true;
+                }};
+            }
+            advance(1000);advance(1000);advance(1000);
+            if (i<3 && !Bridge.sSession) leaked.append(" detach").append(i);
+            if (!Bridge.scheduled.isEmpty() || !Bridge.sppUps.isEmpty()) leaked.append(" resume").append(i);
+        }
+        for (int i=0; i<2; ++i) {
+            reset(true);
+            publishSession(A, IDA);
+            DanpungProjectionOwner.finalized(cp,1);
+            dipo.active=false;
+            pp.failNextStatus4=true;
+            publishSession(B,IDB);
+            check(pp.status4Calls==1,"R1 first failed attempt");
+            final int mode=i;
+            final FakePp[] fresh=new FakePp[1];
+            pp.onRemoteQuery=new Runnable() { public void run() {
+                fresh[0]=replacePpService();
+                fresh[0].cpConnected=B;
+                if (mode==1) {
+                    try { owner().register(); } catch (Exception ex) { throw new AssertionError(ex); }
+                }
+            }};
+            advance(250);
+            check(fresh[0]!=null,"R1 end probe ran");
+            if (pp.status4Calls!=1 || fresh[0].status4Calls!=0) leaked.append(" service").append(i);
+            advance(3000);
+            if (pp.status4Calls!=1 || fresh[0].status4Calls!=0 || !B.equals(fresh[0].cpConnected))
+                leaked.append(" replay").append(i);
+        }
+        for (int i=0;i<5;i++) {
+            reset(true);
+            if (i<=1) {
+                Bridge.sSession=true;
+                Bridge.sAddr=B;
+            }
+            if (i==3||i==4) {
+                publishSession(A,IDA);
+                DanpungProjectionOwner.finalized(cp,1);
+                dipo.active=false;
+                DanpungProjectionOwner.status(cp,0);
+                drain();
+                if (i==4) cp.connectResult=CarPlayReturn.ERROR;
+            }
+            Bridge.sHandler.rejectDelayed=i!=0;
+            DanpungProjectionOwner.actions.connectPP(1,A,IDA,1);
+            drain();
+            if (i==0) Bridge.sAddr=C;
+            for (int j=0;j<12;j++) advance(1000);
+            if (i==0&&(!Bridge.sSession||!Bridge.scheduled.isEmpty())) leaked.append(" detached C");
+            if (owner().explicitConnect!=null || owner().activeAttempt!=null || owner().fallback!=null)
+                leaked.append(" held").append(i);
+        }
+        check(leaked.length()==0,"R1 stale explicit or pending effects:"+leaked);
+        System.out.println("PASS testR1_asyncAdmission");
+    }
+
     static void test49_profileIsolation() {
         // 49a. Profile 0 selects A, switches 0->1 before details() -> 0 rows & 0 status=3 in Profile 1,
         //      and Profile 1 explicit selection of B succeeds 1x!
@@ -2565,6 +3085,44 @@ public final class OwnerRegressionSuite {
         DanpungProjectionOwner.status(cp, 1);
         drain();
         check(pp.events.equals(Arrays.asList("A/0=3")) && pp.added.isEmpty(), "#49c control 0->1->0 succeeds 1x");
+        // Binder callbacks can retire a profile, pairing or PP binding while a status is being prepared.
+        StringBuilder old=new StringBuilder();
+        for (int i=0;i<5;i++) {
+            reset(true);
+            final int test=i;
+            final FakePp[] rebound=new FakePp[1];
+            Runnable change=new Runnable() { public void run() {
+                if (test==0) UserProfileManager.type=1;
+                else if (test==1) BluetoothAdapter.instance.getRemoteDevice(A).bondState=BluetoothDevice.BOND_NONE;
+                else if (test==2) dipo.active=false;
+                else {
+                    FakeBinder replacement=new FakeBinder();
+                    ServiceManager.setService("phoneprojection", replacement);
+                    rebound[0]=new FakePp(replacement);
+                    IPPManager.Stub.map.put(replacement, rebound[0]);
+                }
+            }};
+            if (i==0 || i==4) {
+                final Runnable action=change;
+                pp.onReady=new Runnable(){public void run(){dipo.onActivatedRead=action;}};
+            } else pp.onGetInfo=change;
+            publishSession(A,IDA);
+            check(pp.onGetInfo==null && pp.onReady==null && dipo.onActivatedRead==null,"#49d callback "+test);
+            int expectedReady=(i==0||i==4)?1:0;
+            if (i>=3) {
+                FakePp now=rebound[0];
+                if (now==null || now.readyCalls!=1 || now.status3Calls!=1 || now.addListenerCalls!=1
+                        || !owner().status3Confirmed() || owner().manager!=now)
+                    old.append(test).append(" new=").append(now==null?"null":now.readyCalls+"/"+now.events);
+                DanpungProjectionOwner.actions.runningPP();
+                drain();
+                if(now==null || now.readyCalls!=2 || now.status3Calls!=2 || now.addListenerCalls!=1)
+                    old.append(test).append(" runningPP did not refresh exactly once");
+            }
+            if(pp.readyCalls!=expectedReady || pp.status3Calls!=0 || i<3 && owner().status3Confirmed())
+                old.append(test).append(" ready=").append(pp.readyCalls).append(" events=").append(pp.events);
+        }
+        check(old.length()==0,"#49d stale PP effects "+old);
         System.out.println("PASS test49_profileIsolation");
     }
 
@@ -2653,6 +3211,185 @@ public final class OwnerRegressionSuite {
         publishSession(A, IDA); // same phone A confirms A=3 on new gen
         advance(2000);
         check(countEvent("A/0=4") == 0, "#50e stale A=4 dropped once same phone A re-confirmed");
+        // 50f. Binder can re-enter the profile service during either kind of end retry.
+        for (int overlapping = 0; overlapping <= 1; overlapping++) {
+            reset(true);
+            publishSession(A, IDA);
+            if (overlapping == 1) {
+                DanpungProjectionOwner.finalized(cp, 1);
+                dipo.active = false;
+                pp.failNextStatus4 = true;
+                publishSession(B, IDB);
+            } else {
+                dipo.active = false;
+                DanpungProjectionOwner.status(cp, 0);
+                drain();
+                pp.failNextStatus4 = true;
+                DanpungProjectionOwner.finalized(cp, 1);
+                drain();
+            }
+            check(countEvent("A/0=4") == 0 && pp.status4Calls == 1, "#50f first A=4 failed");
+            pp.onRemoteQuery = new Runnable() {
+                @Override public void run() { UserProfileManager.type = 1; }
+            };
+            advance(250);
+            check(UserProfileManager.type == 1, "#50f must exercise the reentrant binder query "+overlapping+" "+pp.events);
+            check(countEvent("A/0=4") == 0 && pp.status4Calls == 1,
+                    "#50f posted the old profile's end after the binder read, overlap=" + overlapping + " " + pp.events);
+            UserProfileManager.type = 0;
+        }
+        String adopted = "";
+        for(final int change : new int[]{0,1,2,3}) {
+            reset(false);
+            DanpungProjectionOwner.created(cp);
+            DanpungProjectionOwner.handshake(A);
+            BluetoothAdapter.instance.devices.put(A,new android.bluetooth.BluetoothDevice(A) {
+                public int getBondState() {
+                    if (change == 1) UserProfileManager.type = 1;
+                    if (change == 2) DanpungProjectionOwner.handshake(B);
+                    if (change == 3) Bridge.sUsb = true;
+                    return BOND_BONDED;
+                }
+            });
+            DanpungProjectionOwner.details(cp,IDA,"mock","Phone",null);
+            if ((owner().active!=null)!=(change==0)) adopted += " "+change;
+        }
+        check(adopted.isEmpty(),"adopted stale details across bond query" + adopted);
+        reset(false);
+        BluetoothAdapter.instance.devices.put(A,new android.bluetooth.BluetoothDevice(A) {
+            public int getBondState() { UserProfileManager.type=1; return BOND_BONDED; }
+        });
+        boolean autoApproved=DanpungProjectionOwner.allowAuto(A);
+        check(UserProfileManager.type==1,"profile changed inside automatic bond check");
+        UserProfileManager.type=0;
+        boolean queueApproved=DanpungProjectionOwner.allowQueued(A,DanpungProjectionOwner.queueToken(),4);
+        check(!autoApproved && !queueApproved && UserProfileManager.type==1,
+                "profile changed in getBondState, auto="+autoApproved+" queued="+queueApproved);
+        StringBuilder timers=new StringBuilder();
+        for(int fault=0; fault<4; fault++) {
+            reset(true);
+            publishSession(A, IDA);
+            dipo.active=false;
+            DanpungProjectionOwner.status(cp,0);
+            drain();
+            pp.failNextStatus4=true;
+            Bridge.sHandler.rejectDelayed=fault==0;
+            DanpungProjectionOwner.finalized(cp,1);
+            drain();
+            Bridge.sHandler.rejectDelayed=false;
+            check(pp.status4Calls==1, "one initial end");
+            if(fault==0) {
+                pp.failNextStatus4=true;
+                DanpungProjectionOwner.actions.runningPP();
+                drain();
+                advance(251);
+                if(pp.status4Calls!=3 || countEvent("A/0=4")!=1)timers.append(" refused");
+            } else if(fault==1) {
+                Runnable expired=null;
+                for (Handler.Entry entry : Bridge.sHandler.queue) {
+                    if(entry.task instanceof DanpungProjectionOwner.Work &&
+                            ((DanpungProjectionOwner.Work)entry.task).operation==DanpungProjectionOwner.OP_END_RETRY)
+                        expired=entry.task;
+                }
+                check(expired!=null,"first delayed end was queued");
+                pp.failNextStatus4=true;
+                advance(250);
+                check(pp.status4Calls==2,"second attempt");
+                expired.run();
+                if(pp.status4Calls!=2)timers.append(" stale timer");
+                advance(250);
+                check(countEvent("A/0=4")==1,"new timer can still run");
+            } else {
+                final int change=fault;
+                pp.onRemoteQuery=new Runnable() { public void run() {
+                    pp.cpConnected="";
+                    if(change==2)UserProfileManager.type=1;
+                    else dipo.active=true;
+                }};
+                advance(250);
+                if(owner().has(DanpungProjectionOwner.POSTED))timers.append(" inactive barrier ").append(fault);
+                UserProfileManager.type=0;
+            }
+        }
+        check(timers.length()==0,"end reconciliation:"+timers);
+        // A profile service read is part of a delivery attempt, not an
+        // unlimited free retry. It must never cause a write without proof.
+        reset(true);
+        publishSession(A, IDA);
+        DanpungProjectionOwner.finalized(cp, 1);
+        dipo.active = false;
+        pp.failNextStatus4 = true;
+        publishSession(B, IDB);
+        check(!owner().owedEnds.isEmpty() && pp.status4Calls==1,"#50h one deferred A");
+        UserProfileManager.errors=0;
+        UserProfileManager.deny=true;
+        try {
+            for(int i=0;i<12;i++) advance(250);
+            check(owner().owedEnds.isEmpty() && pp.status4Calls==1 && UserProfileManager.errors>0
+                    && UserProfileManager.errors<=DanpungProjectionOwner.END_MAX_TRIES,
+                    "#50h unbounded query attempts=" + UserProfileManager.errors);
+        } finally { UserProfileManager.deny=false; }
+
+        reset(true);
+        publishSession(A, IDA);
+        DanpungProjectionOwner.finalized(cp, 1);
+        dipo.active = false;
+        pp.failNextStatus4 = true;
+        publishSession(B, IDB);
+        pp.onRemoteQuery=new Runnable() {
+            public void run() {
+                ppBinder.onAlive=new Runnable() {
+                    public void run() { UserProfileManager.type=1; }
+                };
+            }
+        };
+        advance(250);
+        check(UserProfileManager.type==1 && pp.status4Calls==1 && countEvent("A/0=4")==0,
+              "#50i last binder check changed profile before end " + pp.events);
+        UserProfileManager.type=0;
+
+        // A lost connection reply can only be reconciled against the
+        // matching peer. A different nonempty answer does not prove A.
+        for(boolean accepted:new boolean[]{true,false}) {
+            reset(true);
+            startUnactivated(A, IDA);
+            pp.cpConnected=B;
+            pp.failNextStatus3=true;
+            pp.acceptBeforeFailStatus3=accepted;
+            dipo.active=true;
+            DanpungProjectionOwner.status(cp,1);
+            drain();
+            check(pp.status3Calls==1 && !owner().status3Confirmed(),"#50j missing uncertain start");
+            DanpungProjectionOwner.finalized(cp,1);
+            dipo.active=false;
+            startUnactivated(B, IDB);
+            advance(2000);
+            check(countEvent("A/0=4")== (accepted?1:0) && countEvent("B/0=4")==0
+                    && owner().owedEnds.isEmpty(), "#50j unrelated confirmation "+pp.events);
+        }
+
+        // Same peer, new session: the remote may commit status 3 before
+        // its reply is lost. A delayed end still belongs to the old session.
+        reset(true);
+        publishSession(A, IDA);
+        DanpungProjectionOwner.finalized(cp, 1);
+        dipo.active = false;
+        pp.failNextStatus4 = true;
+        startUnactivated(A, IDA);
+        pp.failNextStatus3 = pp.acceptBeforeFailStatus3 = true;
+        dipo.active = true;
+        DanpungProjectionOwner.status(cp, 1);
+        drain();
+        check(pp.status4Calls==1 && countEvent("A/0=3")==2 && !owner().status3Confirmed(),
+              "#50g need a lost status 3 reply and an outstanding end " + pp.events);
+        advance(250);
+        check(pp.status4Calls==1 && A.equals(pp.cpConnected) && countEvent("A/0=4")==0,
+              "#50g old end cleared the new status 3 " + pp.events);
+        DanpungProjectionOwner.actions.connectPP(1, A, IDA, 1);
+        drain();
+        check(owner().status3Confirmed() && owner().owedEnds.isEmpty() && pp.status3Calls==2,
+              "#50g reconcile accepted session exactly once " + pp.events);
+
         System.out.println("PASS test50_owedEndDecoupledAndBounded");
     }
 
@@ -2704,12 +3441,12 @@ public final class OwnerRegressionSuite {
         dipo.active = true;
         DanpungProjectionOwner.status(cp, 1);
         drain();
-        check(pp.events.equals(Arrays.asList("A/0=3")) && pp.status3Calls == 1 && !owner().status3Confirmed,
+        check(pp.events.equals(Arrays.asList("A/0=3")) && pp.status3Calls == 1 && !owner().status3Confirmed(),
                 "#62c remote accepted before reply lost");
         int connBeforeC = cp.connects + Bridge.scheduled.size();
         DanpungProjectionOwner.actions.connectPP(1, A, IDA, 1);
         drain();
-        check(owner().status3Confirmed && pp.readyCalls == 1 && pp.status3Calls == 1 && pp.events.equals(Arrays.asList("A/0=3")),
+        check(owner().status3Confirmed() && pp.readyCalls == 1 && pp.status3Calls == 1 && pp.events.equals(Arrays.asList("A/0=3")),
                 "#62c reconciled from remote with 0 dup status3 and 0 dup ready");
         check(cp.connects + Bridge.scheduled.size() == connBeforeC, "#62c 0 reconnects");
 
@@ -2840,12 +3577,12 @@ public final class OwnerRegressionSuite {
         drain();
         DanpungProjectionOwner.finalized(cp, 1); // duplicate A while dipo.active==true -> OP_RECHECK_FINALIZE
         drain(); // live==true -> MUST clear ambiguousFinalizeGen = -1L!
-        check(owner().ambiguousFinalizeGen == -1L, "C1-05(1a) ambiguousFinalizeGen cleared when live==true");
+        check(recheckGeneration() == -1L, "C1-05(1a) ambiguousFinalizeGen cleared when live==true");
         dipo.active = false; // simulated delayed af(0) from A
         DanpungProjectionOwner.status(cp, 0);
         drain();
         dipo.active = true;
-        check(!owner().nativeFinalized && countEvent("B/0=4") == 0,
+        check(!owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 0,
                 "C1-05(1a) delayed status(0) did NOT kill live B: " + pp.events);
 
         // C1-05 (1b): Same when af(0) arrives BEFORE B publishes
@@ -2864,7 +3601,7 @@ public final class OwnerRegressionSuite {
         dipo.active = true;
         DanpungProjectionOwner.status(cp, 1);
         drain();
-        check(!owner().nativeFinalized && countEvent("B/0=3") == 1 && countEvent("B/0=4") == 0,
+        check(!owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=3") == 1 && countEvent("B/0=4") == 0,
                 "C1-05(1b) B still publishes 1x: " + pp.events);
 
         // C1-05 (1c): Real-car async DipoService.ct() ordering after A retires during B:
@@ -2893,7 +3630,7 @@ public final class OwnerRegressionSuite {
             dipo.setDiPOConnectStatus(5);
             DanpungProjectionOwner.status(cp, 5);
             drain();
-            check(owner().nativeFinalized && countEvent("B/0=4") == 1,
+            check(owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 1,
                     "C1-05(1c) async ct() finalized B and posted B/0=4 1x delayMs=" + delayMs + ": " + pp.events);
             check(DanpungClimate.finalizedCalls == 1 && DanpungTheme.channelEndCalls == 1,
                     "C1-05(1c) climate/theme finalized 1x delayMs=" + delayMs
@@ -2910,7 +3647,7 @@ public final class OwnerRegressionSuite {
         dipo.active = false;
         DanpungProjectionOwner.status(cp, 0);
         drain();
-        check(owner().nativeFinalized && pp.events.equals(Arrays.asList("B/0=3", "B/0=4")),
+        check(owner().has(DanpungProjectionOwner.FINALIZED) && pp.events.equals(Arrays.asList("B/0=3", "B/0=4")),
                 "C1-05(2a) stale orphan did NOT swallow B finalized: " + pp.events);
 
         // C1-05 (2b): Unfinalized wireless created() + B starts 1s later + B runs 25s (>20s TTL) -> retiring slot pruned!
@@ -2923,10 +3660,10 @@ public final class OwnerRegressionSuite {
         dipo.active = false;
         DanpungProjectionOwner.status(cp, 0);
         drain();
-        check(owner().nativeFinalized && pp.events.equals(Arrays.asList("B/0=3", "B/0=4")),
+        check(owner().has(DanpungProjectionOwner.FINALIZED) && pp.events.equals(Arrays.asList("B/0=3", "B/0=4")),
                 "C1-05(2b) expired retiring slot pruned before B finalized: " + pp.events);
 
-        // C1-05 (2c): Orphan wired slot (onSessionFailed) must NOT leave owner.nativeWired==true after wired finalized(0)
+        // C1-05 (2c): Orphan wired slot (onSessionFailed) must NOT leave owner.has(DanpungProjectionOwner.WIRED)==true after wired finalized(0)
         for (long gapMs : new long[]{500L, 60000L}) {
             reset(true);
             Bridge.sUsb = true;
@@ -2936,7 +3673,7 @@ public final class OwnerRegressionSuite {
             DanpungProjectionOwner.started(cp, 0);
             Bridge.sUsb = false;
             DanpungProjectionOwner.finalized(cp, 0);
-            check(!owner().nativeWired, "C1-05(2c) nativeWired cleared after finalized(0) gapMs=" + gapMs);
+            check(!owner().has(DanpungProjectionOwner.WIRED), "C1-05(2c) nativeWired cleared after finalized(0) gapMs=" + gapMs);
         }
         System.out.println("PASS testCycle1_c1_05_ambiguousAndRetiringTtl");
     }
@@ -3020,7 +3757,7 @@ public final class OwnerRegressionSuite {
         drain();
         UserProfileManager.type = 0; // driver returns to profile 0
         advance(60000);
-        check(owner().explicitConnect == null && owner().activeAttempt == null && owner().sessionOriginUser == -1,
+        check(owner().explicitConnect == null && owner().activeAttempt == null && owner().sessionOriginUser() == -1,
                 "C1-09 connect silent 6 released explicitConnect/activeAttempt/sessionOriginUser");
         DanpungProjectionOwner.aaStatusOverride = 6;
         check(!DanpungProjectionOwner.allowAuto(A), "C1-09 aborted A cannot hijack active AA");
@@ -3038,7 +3775,7 @@ public final class OwnerRegressionSuite {
         dipo.active = true;
         DanpungProjectionOwner.status(cp, 1);
         drain();
-        check(pp.events.equals(Arrays.asList("A/0=3")) && !owner().connectedPosted && owner().status3Attempted,
+        check(pp.events.equals(Arrays.asList("A/0=3")) && !owner().status3Confirmed() && owner().status3Attempted(),
                 "C1-10a A uncertain start recorded");
         publishSession(B, IDB);
         DanpungProjectionOwner.finalized(cp, 1); // late A finalize
@@ -3160,7 +3897,7 @@ public final class OwnerRegressionSuite {
         dipo.active = false;
         DanpungProjectionOwner.status(cp, 5);
         drain();
-        check(owner().explicitConnect == null && !owner().createdSeen && owner().nativeFinalized,
+        check(owner().explicitConnect == null && !owner().has(DanpungProjectionOwner.SEEN) && owner().has(DanpungProjectionOwner.FINALIZED),
                 "C2-01(1a) sessionFailed released explicitConnect and createdSeen");
         check(!Bridge.sCpClient && Bridge.cpFinalizedCalls == 1,
                 "C2-01(1a) Bridge.onCpSessionFinalized cleared sCpClient");
@@ -3189,6 +3926,29 @@ public final class OwnerRegressionSuite {
                 && Bridge.scheduled.size() + cp.connects == beforeDef + 1,
                 "C2-01(1a-def) B promoted 1x when A hit sessionFailed");
 
+        // A fails before the worker has verified C. A previous deferred B
+        // must not replace C or send a second connect on the same generation.
+        for (boolean endByFailure : new boolean[]{true, false}) {
+            reset(true);
+            DanpungProjectionOwner.actions.connectPP(1, A, IDA, 1);
+            drain();
+            DanpungProjectionOwner.created(cp);
+            int dispatched = Bridge.scheduled.size() + cp.connects;
+            DanpungProjectionOwner.actions.connectPP(1, B, IDB, 1);
+            drain();
+            check(owner().deferredAttempt != null, "B deferred before newer tap");
+            DanpungProjectionOwner.actions.connectPP(1, C, IDC, 1);
+            check(owner().pendingAttempt != null && C.equals(owner().connectRequest.address), "newer tap pending");
+            if (endByFailure) DanpungProjectionOwner.sessionFailed(cp);
+            else DanpungProjectionOwner.finalized(cp, 1);
+            drain();
+            check(owner().deferredAttempt == null && owner().explicitConnect != null
+                    && C.equals(owner().explicitConnect.address) && Bridge.scheduled.size() + cp.connects == dispatched + 1,
+                    "deferred B cannot replace pending C on terminal callback; B selected="
+                            + (owner().explicitConnect != null && B.equals(owner().explicitConnect.address))
+                            + " net commands=" + (Bridge.scheduled.size() + cp.connects - dispatched));
+        }
+
         // REPRO-1b: Live published A -> overlapping B created() -> B hits sessionFailed() ->
         // A finalized(1) at +500ms AND at +15s runs Theme/Climate/Bridge/deferred cleanup!
         for (long lateMs : new long[]{500L, 15000L}) {
@@ -3203,7 +3963,7 @@ public final class OwnerRegressionSuite {
             check(owner().deferredAttempt != null, "C2-01(1b) C deferred during B");
             DanpungProjectionOwner.sessionFailed(cp); // B fails while A is still in retiring
             drain();
-            check(owner().nativeFinalized && !owner().createdSeen && owner().failedFinalizeOwed,
+            check(owner().has(DanpungProjectionOwner.FINALIZED) && !owner().has(DanpungProjectionOwner.SEEN) && owner().has(DanpungProjectionOwner.OWED),
                     "C2-01(1b) failedFinalizeOwed armed while retiring A remains");
             check(DanpungTheme.channelEndCalls == 0 && DanpungClimate.finalizedCalls == 0,
                     "C2-01(1b) Theme/Climate wait for retiring A");
@@ -3228,10 +3988,10 @@ public final class OwnerRegressionSuite {
         reset(true);
         Bridge.sUsb = true;
         DanpungProjectionOwner.created(cp);
-        check(owner().nativeWired, "C2-01 wired created");
+        check(owner().has(DanpungProjectionOwner.WIRED), "C2-01 wired created");
         Bridge.sUsb = false;
         DanpungProjectionOwner.sessionFailed(cp);
-        check(!owner().nativeWired && !owner().createdSeen && DanpungClimate.finalizedCalls == 1,
+        check(!owner().has(DanpungProjectionOwner.WIRED) && !owner().has(DanpungProjectionOwner.SEEN) && DanpungClimate.finalizedCalls == 1,
                 "C2-01 wired sessionFailed cleaned nativeWired & climate");
 
         // C2-01 Case 1A: Retiring wireless A fires onSessionFailed() after connectPP(B) approved explicitConnect=B,
@@ -3241,17 +4001,17 @@ public final class OwnerRegressionSuite {
         dipo.active = false;
         DanpungProjectionOwner.actions.connectPP(1, B, IDB, 1);
         drain();
-        check(owner().explicitConnect != null && B.equals(owner().explicitConnect.address) && !owner().createdSeen,
+        check(owner().explicitConnect != null && B.equals(owner().explicitConnect.address) && !owner().has(DanpungProjectionOwner.SEEN),
                 "C2-01(1A) B approved before created()");
         Object tokenB = owner().queueToken;
-        int originB = owner().sessionOriginUser;
+        int originB = owner().sessionOriginUser();
         DanpungProjectionOwner.sessionFailed(cp); // retiring A fails before B's created()
         drain();
         check(countEvent("A/0=4") == 1, "C2-01(1A) retiring A posted A/0=4 1x: " + pp.events);
         check(owner().retiring.isEmpty(), "C2-01(1A) retiring list drained cleanly");
-        check(!owner().nativeFinalized && owner().explicitConnect != null && B.equals(owner().explicitConnect.address),
+        check(!owner().has(DanpungProjectionOwner.FINALIZED) && owner().explicitConnect != null && B.equals(owner().explicitConnect.address),
                 "C2-01(1A) B explicitConnect stays live & unfinalized");
-        check(owner().queueToken == tokenB && owner().sessionOriginUser == originB,
+        check(owner().queueToken == tokenB && owner().sessionOriginUser() == originB,
                 "C2-01(1A) B queueToken & sessionOriginUser untouched");
         check(DanpungTheme.channelEndCalls == 0 && DanpungClimate.finalizedCalls == 0,
                 "C2-01(1A) Theme/Climate untouched while B is connecting");
@@ -3280,7 +4040,7 @@ public final class OwnerRegressionSuite {
         Object tokenBL = owner().queueToken;
         DanpungProjectionOwner.sessionFailed(cp); // retiring A ends via sessionFailed
         drain();
-        check(countEvent("A/0=4") == 1 && B.equals(owner().pendingHandshake) && owner().queueToken == tokenBL && !owner().nativeFinalized,
+        check(countEvent("A/0=4") == 1 && B.equals(owner().pendingHandshake) && owner().queueToken == tokenBL && !owner().has(DanpungProjectionOwner.FINALIZED),
                 "C2-01(1A-learned) pendingHandshake & queueToken preserved for learned B: " + pp.events);
 
         // C2-01 Case 1B: Single phone A connectPP(A) approved (createdSeen==false, retiring empty),
@@ -3288,12 +4048,12 @@ public final class OwnerRegressionSuite {
         reset(true);
         DanpungProjectionOwner.actions.connectPP(1, A, IDA, 1);
         drain();
-        check(owner().explicitConnect != null && A.equals(owner().explicitConnect.address) && !owner().createdSeen,
+        check(owner().explicitConnect != null && A.equals(owner().explicitConnect.address) && !owner().has(DanpungProjectionOwner.SEEN),
                 "C2-01(1B) A approved before created()");
         Bridge.sCpClient = true;
         DanpungProjectionOwner.sessionFailed(cp);
         drain();
-        check(owner().explicitConnect == null && owner().activeAttempt == null && owner().nativeFinalized,
+        check(owner().explicitConnect == null && owner().activeAttempt == null && owner().has(DanpungProjectionOwner.FINALIZED),
                 "C2-01(1B) explicitConnect & activeAttempt released even when createdSeen==false");
         check(!Bridge.sCpClient && Bridge.cpFinalizedCalls == 1, "C2-01(1B) Bridge cleared 1x");
         check(DanpungTheme.channelEndCalls == 1 && DanpungClimate.finalizedCalls == 1,
@@ -3313,13 +4073,13 @@ public final class OwnerRegressionSuite {
             check(owner().deferredAttempt != null, "C2-01(1C) C deferred while B negotiating");
             DanpungProjectionOwner.sessionFailed(cp); // B fails -> nativeFinalized=true, failedFinalizeOwed=true
             drain();
-            check(owner().nativeFinalized && owner().failedFinalizeOwed, "C2-01(1C) failedFinalizeOwed armed");
+            check(owner().has(DanpungProjectionOwner.FINALIZED) && owner().has(DanpungProjectionOwner.OWED), "C2-01(1C) failedFinalizeOwed armed");
             check(DanpungTheme.channelEndCalls == 0 && DanpungClimate.finalizedCalls == 0,
                     "C2-01(1C) Theme/Climate wait for retiring A");
             advance(lateMs);
             DanpungProjectionOwner.sessionFailed(cp); // A ALSO ends via sessionFailed!
             drain();
-            check(owner().retiring.isEmpty() && !owner().failedFinalizeOwed,
+            check(owner().retiring.isEmpty() && !owner().has(DanpungProjectionOwner.OWED),
                     "C2-01(1C) retiring drained & failedFinalizeOwed cleared lateMs=" + lateMs);
             check(DanpungTheme.channelEndCalls == 1 && DanpungClimate.finalizedCalls == 1 && DanpungTheme.openSessions() == 0L,
                     "C2-01(1C) Theme/Climate finalized 1x on 2nd sessionFailed lateMs=" + lateMs);
@@ -3478,7 +4238,7 @@ public final class OwnerRegressionSuite {
             else if (faultKind == 1) dipo.connectStatusThrow = new RuntimeException("binder fault");
             else cp.dipoService = null;
             DanpungProjectionOwner.finalized(cp, 1); // duplicate A end during failed lookup!
-            check(!owner().nativeFinalized && DanpungClimate.finalizedCalls == 0 && DanpungTheme.channelEndCalls == 0,
+            check(!owner().has(DanpungProjectionOwner.FINALIZED) && DanpungClimate.finalizedCalls == 0 && DanpungTheme.channelEndCalls == 0,
                     "#1a initial failed lookup preserved B kind=" + faultKind);
             // Lookup recovers to 4 (SESSION_ACTIVATED) before recheck runs
             dipo.connectStatusOverride = -2;
@@ -3486,10 +4246,36 @@ public final class OwnerRegressionSuite {
             cp.dipoService = dipo;
             dipo.active = true;
             drain();
-            check(!owner().nativeFinalized && owner().ambiguousFinalizeGen == -1L
+            check(!owner().has(DanpungProjectionOwner.FINALIZED) && recheckGeneration() == -1L
                     && countEvent("B/0=4") == 0 && DanpungClimate.finalizedCalls == 0 && DanpungTheme.channelEndCalls == 0,
                     "#1a recovered 4 keeps B alive kind=" + faultKind);
         }
+
+        // A second start can change the lifecycle while keeping the owner generation.
+        // The old delayed lookup must not spend the new lookup budget.
+        reset(true);
+        publishSession(A, IDA);
+        publishSession(B, IDB);
+        DanpungProjectionOwner.finalized(cp,1);
+        drain();
+        long beforeRestart = owner().generation;
+        dipo.connectStatusOverride=-1;
+        DanpungProjectionOwner.finalized(cp,1);
+        drain();
+        check(endState()[1]==1 && recheckGeneration()==beforeRestart, "old timer posted");
+        int[] oldReceipt=endState();
+        DanpungProjectionOwner.started(cp,1);
+        drain();
+        check(owner().generation==beforeRestart, "restart kept generation");
+        DanpungProjectionOwner.finalized(cp,1);
+        drain();
+        check(oldReceipt!=endState() && recheckGeneration()==beforeRestart
+                && endState()[1]==1, "new activation has its first retry");
+        advance(250);
+        check(!owner().has(DanpungProjectionOwner.FINALIZED) && endState()[1]==2,
+                "a stale restart timer spent the new activation budget");
+        advance(250);
+        check(!owner().has(DanpungProjectionOwner.FINALIZED) && !recheckArmed(), "new activation still bounded");
 
         // 1b. A duplicate end + initial lookup 4, then recheck lookup -1 -> B preserved across bounded rechecks,
         //     and 3x -1 exhaustion finishes unconfirmed (B close = 0, climate/theme = 0, no further retries)!
@@ -3502,21 +4288,21 @@ public final class OwnerRegressionSuite {
         DanpungProjectionOwner.finalized(cp, 1); // initial lookup sees 4 -> posts OP_RECHECK_FINALIZE
         dipo.connectStatusOverride = -1;         // recheck lookup now returns -1!
         drain();                                 // Attempt 1 (-1) -> schedules Attempt 2 (+250ms)
-        check(!owner().nativeFinalized && owner().ambiguousFinalizeGen == owner().generation
-                && owner().ambiguousRecheckTries == 1L && countEvent("B/0=4") == 0
+        check(!owner().has(DanpungProjectionOwner.FINALIZED) && recheckGeneration() == owner().generation
+                && endState()[1] == 1L && countEvent("B/0=4") == 0
                 && DanpungClimate.finalizedCalls == 0 && DanpungTheme.channelEndCalls == 0,
                 "#1b attempt 1 (-1) preserves B and schedules retry 2");
         advance(250);                            // Attempt 2 (-1) -> schedules Attempt 3 (+500ms)
-        check(!owner().nativeFinalized && owner().ambiguousFinalizeGen == owner().generation
-                && owner().ambiguousRecheckTries == 2L && countEvent("B/0=4") == 0,
+        check(!owner().has(DanpungProjectionOwner.FINALIZED) && recheckGeneration() == owner().generation
+                && endState()[1] == 2L && countEvent("B/0=4") == 0,
                 "#1b attempt 2 (-1) preserves B and schedules retry 3");
         advance(250);                            // Attempt 3 (-1) -> exhausted as unconfirmed!
-        check(!owner().nativeFinalized && owner().ambiguousFinalizeGen == -1L && !owner().ambiguousRecheckArmed
+        check(!owner().has(DanpungProjectionOwner.FINALIZED) && recheckGeneration() == -1L && !recheckArmed()
                 && countEvent("B/0=4") == 0 && DanpungClimate.finalizedCalls == 0 && DanpungTheme.channelEndCalls == 0,
                 "#1b 3x -1 exhaustion finishes unconfirmed with B preserved");
         int callsAfterExhaust = dipo.connectStatusCalls;
         advance(5000);
-        check(dipo.connectStatusCalls == callsAfterExhaust && !owner().nativeFinalized
+        check(dipo.connectStatusCalls == callsAfterExhaust && !owner().has(DanpungProjectionOwner.FINALIZED)
                 && countEvent("B/0=4") == 0 && DanpungClimate.finalizedCalls == 0 && DanpungTheme.channelEndCalls == 0,
                 "#1b no runaway rechecks after 3x exhaustion");
         check(callsAfterExhaust == 4, "#1b exact 1 initial + 3 bounded rechecks = 4 calls, got " + callsAfterExhaust);
@@ -3531,7 +4317,7 @@ public final class OwnerRegressionSuite {
         dipo.connectStatusOverride = -1;
         DanpungProjectionOwner.finalized(cp, 1); // initial -1 -> posts OP_RECHECK_FINALIZE
         advance(5000);                           // drains all 3 bounded rechecks
-        check(dipo.connectStatusCalls == 4 && !owner().nativeFinalized && owner().ambiguousFinalizeGen == -1L
+        check(dipo.connectStatusCalls == 4 && !owner().has(DanpungProjectionOwner.FINALIZED) && recheckGeneration() == -1L
                 && countEvent("B/0=4") == 0 && DanpungClimate.finalizedCalls == 0 && DanpungTheme.channelEndCalls == 0,
                 "#1b2 initial -1 + 3x -1 bounded at 4 total lookups, B preserved: calls=" + dipo.connectStatusCalls);
 
@@ -3545,7 +4331,7 @@ public final class OwnerRegressionSuite {
             dipo.connectStatusOverride = inter;
             DanpungProjectionOwner.finalized(cp, 1); // duplicate A while intermediate state
             advance(1000);                           // exhausts all 3 bounded rechecks
-            check(!owner().nativeFinalized && owner().ambiguousFinalizeGen == -1L
+            check(!owner().has(DanpungProjectionOwner.FINALIZED) && recheckGeneration() == -1L
                     && countEvent("B/0=4") == 0 && DanpungClimate.finalizedCalls == 0 && DanpungTheme.channelEndCalls == 0,
                     "#1c intermediate state " + inter + " never kills B");
         }
@@ -3562,7 +4348,7 @@ public final class OwnerRegressionSuite {
             dipo.connectStatusOverride = endCode;
             DanpungProjectionOwner.finalized(cp, 1); // confirmed ended immediately!
             drain();
-            check(owner().nativeFinalized && countEvent("B/0=4") == 1
+            check(owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 1
                     && DanpungClimate.finalizedCalls == 1 && DanpungTheme.channelEndCalls == 1,
                     "#1d direct confirmed end=" + endCode + " finalizes B 1x: " + pp.events);
 
@@ -3575,10 +4361,10 @@ public final class OwnerRegressionSuite {
             dipo.connectStatusOverride = -1;
             DanpungProjectionOwner.finalized(cp, 1); // initial -1
             drain();                                 // attempt 1: -1 -> schedules +250ms
-            check(!owner().nativeFinalized && countEvent("B/0=4") == 0, "#1d attempt 1 -1 preserves B");
+            check(!owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 0, "#1d attempt 1 -1 preserves B");
             dipo.connectStatusOverride = endCode;
             advance(250);                            // attempt 2: confirmed endCode!
-            check(owner().nativeFinalized && countEvent("B/0=4") == 1
+            check(owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 1
                     && DanpungClimate.finalizedCalls == 1 && DanpungTheme.channelEndCalls == 1,
                     "#1d recheck attempt 2 confirmed end=" + endCode + " finalizes B 1x: " + pp.events);
             advance(2000);
@@ -3598,7 +4384,7 @@ public final class OwnerRegressionSuite {
             drain();                                 // keeps B (4) or starts bounded recheck (-1/1/2/3)
             DanpungProjectionOwner.status(cp, 5);    // late unattributed A status(5) during B!
             advance(2000);                           // drain all retries
-            check(!owner().nativeFinalized && countEvent("B/0=4") == 0
+            check(!owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 0
                     && DanpungClimate.finalizedCalls == 0 && DanpungTheme.channelEndCalls == 0,
                     "#1e late A status(5) with lookup=" + liveOrUnknown + " MUST NOT kill B: " + pp.events);
         }
@@ -3612,7 +4398,7 @@ public final class OwnerRegressionSuite {
         dipo.connectStatusOverride = -1;
         DanpungProjectionOwner.finalized(cp, 1); // duplicate A -> initial -1
         drain();                                 // attempt 1 (-1) schedules delayed recheck for B's generation at +250ms
-        check(owner().ambiguousRecheckArmed && !owner().nativeFinalized, "#1f B recheck armed at +250ms");
+        check(recheckArmed() && !owner().has(DanpungProjectionOwner.FINALIZED), "#1f B recheck armed at +250ms");
         // Advance to C BEFORE B's +250ms recheck fires!
         dipo.connectStatusOverride = 4;
         publishSession(C, IDC);
@@ -3621,7 +4407,7 @@ public final class OwnerRegressionSuite {
         dipo.connectStatusOverride = 0;
         int callsBeforeStale = dipo.connectStatusCalls;
         advance(250);
-        check(owner().generation == genC && !owner().nativeFinalized && countEvent("C/0=4") == 0
+        check(owner().generation == genC && !owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("C/0=4") == 0
                 && DanpungClimate.finalizedCalls == 0 && DanpungTheme.channelEndCalls == 0
                 && dipo.connectStatusCalls == callsBeforeStale,
                 "#1f stale B recheck did 0 work after advance to C: calls="
@@ -3656,7 +4442,7 @@ public final class OwnerRegressionSuite {
             DanpungProjectionOwner.status(cp, 5);
             advance(5000); // drain all queues and timers
             check(dipo.getDiPOConnectStatus() == 5, "P1(i) shared +0x30 reads 5 initLookup=" + initLookup);
-            check(!owner().nativeFinalized && countEvent("B/0=4") == 0
+            check(!owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 0
                     && DanpungClimate.finalizedCalls == 0 && DanpungTheme.channelEndCalls == 0,
                     "P1(i) late A status(5) on shared +0x30 MUST NOT kill B initLookup=" + initLookup
                             + " ev=" + pp.events + " clim=" + DanpungClimate.finalizedCalls
@@ -3676,7 +4462,7 @@ public final class OwnerRegressionSuite {
         drain();
         DanpungProjectionOwner.finalized(cp, 1); // dup A finalized reads 5 from shared +0x30!
         advance(5000);
-        check(dipo.getDiPOConnectStatus() == 5 && !owner().nativeFinalized && countEvent("B/0=4") == 0
+        check(dipo.getDiPOConnectStatus() == 5 && !owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 0
                 && DanpungClimate.finalizedCalls == 0 && DanpungTheme.channelEndCalls == 0,
                 "P1(i-rev) reverse order status(5) then dup finalized MUST NOT kill B: " + pp.events);
 
@@ -3694,14 +4480,14 @@ public final class OwnerRegressionSuite {
         dipo.setDiPOConnectStatus(5);
         DanpungProjectionOwner.status(cp, 5);
         advance(500);
-        check(!owner().nativeFinalized && countEvent("B/0=4") == 0, "P1(ii-a) B still alive before real B end");
+        check(!owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 0, "P1(ii-a) B still alive before real B end");
         // Now B genuinely disconnects: controllerRemoved -> finalized -> duplicate finalized + status(5) + timers
         DanpungProjectionOwner.controllerRemoved(cp, IDB);
         DanpungProjectionOwner.finalized(cp, 1);
         DanpungProjectionOwner.finalized(cp, 1);
         DanpungProjectionOwner.status(cp, 5);
         advance(5000);
-        check(owner().nativeFinalized && countEvent("B/0=4") == 1
+        check(owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 1
                 && DanpungClimate.finalizedCalls == 1 && DanpungTheme.channelEndCalls == 1,
                 "P1(ii-a) controllerRemoved then finalized closes B 1x: ev=" + pp.events
                         + " clim=" + DanpungClimate.finalizedCalls + " th=" + DanpungTheme.channelEndCalls);
@@ -3717,13 +4503,13 @@ public final class OwnerRegressionSuite {
         advance(300);
         DanpungProjectionOwner.finalized(cp, 1); // B finalized arrives before controllerRemoved(IDB)
         drain();
-        check(!owner().nativeFinalized && countEvent("B/0=4") == 0, "P1(ii-b) held until B attribution arrives");
+        check(!owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 0, "P1(ii-b) held until B attribution arrives");
         DanpungProjectionOwner.controllerRemoved(cp, IDB); // B attribution wakes held finalize!
         DanpungProjectionOwner.finalized(cp, 1);           // duplicate finalized
         dipo.setDiPOConnectStatus(5);
         DanpungProjectionOwner.status(cp, 5);
         advance(5000);
-        check(owner().nativeFinalized && countEvent("B/0=4") == 1
+        check(owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 1
                 && DanpungClimate.finalizedCalls == 1 && DanpungTheme.channelEndCalls == 1,
                 "P1(ii-b) finalized then controllerRemoved closes B 1x: ev=" + pp.events
                         + " clim=" + DanpungClimate.finalizedCalls + " th=" + DanpungTheme.channelEndCalls);
@@ -3744,7 +4530,7 @@ public final class OwnerRegressionSuite {
         DanpungProjectionOwner.status(cp, 5);
         DanpungProjectionOwner.finalized(cp, 1);
         advance(5000);
-        check(owner().nativeFinalized && countEvent("B/0=4") == 1
+        check(owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 1
                 && DanpungClimate.finalizedCalls == 1 && DanpungTheme.channelEndCalls == 1,
                 "P1(ii-c) onSppDownDetach(B) closes B 1x: ev=" + pp.events);
 
@@ -3761,13 +4547,13 @@ public final class OwnerRegressionSuite {
         dipo.setDiPOConnectStatus(5);
         DanpungProjectionOwner.status(cp, 5);
         advance(400);
-        check(!owner().nativeFinalized && countEvent("B/0=4") == 0, "P1(ii-d) B alive before disconnectPP(B)");
+        check(!owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 0, "P1(ii-d) B alive before disconnectPP(B)");
         DanpungProjectionOwner.actions.disconnectPP(1, B, IDB, 1);
         drain();
         DanpungProjectionOwner.finalized(cp, 1);
         DanpungProjectionOwner.finalized(cp, 1);
         advance(5000);
-        check(owner().nativeFinalized && countEvent("B/0=4") == 1
+        check(owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("B/0=4") == 1
                 && DanpungClimate.finalizedCalls == 1 && DanpungTheme.channelEndCalls == 1,
                 "P1(ii-d) disconnectPP(B) closes B 1x: ev=" + pp.events
                         + " clim=" + DanpungClimate.finalizedCalls + " th=" + DanpungTheme.channelEndCalls);
@@ -3782,7 +4568,7 @@ public final class OwnerRegressionSuite {
         dipo.connectStatusOverride = -1;
         DanpungProjectionOwner.finalized(cp, 1); // dup A -> arms B recheck timer at +250ms
         drain();
-        check(owner().ambiguousRecheckArmed && !owner().nativeFinalized, "P1(iii) B recheck armed");
+        check(recheckArmed() && !owner().has(DanpungProjectionOwner.FINALIZED), "P1(iii) B recheck armed");
         dipo.connectStatusOverride = -2;
         dipo.setDiPOConnectStatus(5);
         DanpungProjectionOwner.status(cp, 5);
@@ -3793,7 +4579,7 @@ public final class OwnerRegressionSuite {
         long genC = owner().generation;
         dipo.setDiPOConnectStatus(5);
         advance(5000); // all stale B timers fire while +0x30 == 5
-        check(owner().generation == genC && !owner().nativeFinalized && countEvent("C/0=4") == 0
+        check(owner().generation == genC && !owner().has(DanpungProjectionOwner.FINALIZED) && countEvent("C/0=4") == 0
                 && DanpungClimate.finalizedCalls == 0 && DanpungTheme.channelEndCalls == 0,
                 "P1(iii) stale B timers have 0 effect on C: ev=" + pp.events);
         System.out.println("PASS testP1_dualIphoneLateStatus5SharedField30");
@@ -3839,7 +4625,7 @@ public final class OwnerRegressionSuite {
         DanpungProjectionOwner.Peer peer = new DanpungProjectionOwner.Peer(A, IDA, "02:00:00:00:00:01", "PhoneA", 0, 1L);
         ow.generation = 1L;
         ow.explicitConnect = peer;
-        ow.createdSeen = false;
+        check(!ow.has(DanpungProjectionOwner.SEEN), "fixture has no native session");
         ow.disconnect(1L, peer, DanpungProjectionOwner.WHY_REQUESTED);
         check(DanpungTheme.cancelPreSessionCalls == 1, "uncreated explicit disconnect calls cancelPreSession");
 
@@ -3847,7 +4633,7 @@ public final class OwnerRegressionSuite {
         DanpungProjectionOwner.Peer peer2 = new DanpungProjectionOwner.Peer(B, IDB, "02:00:00:00:00:02", "PhoneB", 0, 2L, false);
         ow.generation = 2L;
         ow.explicitConnect = peer2;
-        ow.createdSeen = false;
+        check(!ow.has(DanpungProjectionOwner.SEEN), "fixture has no native session");
         ow.expire(2L, peer2);
         check(DanpungTheme.noteWirelessBootstrapCalls == 2, "uncreated explicit expire calls noteWirelessBootstrap");
         System.out.println("PASS testPreSessionThemeHooks");
@@ -3862,6 +4648,39 @@ public final class OwnerRegressionSuite {
     }
 
     static void test28_halfOpenComp4ThemeBootstrapRecovery() throws Exception {
+        reset(true);
+        for(int status:new int[]{0,1,5,6,7,10,255}) {
+            DanpungProjectionOwner.aaStatusOverride=status;
+            check(DanpungProjectionOwner.isAaProjectionActive()==(status>=6),
+                    "AA projection status on the DiPO rail: "+status);
+        }
+        StringBuilder leaked=new StringBuilder();
+        for(int fault=0;fault<2;fault++) {
+            reset(true);
+            Bridge.sSession=true;Bridge.sAddr=A;
+            DanpungProjectionOwner.bootstrap(A);
+            advance(3000);
+            DanpungProjectionOwner.onThemeBootstrapFailed(fault==1);
+            Bridge.sAddr=B;
+            DanpungProjectionOwner.bootstrap(B);
+            advance(3000);
+            if(countDetachBroadcasts()!=0||!Bridge.sSession||owner().has(DanpungProjectionOwner.ATTACH_ENDED))
+                leaked.append(" stale theme ").append(fault);
+        }
+        for(final int fault:new int[]{0,1,2}) {
+            reset(true);
+            DanpungProjectionOwner.aaStatusOverride=6;
+            DanpungTheme.duringCancel=new Runnable() { public void run() {
+                if(fault==0)Bridge.sUsb=true;
+                if(fault==1)DanpungProjectionOwner.created(cp);
+                if(fault==2)DanpungProjectionOwner.aaStatusOverride=0;
+            }};
+            publishSession(A,IDA);
+            check(DanpungTheme.duringCancel==null,"exercised cancel callback");
+            if(cp.disconnects!=0)leaked.append(" stale abort ").append(fault);
+        }
+        check(leaked.length()==0,"stale bootstrap work:"+leaked);
+
         // (i-a) Strike #2 on half-open comp=4 (< 15s, learned peer): detaches BT_DETACHED, clears sSession,
         // and immediate <15s learned retry re-attaches comp=4 via Bridge.onSppUp (WITHOUT Feature 80).
         reset(true);
@@ -3889,7 +4708,7 @@ public final class OwnerRegressionSuite {
         DanpungProjectionOwner.onThemeBootstrapFailed(true);
         drain();
         check(countDetachBroadcasts() == 1, "Strike #2 must send BT_DETACHED for half-open comp=4");
-        check(!Bridge.sSession && ow.attachEnded, "Strike #2 must clear Bridge.sSession and mark attachEnded");
+        check(!Bridge.sSession && ow.has(DanpungProjectionOwner.ATTACH_ENDED), "Strike #2 must clear Bridge.sSession and mark attachEnded");
 
         // User retries learned peer A at +4s (< 15s): connectCarPlay fails -> bootstrapOnce() re-attaches via onSppUp!
         advance(1000L);
@@ -3936,7 +4755,7 @@ public final class OwnerRegressionSuite {
         advance(3000L);
         DanpungProjectionOwner.onThemeBootstrapFailed(true);
         drain();
-        check(countDetachBroadcasts() == 1 && !Bridge.sSession && ow.attachEnded, "Strike #2 unlearned detaches comp=4");
+        check(countDetachBroadcasts() == 1 && !Bridge.sSession && ow.has(DanpungProjectionOwner.ATTACH_ENDED), "Strike #2 unlearned detaches comp=4");
         Bridge.sppUps.clear();
         ow.connectPP(1, A, "", 1);
         drain();
@@ -3952,7 +4771,7 @@ public final class OwnerRegressionSuite {
         advance(7000L); // >= 2s min age, < 15s ATTACH_YOUNG_NS
         DanpungProjectionOwner.onThemeBootstrapFailed(false);
         drain();
-        check(countDetachBroadcasts() == 1 && !Bridge.sSession && ow.attachEnded, "Strike #1 at +7s detaches half-open comp=4");
+        check(countDetachBroadcasts() == 1 && !Bridge.sSession && ow.has(DanpungProjectionOwner.ATTACH_ENDED), "Strike #1 at +7s detaches half-open comp=4");
         Bridge.sppUps.clear();
         ow.connectPP(1, A, "", 1);
         drain();
@@ -4251,12 +5070,35 @@ public final class OwnerRegressionSuite {
         check(DanpungProjectionOwner.maneuverApproved(outObj, msgObj), "wired maneuverInput approved");
         check(DanpungProjectionOwner.currentWirelessRouteStamp() == null
                 && DanpungProjectionOwner.currentManeuverStamp() == null, "wired maneuverInput stamp is null");
+        final Object wiredOut = outObj;
+        final android.os.Message wiredEvent = postEv;
+        final boolean[] approved = {false};
+        Runnable swapQueue = new Runnable() {
+            public void run() {
+                Object next = new Object();
+                DanpungProjectionOwner.maneuverInput(new Handler(),wiredOut,next,wiredEvent);
+                approved[0]=DanpungProjectionOwner.maneuverApproved(wiredOut,next);
+                DanpungProjectionOwner.clearManeuverMessageToken(wiredOut,next);
+            }
+        };
+        Thread swap = new Thread(swapQueue);
+        swap.start();swap.join();
+        check(approved[0]&&!DanpungProjectionOwner.maneuverApproved(outObj,msgObj),
+                "dequeued wired maneuver survives a queue change in the same generation");
         DanpungProjectionOwner.clearManeuverMessageToken(outObj, msgObj);
         Object liveSignal = Integer.valueOf(2); // Active route in the counting turn sink.
         DanpungProjectionOwner.routeInput(rh, outObj, liveSignal, postEv);
         check(DanpungProjectionOwner.routeDispatchMessage(outObj) == liveSignal, "wired routeInput exposes dispatchMsg");
         Object wiredTok = DanpungProjectionOwner.routeMessageToken(outObj, liveSignal);
         check(wiredTok instanceof Long, "wired routeMessageToken returns Long gen");
+        check(DanpungProjectionOwner.routeTokenValid(outObj,wiredTok),"wired token current");
+        approved[0]=false;
+        swap=new Thread(swapQueue);
+        swap.start();swap.join();
+        check(approved[0]&&!DanpungProjectionOwner.routeTokenValid(outObj,wiredTok)
+                && !DanpungProjectionOwner.routeApproved(outObj,liveSignal)
+                && Boolean.FALSE.equals(DanpungProjectionOwner.routeMessageToken(outObj,liveSignal)),
+                "wired route must not outlive the Handler that received it");
         DanpungProjectionOwner.clearRouteMessageToken(outObj, liveSignal);
         check(DanpungProjectionOwner.routeDispatchMessage(outObj) == null, "clearRouteMessageToken clears wired dispatch");
         Bridge.sUsb = false;
@@ -4321,6 +5163,51 @@ public final class OwnerRegressionSuite {
         DanpungProjectionOwner.cpAutoActivated(svcA, 1);
         DanpungProjectionOwner.finalized(cp, 0); // stale wired finalize (activeWired == false)
         check(DanpungProjectionOwner.consumeInitialNightMode(svcA), "stale wired finalized(0) must preserve activated wireless night mode");
+
+        // A platform callback can replace the owner and stop the new session
+        // before the first notification has returned to the old finalizer.
+        reset(true);
+        publishSession(A, IDA);
+        cp.disconnectQueue.add(CarPlayReturn.NOT_FOUND);
+        DanpungProjectionOwner.actions.disconnectPP(1, A, IDA, 1);
+        drain();
+        check(owner().stopPeer != null && A.equals(owner().stopPeer.address), "first stop pending");
+        final boolean[] issued = {false};
+        DanpungClimate.duringFinal = new Runnable() {
+            public void run() {
+                publishSession(B, IDB);
+                cp.disconnectQueue.add(CarPlayReturn.NOT_FOUND);
+                DanpungProjectionOwner.actions.disconnectPP(1, B, IDB, 1);
+                drain();
+                issued[0] = owner().stopPeer != null && B.equals(owner().stopPeer.address);
+            }
+        };
+        DanpungProjectionOwner.finalized(cp, 1);
+        check(issued[0], "replacement stop was issued inside the final callback");
+        check(owner().stopPeer != null && B.equals(owner().stopPeer.address),
+                "old finalizer must not erase replacement stop receipt");
+        DanpungProjectionOwner.finalized(cp, 1);
+        check(owner().stopPeer == null, "replacement stop cleared by its own final");
+
+        // A duplicate wireless final may arrive after the next USB session starts.
+        reset(false);
+        publishSession(A, IDA);
+        DanpungProjectionOwner.finalized(cp, 1);
+        Bridge.sUsb = true;
+        DanpungProjectionOwner.created(cp);
+        DanpungProjectionOwner.started(cp, 0);
+        DanpungProjectionOwner.cpAutoActivated(svcA, 0);
+        Object usbQueue = owner().queueToken;
+        int climateEnds = DanpungClimate.finalizedCalls;
+        DanpungProjectionOwner.finalized(cp, 1);
+        check(owner().has(DanpungProjectionOwner.WIRED) && owner().has(DanpungProjectionOwner.SEEN) && !owner().has(DanpungProjectionOwner.FINALIZED)
+                && owner().queueToken == usbQueue && DanpungClimate.finalizedCalls == climateEnds,
+                "late wireless final must preserve a live USB owner, queue and climate");
+        check(DanpungProjectionOwner.consumeInitialNightMode(svcA), "preserve USB night mode");
+        Bridge.sUsb = false;
+        DanpungProjectionOwner.finalized(cp, 0);
+        check(!owner().has(DanpungProjectionOwner.WIRED) && DanpungClimate.finalizedCalls == climateEnds + 1,
+                "real USB final still ends the wired session once");
 
         // Active wired session finalized(cp, 0) (activeWired == true) MUST clear pending initial night mode!
         reset(false);
@@ -4614,6 +5501,71 @@ public final class OwnerRegressionSuite {
         }
         return n;
     }
+    static void testServiceLocalThemeProfile() {
+        reset(true);
+        SystemProperties.set("sys.danpung.cpmap.diag","m2");
+        DanpungProjectionOwner.created(cp);
+        DanpungProjectionOwner.started(cp,1);
+        long first=owner().generation;
+        check(owner().snapshotThemeNegEndLocked().profile==3,"first owner uses M2");
+        reset(true);
+        SystemProperties.set("sys.danpung.cpmap.diag","r");
+        DanpungProjectionOwner.created(cp);
+        check(owner().generation==first,"test must reuse a session generation");
+        check(owner().snapshotThemeNegEndLocked().profile==1,"new owner must not inherit an old profile");
+    }
+    static void testConcurrentStopReplacement() throws Exception {
+        String failures="";
+        for (int mode=0;mode<2;mode++) {
+            reset(true);
+            SystemProperties.set("persist.danpung.log","1");
+            final DanpungProjectionOwner o=owner();
+            final boolean deadline=mode==1;
+            final long gen=o.generation;
+            final DanpungProjectionOwner.Peer peer=new DanpungProjectionOwner.Peer(A,IDA,"","",0,gen);
+            o.stopPeer=peer;o.stopGen=gen;o.stopWhy=1;o.requestStopLocked();
+            Thread old=new Thread(new Runnable() { public void run() {
+                if(deadline)o.stopDeadline(gen,peer,o.stopReceipt);else o.stopDropped();
+            }});
+            int[] replacement;
+            synchronized(android.util.Log.lines) {
+                old.start();
+                boolean reached=false;
+                long limit=System.nanoTime()+5_000_000_000L;
+                while(old.isAlive()&&System.nanoTime()<limit&&!reached) {
+                    if(old.getState()==Thread.State.BLOCKED)for(StackTraceElement frame:old.getStackTrace())
+                        if("android.util.Log".equals(frame.getClassName()))reached=true;
+                    if(!reached)Thread.yield();
+                }
+                check(reached,"old stop entered the log sink outside the owner lock");
+                synchronized(o){
+                    o.stopClearLocked();
+                    replacement=o.stopReceipt;
+                    o.stopPeer=peer;o.stopGen=gen;o.stopWhy=1;o.requestStopLocked();
+                }
+            }
+            old.join(5000);
+            if(old.isAlive()||o.stopReceipt!=replacement||o.stopPeer!=peer||!o.has(DanpungProjectionOwner.STOPPING))
+                failures+=" "+mode;
+        }
+        check(failures.isEmpty(),"old log completion erased replacement stop"+failures);
+    }
+    static void testSupersededAttach() {
+        reset(true);
+        Bridge.sAddr=A;
+        Bridge.sSession=true;
+        Object ticket=DanpungProjectionOwner.queueToken();
+        check(DanpungProjectionOwner.allowQueued(A,ticket,4),"initial SPP attach admitted");
+        DanpungTheme.duringOffer=new Runnable(){public void run(){
+            owner().queueToken=new int[0];
+            Bridge.sAddr=B;
+            Bridge.sSession=true;
+        }};
+        check(DanpungProjectionOwner.holdAttach(new Runnable(){public void run(){
+            throw new AssertionError("superseded SPP attach was reposted");
+        }},A,ticket),"drop selection superseded during theme query");
+        check(B.equals(Bridge.sAddr)&&Bridge.sSession,"new SPP selection is untouched");
+    }
     static void testFreshBondAaTakeover() {
         // (1) No AA: the iPhone paired now attaches and publishes status 3 as before.
         reset(true);
@@ -4712,6 +5664,13 @@ public final class OwnerRegressionSuite {
         check(DanpungProjectionOwner.allowAuto(A), "fresh5 re-entry admitted by the fresh bond");
         bond(A, BluetoothDevice.BOND_BONDED, BluetoothDevice.BOND_BONDING);
         check(Bridge.scheduled.size() == sched + 1, "fresh5 a repeated broadcast does not schedule again");
+        reset(true);
+        DanpungProjectionOwner.aaStatusOverride = 6;
+        check(!DanpungProjectionOwner.allowAuto(A), "early refusal in profile 0");
+        sched = Bridge.scheduled.size();
+        UserProfileManager.type=1;
+        bond(A, BluetoothDevice.BOND_BONDED, BluetoothDevice.BOND_BONDING);
+        check(Bridge.scheduled.size()==sched, "another profile cannot spend an earlier refusal");
         // Normal order (bond first, BTCM later): nothing extra is scheduled by the receiver.
         reset(true);
         DanpungProjectionOwner.aaStatusOverride = 6;
@@ -4803,9 +5762,13 @@ public final class OwnerRegressionSuite {
     // Drive the existing reflection boundary without adding a second OEM reader to the owner.
     static int videoResult;
     static AppearanceService duringResolve;
-    public static int[] resolveVideoSample(int raw, String policy, String override) {
-        int[] value = kr.danpung.cpc.CpAppearance.resolve(raw, policy, override);
-        if (value[0] == 0 && value[3] < 0) value[1] = videoResult;
+    static boolean stopDuringResolve;
+    public static int resolveVideoSample(int raw) {
+        int value=videoResult;
+        if (stopDuringResolve) {
+            stopDuringResolve = false;
+            SystemProperties.set("sys.danpung.accstop", "1");
+        }
         if (duringResolve != null) {
             AppearanceService active = duringResolve;
             duringResolve = null;
@@ -4819,10 +5782,11 @@ public final class OwnerRegressionSuite {
         java.lang.reflect.Method session = kr.danpung.cpc.CpAppearance.class.getDeclaredMethod(
                 "sessionMode", Integer.TYPE, Integer.TYPE);
         session.setAccessible(true);
-        java.lang.reflect.Method previous = DanpungProjectionOwner.appearanceResolve;
+        java.lang.reflect.Field projection=kr.danpung.cpc.CpAppearance.class.getDeclaredField("projectionNight");
+        projection.setAccessible(true);
+        Object previous=projection.get(null);
         try {
-            DanpungProjectionOwner.appearanceResolve = OwnerRegressionSuite.class.getMethod(
-                    "resolveVideoSample", Integer.TYPE, String.class, String.class);
+            projection.set(null,OwnerRegressionSuite.class.getMethod("resolveVideoSample",Integer.TYPE));
             SystemProperties.set("persist.danpung.log", "0");
             SystemProperties.set(DanpungProjectionOwner.PROP_APPEARANCE, "auto");
             SystemProperties.set(DanpungProjectionOwner.PROP_APPEARANCE_SET, "");
@@ -4835,7 +5799,7 @@ public final class OwnerRegressionSuite {
                     DanpungProjectionOwner.cpCarNightService = new java.lang.ref.WeakReference<Object>(svc);
                     DanpungProjectionOwner.cpCarNight = raw;
                     DanpungProjectionOwner.cpCarNightSeq++;
-                    w.lastResolved = raw;
+                    w.cursor[1] = raw; // previously committed effective reading
                 }
                 videoResult = raw;
                 check(!w.poll(), "unchanged or missing VideoSetup reading stays quiet");
@@ -4867,6 +5831,25 @@ public final class OwnerRegressionSuite {
                 Handler.lastAppearancePush.run();
                 check(DanpungTheme.lastAppearanceMode == 0 && !w.poll(), "delivery observes current value only once");
                 videoResult = 1;
+                check(w.poll(), "queue edge just before ACC off");
+                int beforeOff = DanpungProjectionOwner.appearancePushes;
+                SystemProperties.set("sys.danpung.accstop", "1");
+                Handler.lastAppearancePush.run();
+                check(DanpungProjectionOwner.appearancePushes == beforeOff
+                        && DanpungTheme.lastAppearanceMode == 0 && !w.pushQueued,
+                        "a pending update must not publish or send across ACC off");
+                SystemProperties.set("sys.danpung.accstop", "");
+                check(w.poll(), "resume must re-read an uncommitted day/night edge");
+                Handler.lastAppearancePush.run();
+                check(DanpungProjectionOwner.appearancePushes == beforeOff + 1
+                        && DanpungTheme.lastAppearanceMode == 1, "resume sends once");
+                videoResult = 0;
+                check(w.poll(), "queue before the dim reader changes power");
+                stopDuringResolve = true;
+                Handler.lastAppearancePush.run();
+                check(!stopDuringResolve && DanpungProjectionOwner.appearancePushes == beforeOff + 1
+                        && DanpungTheme.lastAppearanceMode == 1, "ACC off during resolve wins before record write");
+                SystemProperties.set("sys.danpung.accstop", "");
                 check(w.poll(), "queue last edge");
                 Runnable stale = Handler.lastAppearancePush;
                 DanpungProjectionOwner.stopAppearanceWatch(svc);
@@ -4876,7 +5859,7 @@ public final class OwnerRegressionSuite {
             }
         } finally {
             DanpungProjectionOwner.stopAppearanceWatch(null);
-            DanpungProjectionOwner.appearanceResolve = previous;
+            projection.set(null,previous);
             duringResolve = null;
             Handler.rejectAppearancePost = false;
             session.invoke(null, 0, 0);
@@ -5018,6 +6001,18 @@ public final class OwnerRegressionSuite {
             DanpungProjectionOwner.cpPrepareInitialNightMode(prepSvc);
             check(DanpungProjectionOwner.cpCarNight == 1,
                     "P1-2: cpPrepareInitialNightMode keeps newer onDimChanged(true) over stale probe 0");
+
+            DanpungProjectionOwner.stopAppearanceWatch(null);
+            DanpungProjectionOwner.testVehicleDimProbe = new DanpungProjectionOwner.VehicleDimProbe() {
+                public int[] read() {
+                    DanpungProjectionOwner.stopAppearanceWatch(prepSvc);
+                    return new int[]{0, 1, -1};
+                }
+            };
+            DanpungProjectionOwner.cpPrepareInitialNightMode(prepSvc);
+            check(DanpungProjectionOwner.cpCarNight == -1 && DanpungProjectionOwner.cpCarNightService == null,
+                    "a late VideoSetup result cannot revive a stopped service");
+            check(!DanpungProjectionOwner.consumeInitialNightMode(prepSvc), "stop also retires initial offer");
 
             // 3. P1-8: cptheme_neg v=1 validates gate ([1,1,0,stamp,seq>0] & <=20s) and 0x4301 asset reply honestly.
             byte[] validReply = new byte[]{
@@ -5195,6 +6190,98 @@ public final class OwnerRegressionSuite {
         System.out.println("PASS test34_cpAppearanceAndV040Layout");
     }
 
+    static void testEarlySppAfterBinder() {
+        for (final int scenario : new int[]{0,1,2,3,4,5,6,7}) {
+            reset(true);
+            publishSession(A,IDA);
+            DanpungProjectionOwner.finalized(cp,1);
+            dipo.active=false;
+            DanpungProjectionOwner.status(cp,0);
+            drain();
+            DanpungProjectionOwner.aaStatusOverride=6;
+            Bridge.sBtcm=null;
+            DanpungProjectionOwner.actions.connectPP(1,A,IDA,1);
+            check(!DanpungProjectionOwner.allowAuto(A),"buffered early SPP");
+            cp.onConnect=new Runnable() {
+                public void run() {
+                    switch (scenario) {
+                        case 1: DanpungProjectionOwner.onSppDownDetach(A);break;
+                        case 2: DanpungProjectionOwner.testMonoNs+=5000000001L;break;
+                        case 3: DanpungProjectionOwner.testMonoNs+=5000000000L;break;
+                        case 4: DanpungProjectionOwner.testMonoNs--;break;
+                        case 5: DanpungProjectionOwner.onSppDownDetach(B);break;
+                        case 6: Bridge.sSession=true;break;
+                        case 7: Bridge.sUsb=true;break;
+                    }
+                }
+            };
+            drain();
+            System.out.println("early="+scenario+" attempts="+cp.connects+" attaches="+Bridge.sppUps.size());
+            check(cp.connects==1,"lost explicit selection");
+            check(Bridge.sppUps.size()==((scenario==0 || scenario==3 || scenario==5)?1:0),"early SPP was not bound to its live attempt "+scenario);
+        }
+    }
+
+    static void testComp4Ownership() {
+        for (final int which : new int[]{0,1,2,3,4,5,6,7,8,9,10}) {
+            reset(true);
+            Bridge.sAddr=A;
+            Bridge.sBtcm.sppUp.add(A);
+            DanpungProjectionOwner.onSppUpAttached();
+            Bridge.sBtcm.onProbe=new Runnable() {
+                public void run() {
+                    switch(which) {
+                        case 1: Bridge.sAddr=B;break;
+                        case 2: Bridge.sUsb=true;break;
+                        case 3: Bridge.sCpWireless=true;break;
+                        case 4: Bridge.sCpClient=true;break;
+                        case 5: Bridge.sBtcm=null;break;
+                        case 6: DanpungProjectionOwner.onSppUpAttached();break;
+                        case 7: DanpungProjectionOwner.onSppDownDetach(A);break;
+                        case 8: DanpungProjectionOwner.onIap2Connected(5);break;
+                        case 9: DanpungProjectionOwner.current=null;break;
+                        case 10: DanpungProjectionOwner.onSppDownDetach(B);break;
+                    }
+                }
+            };
+            DanpungProjectionOwner.onIap2Connected(4);
+            System.out.println("comp4="+which+" session="+Bridge.sSession);
+            check(Bridge.sSession==(which==0 || which==10),"late comp4 SPP reply acquired the wrong session, case "+which);
+            if (which==6) check(DanpungProjectionOwner.keepSessionOnComp4Disconnect(),"new pending attach was erased");
+        }
+        for (final long elapsed : new long[]{-1L,0L,4999999999L,5000000000L}) {
+            reset(true);Bridge.sAddr=A;
+            DanpungProjectionOwner.onSppUpAttached();
+            DanpungProjectionOwner.testMonoNs+=elapsed;
+            check(DanpungProjectionOwner.keepSessionOnComp4Disconnect()==(elapsed>=0L && elapsed<5000000000L),"comp4 timeout "+elapsed);
+        }
+        reset(true);Bridge.sAddr=A;DanpungProjectionOwner.onSppUpAttached();Bridge.sAddr=B;
+        check(!DanpungProjectionOwner.keepSessionOnComp4Disconnect(),"pending attach migrated to another address");
+    }
+
+    static void staleDetachAtRegistration() {
+        for (boolean replace : new boolean[]{false,true}) {
+            reset(false);
+            DanpungProjectionOwner before = owner();
+            long issued = before.generation;
+            FakeBinder binder = new FakeBinder();
+            FakePp service = new FakePp(binder);
+            ServiceManager.setService("phoneprojection", binder);
+            IPPManager.Stub.map.put(binder, service);
+            if (replace) service.onRegister = new Runnable() {
+                @Override public void run() {
+                    DanpungProjectionOwner.created(cp);
+                    DanpungProjectionOwner.handshake(B);
+                }
+            };
+            int previous = countDetachBroadcasts();
+            new DanpungProjectionOwner.Work(before, issued, 17, null, 0).run();
+            check(service.addListenerCalls == 1 && replace == (before.generation != issued), "registration window");
+            int sent = countDetachBroadcasts() - previous;
+            check(sent == (replace ? 0 : 1), "old explicit detach reached next session, new=" + replace + " sent=" + sent);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 2 && "presaved-appearance".equals(args[0])) {
             testPresavedAppearance(args[1]);
@@ -5209,6 +6296,10 @@ public final class OwnerRegressionSuite {
             testTimedNightSignal();
             return;
         }
+        staleDetachAtRegistration();
+        testComp4Ownership();
+        testEarlySppAfterBinder();
+        testIdleKey();
         test01_handoverGenerations();
         test02_binderBindingOwnerAndDelete();
         test05_attemptLifecycleAndEarlySpp();
@@ -5219,6 +6310,7 @@ public final class OwnerRegressionSuite {
         test41_independentSlotCancel();
         test42_wiredOwnershipAndLateFinalize();
         test49_profileIsolation();
+        testR1_asyncAdmission();
         test50_owedEndDecoupledAndBounded();
         test62_status3Reconciliation();
         testCycle1_c1_04_themeClimateMultiGen();
@@ -5247,6 +6339,9 @@ public final class OwnerRegressionSuite {
         testAppearancePushUsesLatestCar();
         testAppearanceReplacementSurvivesDelayedClear();
         testAppearanceActivationTicket();
+        testServiceLocalThemeProfile();
+        testConcurrentStopReplacement();
+        testSupersededAttach();
         testFreshBondAaTakeover();
         testAutoAppearanceFollowsCarNight();
         testVehicleDimFallbackAndTelemetry();
@@ -5365,6 +6460,7 @@ public final class LaneDispatchTest {
         Hide inFlight = new Hide();
         input(inFlight);
         check(DanpungProjectionOwner.routeApproved(s.ah, inFlight));
+        check(inFlight.reads==1, "classify lane-only envelope once reads="+inFlight.reads);
         Map<?, ?> before = turnRecords("LAST_DIST");
         DanpungProjectionOwner.routeStopped(s);
         check(DanpungCpTurn.isCurrentDispatchLaneOnly() && DanpungCpTurn.isRejectedRouteDispatch(s.ah, inFlight));
@@ -5561,6 +6657,90 @@ public final class UnclassifiedTurnTest {
                 check(turn.DU == test[0], "original exit angle changed");
             }
         }
+        for (int[] spec : new int[][]{{52,174,71},{53,173,66},{13,174,174},{14,173,173}}) {
+            r=initBoundaryRoute(391);
+            detail(6,391,0,spec[0]);
+            advance(1000);
+            for (int meters:new int[]{100,33}) {
+                Message m=snapshot(6,meters);
+                input(m);
+                DanpungCpStandard.routeBegin(r);
+                r.bd=new int[]{6};
+                r.ba=meters;
+                DanpungCpStandard.rawDistance(r,meters);
+                int icon=DanpungCpTurn.projection(s.ah,COMP,r,0);
+                int distance=DanpungCpStandard.prepareDistance(s.ah,COMP,r);
+                int[] f=DanpungCpTurn.format(s.ah,COMP,r,icon);
+                check(icon==spec[1] && f!=null && distance==meters,"HUD input "+spec[0]+"/"+meters);
+                check(f[0]==(spec[0]>=52?25:13),"cluster main kept shape "+spec[0]);
+                c.updateTBTInfo(f[0],f[3],f[1],distance,0,0,0,f[2],0);
+                DanpungCpTurn.sent(s.ah,COMP,r,icon,f);
+                DanpungProjectionOwner.routeWritten(s.ah);
+                android.os.SystemProperties.set("sys.danpung.hudfork","1");
+                try {
+                    check(DanpungCpTurn.hudCurrent(s.ah,icon,COMP,r)==spec[2],"HUD at "+meters);
+                    check(f[0]==(spec[0]>=52?25:13),"HUD must not mutate CLU");
+                } finally {android.os.SystemProperties.set("sys.danpung.hudfork","");}
+                DanpungCpTurn.routeUpdated(s.ah,m);
+                advance(1000);
+            }
+            check(DanpungCpTurn.hudCurrent(s.ah,spec[1],COMP,r)==spec[1],"HUD defaults to original");
+            android.os.SystemProperties.set("sys.danpung.hudfork","1");
+            try {
+                check(DanpungCpTurn.hudCurrent(s.ah,spec[1],COMP,r)==spec[2],"HUD fork "+spec[0]);
+                check(DanpungCpTurn.hudCurrent(new Object(),spec[1],COMP,r)==spec[1],"HUD owner mismatch");
+                r.bd[0]++;
+                check(DanpungCpTurn.hudCurrent(s.ah,spec[1],COMP,r)==spec[1],"HUD step mismatch");
+            } finally {android.os.SystemProperties.set("sys.danpung.hudfork","");}
+        }
+        r = initBoundaryRoute(390);
+        ManeuverState ahead = detail(7,300,0,51);
+        Message preview = snapshot(6,120);
+        input(preview);
+        check(DanpungCpTurn.aheadIcon(s.ah,ahead,64)==86, "accepted next ramp");
+        check(DanpungCpTurn.aheadIcon(s.ah,ahead,67)==67, "existing glyph kept");
+        ManeuverState unapproved = new ManeuverState();
+        unapproved.DM=51;
+        check(DanpungCpTurn.aheadIcon(s.ah,unapproved,64)==64, "no unstamped preview");
+        ahead.DU=90;
+        check(DanpungCpTurn.aheadIcon(s.ah,ahead,64)==64, "mutated preview veto");
+        ahead.DU=0;
+        DanpungProjectionOwner.clearRouteMessageToken(s.ah,preview);
+        Object oldOutput = s.ah;
+        r=initBoundaryRoute(321);
+        check(DanpungCpTurn.aheadIcon(oldOutput,ahead,64)==64 &&
+                DanpungCpTurn.aheadIcon(s.ah,ahead,64)==64, "preview belongs to current owner and ticket");
+
+        // Replacing an approved left turn in the OEM table must not apply its
+        // item 10 + item 11 proof to a different, unapproved right turn.
+        for (int phase : new int[]{0,1,2}) {
+            r = initBoundaryRoute(391);
+            detail(6,391,-120,0);
+            ManeuverState other = new ManeuverState();
+            other.DM = 0; other.DK = 6; other.DU = 120;
+            DanpungCpStandard.rawAngle(other,120);
+            advance(1000);
+            Message m = snapshot(6,48);
+            input(m);
+            DanpungCpStandard.routeBegin(r);
+            r.bd = new int[]{6};
+            r.ba = 48;
+            DanpungCpStandard.rawDistance(r,48);
+            if (phase == 0) replaceAfterRead(s.ah,COMP,6,2,other);
+            int icon = DanpungCpTurn.projection(s.ah,COMP,r,0);
+            check(icon == (phase == 0 ? 0 : 70), "replaced turn received old icon approval " + icon);
+            if (phase != 0) {
+                check(DanpungCpStandard.prepareDistance(s.ah,COMP,r)==48, "before replacement");
+                if (phase == 2) {
+                    // Same index but a named, opposite turn after icon selection.
+                    addLeg(s.ah, COMP, 6, 2, 391);
+                } else replaceAfterRead(s.ah,COMP,6,1,other);
+                int[] shown = DanpungCpTurn.format(s.ah,COMP,r,icon);
+                check(shown == null, "replaced turn received old heading approval "
+                        + java.util.Arrays.toString(shown));
+            }
+            DanpungCpTurn.routeUpdated(s.ah,m);
+        }
         System.out.println("unclassified-turn-dispatch=ok");
     }
 }
@@ -5698,7 +6878,7 @@ public final class DanpungCpTurn {
         if (guard == null || !Boolean.TRUE.equals(guard.call())) throw new AssertionError("missing live clear guard");
         calls++;
     }
-    public static int routeSignal(Object output, Object message) { return ((Integer)message).intValue(); }
+    public static int dispatchSignal(Object output, Object message) { return ((Integer)message).intValue(); }
     public static boolean routeKeepalive(Object output, Object message) { return false; }
 }
 """, encoding="utf-8", newline="\n")

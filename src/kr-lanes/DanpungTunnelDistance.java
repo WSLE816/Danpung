@@ -7,7 +7,6 @@ import kr.danpung.dnative.DLanesBridge;
 final class DanpungTunnelDistance {
     static final int PHONE = 0, DRIVE = 1, STOP = 2, EXIT = 3, REJOIN = 4,
             MISSING = 5, PASSAGE = 6, CLOCK = 7, OUTSIDE = 8, CANCEL = 9;
-    static final long SEED_MS = 3000L;
     static final int ADVANCE_CLOCK = 1, PAINT = 2;
 
     private static final int START = 0, SAMPLE = 1, EDGE = 2, MODE = 3, FIX = 4, APPROACH = 5, DISPLAY = 6;
@@ -25,6 +24,16 @@ final class DanpungTunnelDistance {
 
     void start(int meters, long at) { event(START, meters, at, at); }
     void sample(long at, int kmh) { event(SAMPLE, kmh, at, at); }
+    int replay(int op, int[] ring, long start, long now) {
+        if (frame[REASON] == CANCEL) return -1;
+        System.arraycopy(frame, 0, ring, 32, frame.length);
+        if (DLanesBridge.guidance(op, ring, now, start) != 1) {
+            frame[REASON] = CANCEL;
+            return -1;
+        }
+        System.arraycopy(ring, 32, frame, 0, frame.length);
+        return ring[1];
+    }
     void edge(long exit) { event(EDGE, 0, exit, exit); }
     int mode(long now) {
         int mode = event(MODE, 0, now, now);

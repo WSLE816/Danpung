@@ -24,6 +24,11 @@ fn decode(op: i32, mode: i32, bytes: &[u8], now: i64) -> Option<i64> {
             };
             Some(i64::from(offered & 15) | (i64::from(accepted & 15) << 4))
         }
+        // Android supplies only a bounded prefix of /proc/PID/cmdline.
+        // A suffixed process, including DiPO workers, cannot advertise S2.
+        870 => Some(i64::from(
+            mode == 2 && bytes.starts_with(b"com.daudio.app.dipo\0"),
+        )),
         44 => {
             let [pid @ .., b'\n'] = bytes else {
                 return None;
@@ -74,6 +79,17 @@ mod tests {
         assert_eq!(decode(43, 0, b"2 7 7\n", 0), None);
         for bad in [&b"0\n"[..], b"09\n", b"12345678\n", b"9", b"7 \n"] {
             assert_eq!(decode(44, 0, bad, 0), None);
+        }
+        for name in [
+            &b"com.daudio.app.dipo"[..],
+            b"com.daudio.app.dipo:service\0",
+            b"com.daudio.app.dip\0",
+        ] {
+            assert_eq!(decode(870, 2, name, 0), Some(0));
+        }
+        for name in [&b"com.daudio.app.dipo\0"[..], b"com.daudio.app.dipo\0tail"] {
+            assert_eq!(decode(870, 2, name, 0), Some(1));
+            assert_eq!(decode(870, 0, name, 0), Some(0));
         }
         let mut data = [
             i32::from_le_bytes(*b"1234"),

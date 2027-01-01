@@ -23,8 +23,8 @@ const WORDS: usize = 160;
 
 use d_kitkat_rt::{record, words::Record};
 
-// id=0 means absent. Java interns complete states by exact equality in eight
-// slots. At most seven are retained. Names and packet bodies never enter JNI.
+// The VM reports equality against each live state. Rust assigns one of
+// eight slots, retaining at most seven between calls. Route text stays local.
 record!(Sample {
     at: i64,
     speed: i32,
@@ -680,14 +680,54 @@ impl Filter {
     }
 }
 
+// The GPM bridge supplies a raw STATE / POSITION sample in the existing
+// receiver frame. Normalize it once. In particular a renamed step can have
+// a route total, but it cannot acquire the last turn's distance or ETA.
+fn from_phone(words: &mut [i32]) -> Option<i32> {
+    let header = words.first_chunk_mut::<32>()?;
+    if matches!(header[0], 1 | 2) {
+        let (measured, code, distance) = (header[10], header[11], header[12]);
+        let (status, roads) = (header[14], header[15]);
+        if !matches!(measured, 0 | 1)
+            || !matches!(status, 2 | 3)
+            || roads < 0
+            || (header[0] == 2 && status != 3)
+        {
+            return None;
+        }
+        header[10] = super::guidance::family(code);
+        header[14] = i32::from(status == 3);
+        header[15] = i32::from(roads == 0);
+        header[30] = super::guidance::family(header[30]);
+        header[31] = super::route_queue::verified_total(measured, distance, header[31]);
+        if status != 3 {
+            header[8] = -1;
+            header[9] = -1;
+            header[12] = -1;
+        }
+    }
+    update(words)
+}
+
 // Request prefix: operation, Sample, flags, Policy. Only the prefix is public.
 // Reply prefix: waiting, deadline, late, measured, meters, maneuver, live slots.
 // The rest of the frame always stays with its receiver, even during re-entry.
+fn slot(retained: i32, matched: i32) -> Option<i32> {
+    if matched != 0 {
+        return ((1..=8).contains(&matched) && retained & 1i32.checked_shl(matched as u32)? != 0)
+            .then_some(matched);
+    }
+    // Preserve the historical highest-free order, without ever evicting a
+    // receipt referenced by the active, previous or pending alert.
+    let vacant = !retained & 0x1fe;
+    (vacant != 0).then_some(31i32.wrapping_sub(vacant.leading_zeros() as i32))
+}
+#[inline(never)]
 fn update(words: &mut [i32]) -> Option<i32> {
     let (header, storage) = words.split_at_mut_checked(32)?;
     let mut args = header.iter();
     let op = i32::get(&mut args)?;
-    let i = Sample::get(&mut args)?;
+    let mut i = Sample::get(&mut args)?;
     let flags = i32::get(&mut args)?;
     let p = Policy::get(&mut args)?;
     let eta = i64::get(&mut args)?;
@@ -701,8 +741,8 @@ fn update(words: &mut [i32]) -> Option<i32> {
         empty.reset();
         empty
     };
-    if matches!(op, 1 | 2) && !(1..=8).contains(&i.id) {
-        return None;
+    if matches!(op, 1 | 2) {
+        i.id = slot(f.retained()?, i.id)?;
     }
     let result = match op {
         1 => f.decide(i, p, flags, queued_eta, total),
@@ -745,6 +785,7 @@ fn update(words: &mut [i32]) -> Option<i32> {
     f.meters.put(&mut out)?;
     (if f.measured < 0 { -1 } else { f.code }).put(&mut out)?;
     mask.put(&mut out)?;
+    i.id.put(&mut out)?;
     let mut save = storage.iter_mut();
     true.put(&mut save)?;
     f.put(&mut save)?;
@@ -768,7 +809,7 @@ pub(super) unsafe extern "system" fn native_route_filter(
     data: *mut c_void,
 ) -> i32 {
     // SAFETY: nativeRouteFilter borrows a private int[] on this JNI thread.
-    unsafe { apply::<WORDS>(env, data, update) }
+    unsafe { apply::<WORDS>(env, data, from_phone) }
 }
 
 unsafe fn apply<const N: usize>(
@@ -910,6 +951,78 @@ mod tests {
         assert_eq!(f.deadline, 28010);
     }
     #[test]
+    fn never_recycles_a_retained_identity() {
+        for mask in (0..=510).step_by(2) {
+            let expected = (1..=8).rev().find(|&id| mask & (1 << id) == 0);
+            assert_eq!(slot(mask, 0), expected);
+            for id in 1..=8 {
+                assert_eq!(slot(mask, id), (mask & (1 << id) != 0).then_some(id));
+            }
+            assert_eq!(slot(mask, -1), None);
+            assert_eq!(slot(mask, 9), None);
+        }
+    }
+    #[test]
+    fn raw_observations_match_the_normalized_filter_including_stale_state() {
+        for status in [2, 3] {
+            for code in 0..=55 {
+                for (measured, meters, total, roads) in [
+                    (0, 30, 200, 0),
+                    (1, 30, 29, 1),
+                    (1, 30, 30, 1),
+                    (1, -1, 5, 0),
+                    (1, 35, 9020, 2),
+                ] {
+                    let mut frame = [0; WORDS];
+                    let mut out = frame.iter_mut();
+                    assert_eq!(1.put(&mut out), Some(()));
+                    let sample = Sample {
+                        kind: measured,
+                        code,
+                        meters,
+                        id: 0,
+                        ..turn()
+                    };
+                    assert_eq!(sample.put(&mut out), Some(()));
+                    assert_eq!(0.put(&mut out), Some(()));
+                    assert_eq!(policy().put(&mut out), Some(()));
+                    frame[14] = status;
+                    frame[15] = roads;
+                    frame[28] = 5;
+                    frame[30] = code;
+                    frame[31] = total;
+                    let mut reference = frame;
+                    reference[10] = super::super::guidance::family(code);
+                    reference[14] = i32::from(status == 3);
+                    reference[15] = i32::from(roads == 0);
+                    reference[30] = reference[10];
+                    if measured != 1 || meters < 0 || total < meters {
+                        reference[31] = -1;
+                    }
+                    if status != 3 {
+                        reference[8..10].fill(-1);
+                        reference[12] = -1;
+                    }
+                    let expected = update(&mut reference);
+                    assert!(expected.is_some());
+                    assert_eq!(from_phone(&mut frame), expected);
+                    assert_eq!(frame, reference);
+                }
+            }
+        }
+        for (op, measured, status, roads) in
+            [(1, -1, 3, 1), (1, 1, 1, 0), (1, 1, 3, -1), (2, 1, 2, 1)]
+        {
+            let mut frame = [0; WORDS];
+            frame[0] = op;
+            frame[10] = measured;
+            frame[14] = status;
+            frame[15] = roads;
+            assert_eq!(from_phone(&mut frame), None);
+        }
+    }
+
+    #[test]
     fn one_frame_per_receiver_and_full_width_times() {
         let mut a = [0; WORDS];
         let mut b = [0; WORDS];
@@ -935,7 +1048,7 @@ mod tests {
         ] {
             let mut w = a.iter_mut();
             assert_eq!(op.put(&mut w), Some(()));
-            assert_eq!(s.put(&mut w), Some(()));
+            assert_eq!(Sample { id: 0, ..s }.put(&mut w), Some(()));
             assert_eq!(0.put(&mut w), Some(()));
             assert_eq!(policy().put(&mut w), Some(()));
             assert_eq!(update(&mut a), Some(if op == 2 { PASS } else { PAIR }));

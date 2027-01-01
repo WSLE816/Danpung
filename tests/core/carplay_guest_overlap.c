@@ -202,7 +202,80 @@ static void *panel_wait(void *unused) {
     return (void *)(unsigned)panel(1,0);
 }
 
-static int panel_events(const struct DCarPlayCtxV2 *ctx) {
+static int nav_level(int gen,int flags,int write,long long value,long long iid) {
+    int (*vehicle)(void*,void*,int,int,int,int,void*,long long,long long)=fn_cp[21];
+    return vehicle(&env,&cp_class,138,gen,flags,write,0,value,iid);
+}
+
+static void gain_get(void *e,struct bytes *a,int start,int n,int *out) {
+    (void)e;
+    if(start!=0 || n!=3 || a->length!=3){exception=1;return;}
+    memcpy(out,a->data,12);
+}
+static void gain_set(void *e,struct bytes *a,int start,int n,const int *in) {
+    (void)e;
+    if(start!=0 || n!=3 || a->length!=3){exception=1;return;}
+    memcpy(a->data,in,12);
+}
+static int gain_event(int gen,int write,int level) {
+    struct bytes state={3,{0}};
+    slots[203]=gain_get;slots[211]=gain_set;
+    int (*vehicle)(void*,void*,int,int,int,int,void*,long long,long long)=fn_cp[21];
+    return vehicle(&env,&cp_class,141,write,level,gen,&state,8000,0);
+}
+
+static unsigned old_stream[80], old_pool[(1504+72)/4];
+static int nav_pcm(const struct DCarPlayCtxV2 *ctx,int type,int pos,int neg) {
+    unsigned local[80]={0},pool[(1504+72)/4]={0};
+    /* Negative ids exercise a queue retained across a rapid reconnect. */
+    unsigned *stream=type<0 ? old_stream : local,*q=stream+10;
+    if(type!=-2) {
+        stream[1]=type<0 ? 101 : type;
+        q[2]=(unsigned)(q+1);q[4]=(unsigned)(q+3);q[6]=(unsigned)(q+5);
+        q[8]=(unsigned)(type<0 ? old_pool : pool);q[15]=1;q[17]=48000;q[18]=0x6f707573;
+        q[23]=1;q[31]=2;q[41]=120;
+        ctx->ops.nav_initialized(ctx,stream);
+    }
+    short in[2]={10000,-10000},out[2]={0};
+    void *dst=ctx->ops.nav_copy(ctx,out,in,sizeof in,q);
+    return dst==out && in[0]==10000 && in[1]==-10000 && out[0]==pos && out[1]==neg;
+}
+
+/* Use the registered ARM entry and the actual DNAV memcpy hook. No vehicle
+   command or shared volume group may be needed for this local control. */
+static int nav_level_test(const struct DCarPlayCtxV2 *ctx,int run,int gen,int restored) {
+    /* A saved preference applies to the next negotiated S2 session only.
+       The previous stream and the music channel keep their own gains. */
+    if(run==1 || (restored && run==0)) {
+        if(!nav_pcm(ctx,101,2511,-2512) || !nav_pcm(ctx,100,10000,-10000))return 241;
+    } else if(!nav_pcm(ctx,101,10000,-10000))return 231;
+    if(run>=2)return nav_level(gen,127,1,50,2311)<0 ? 0 : 232;
+    if(nav_level(gen,15,0,0,2311)!=((run==1 || restored)?25:100))return 233;
+    if(gain_event(gen,0,(run==1 || restored)?25:100)!=((run==1 || restored)?5:1))return 243;
+    if(gain_event(gen-1,0,100)!=1)return 244;
+    /* A non-file at the temporary location refuses a write. The mixer
+       still works, and a repeated gesture must retry persistence. */
+    if(mkdir(".danpung-nav.level.tmp",0700)!=0)return 245;
+    if(nav_level(gen,127,1,50,2311)!=50 || gain_event(gen,1,50)!=15)return 246;
+    if(!nav_pcm(ctx,101,5000,-5000) || rmdir(".danpung-nav.level.tmp")!=0)return 247;
+    if(nav_level(gen,127,1,50,2311)!=50 || nav_level(gen,127,0,0,2311)!=50)return 234;
+    if(gain_event(gen,1,50)!=11)return 248;
+    if(nav_level(gen-1,127,1,90,2311)>=0 || nav_level(gen+1,127,1,90,2311)>=0 ||
+       nav_level(gen,15,1,90,2311)>=0 || nav_level(gen,127,1,90,2317)>=0 ||
+       nav_level(gen,127,1,101,2311)>=0 || nav_level(gen,127,1,-1,2311)>=0)return 235;
+    if(!nav_pcm(ctx,101,5000,-5000) || !nav_pcm(ctx,100,10000,-10000))return 236;
+    if(run==0 && !nav_pcm(ctx,-1,5000,-5000))return 239;
+    if(run==1 && !nav_pcm(ctx,-2,10000,-10000))return 240;
+    if(nav_level(gen,127,1,0,2311)!=25 || !nav_pcm(ctx,101,2511,-2512))return 237;
+    int fd=open("danpung-nav.level",0);
+    unsigned char stored[5];
+    if(fd<0 || read(fd,stored,sizeof stored)!=4 || stored[0]!='N' || stored[1]!=1 ||
+       stored[2]!=25 || stored[3]!=(25^255))return 242;
+    close(fd);
+    return 0;
+}
+
+static int panel_events(const struct DCarPlayCtxV2 *ctx,int restored) {
     void *util=dlopen("libCarPlayCoreUtils.so",0), *libc=dlopen("libc.so",0);
     if(!util||!libc||!write_page("danpung-screen.state",7)) return 201;
     int (*spawn)(unsigned*,const void*,void*(*)(void*),void*)=dlsym(libc,"pthread_create");
@@ -247,6 +320,7 @@ static int panel_events(const struct DCarPlayCtxV2 *ctx) {
         else ctx->ops.info(ctx,info,session);
         if(panel(3,gen)!=0 || panel(0,0)!=(run<2 ? 3 : 2)) return 212;
         event(ctx,D_CP_LINK_FRAME,screen,-1);
+        if(nav_level(gen,127,1,50,2311)>=0)return 230;
         /* Decoder setup, empty and unrelated frames are not a first picture. */
         screen[60/4]=1;
         event(ctx,D_CP_LINK_FRAME,screen,0);
@@ -262,6 +336,8 @@ static int panel_events(const struct DCarPlayCtxV2 *ctx) {
         if(panel(0,0)!=1 || panel(3,gen)!=(run<2) || panel(3,gen-1) || panel(3,gen+1))return 214+run;
         for(int i=0;i<256;++i)event(ctx,D_CP_LINK_FRAME,screen,0);
         if(panel(0,0)!=0)return 220;
+        int nav_result=nav_level_test(ctx,run,gen,restored);
+        if(nav_result)return nav_result;
         if(run==0 && (!policy(2,-1)||!panel(0,0)||panel(3,gen)))return 221;
         if(run==1) {
             ctx->ops.setup(ctx,offer,(void*)reply,session);
@@ -273,6 +349,7 @@ static int panel_events(const struct DCarPlayCtxV2 *ctx) {
         if(panel(0,0)!=1||panel(3,gen))return 222;
         event(ctx,D_CP_LINK_FINAL,session,0);
         if(panel(3,gen))return 223;
+        if(nav_level(gen,127,1,50,2311)>=0 || !nav_pcm(ctx,101,10000,-10000))return 238;
         cf.release(reply);cf.release(info);cf.release(offer);
     }
     return 0;
@@ -470,6 +547,65 @@ static int view_areas(const struct DCarPlayCtxV2 *ctx) {
     return mismatches?197:0;
 }
 
+#ifdef ZOOM_TEST
+static int zoom_on;
+static int developer;
+int __system_property_get(const char *key,char *value) {
+    const char *s="";
+    if (!strcmp(key,"sys.danpung.diag"))s=developer?"1":"0";
+    if (!strcmp(key,"sys.danpung.lab"))s=zoom_on?"10":"0";
+    int n=strlen(s);
+    memcpy(value,s,n+1);
+    return n;
+}
+
+static int map_step(int step) {
+    int (*vehicle)(void*,void*,int,int,int,int,void*,long long,long long)=fn_cp[21];
+    return vehicle(&env,&cp_class,139,step,0,0,0,0,0);
+}
+/* Local CF test session. There is no phone and no network peer. Check the
+   actual registered entry, session queue and time gates before submission. */
+static int zoom_queue(void *core,const struct DCarPlayCtxV2 *ctx) {
+    void *u=dlopen("libCarPlayCoreUtils.so",0);
+    int (*controls)(const char*)=dlsym(u,"LogControl");
+    int (*init)(void*,int)=dlsym(u,"_LogCategory_Initialize");
+    void *category=dlsym(core,"gLogCategory_AirPlayReceiverCore");
+    struct queue_api a={0};struct queue_owner o={0};
+    if(!controls||!init||!category||!write_page("danpung-screen.state",93)||!queue_api(&a))return 170;
+    if(!new_owner_mode(&a,ctx,&o,2))return 171;
+    controls(".*:level=all,.*:output=file;path=map.log");init(category,50);
+    unsigned screen[20]={0};
+    screen[56/4]=4;
+    event(ctx,D_CP_LINK_OFFER,o.session,0);
+    event(ctx,D_CP_LINK_BIND,o.session,(int)screen);
+    zoom_on=developer=1;
+    if(map_step(1)>0)return 172;
+    event(ctx,D_CP_LINK_FRAME,screen,0);
+    developer=0;
+    if(map_step(1)>0)return 173;
+    developer=1;zoom_on=0;
+    if(map_step(-1)>0)return 174;
+    zoom_on=1;
+    if(map_step(0)>0||map_step(2)>0)return 175;
+    int barrier=0;
+    for(int i=0;i<4;i++){
+        if(map_step(i&1?-1:1)!=1)return 176+i;
+        if(map_step(1)!=2)return 180;
+        ctx->ops.appearance_tick(ctx,o.session);
+        if(a.refs(o.session)!=o.base+1)return 181;
+        if(i==0)zoom_on=0;
+        if(i==1)usleep(540000);
+        a.resume(o.queue);a.drain(o.queue,&barrier,drained);a.suspend(o.queue);
+        if(barrier!=i+1||a.refs(o.session)!=o.base)return 182;
+        zoom_on=1;
+    }
+    if(map_step(1)!=1)return 183;
+    ctx->ops.appearance_tick(ctx,o.session);
+    if(!finish_owner(ctx,&a,&o)||map_step(1)>0 || !drain_owner(&a,&o))return 184;
+    return 0;
+}
+#endif
+
 int guest_main(int argc,const char **argv) {
     if(argc!=2)return 109;
     want_cp=1;
@@ -480,12 +616,16 @@ int guest_main(int argc,const char **argv) {
     if(bind(&env,&cp_class)!=0)return 44;
     struct anchor *a=anchor_of(core,"AirPlayCopyServerInfo",1,&table);
     if(!bound(a,table,sizeof(struct DCarPlayOpsV2)))return 45;
+#ifdef ZOOM_TEST
+    if(!strcmp(argv[1],"arm-zoom"))return zoom_queue(core,a->ctx);
+#endif
     if(!strcmp(argv[1],"cp37-view-areas"))return view_areas(a->ctx);
     if(!strcmp(argv[1],"arm-queue-stale"))return queue_case(a->ctx,0);
     if(!strcmp(argv[1],"arm-queue-expiry"))return queue_case(a->ctx,1);
     if(!strcmp(argv[1],"arm-f08-numeric"))return numeric_history(core,a->ctx);
     if(!strcmp(argv[1],"arm-layout-latch"))return session_layout(a->ctx);
-    if(!strcmp(argv[1],"arm-panel-events"))return panel_events(a->ctx);
+    if(!strcmp(argv[1],"arm-panel-events"))return panel_events(a->ctx,0);
+    if(!strcmp(argv[1],"arm-panel-restore"))return panel_events(a->ctx,1);
     if(!strcmp(argv[1],"arm-overlap"))return overlap(core,a->ctx,0);
     if(!strcmp(argv[1],"arm-stale-leaf"))return overlap(core,a->ctx,1);
     if(!strcmp(argv[1],"arm-caps-revoked"))return revoked(a->ctx);

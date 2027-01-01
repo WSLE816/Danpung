@@ -16,8 +16,9 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools.build import ensure_wireless_host
 from tests.core.candidate_artifacts import translate_rail
-from toolchain.chain.dalvik_verify import DexImage
+from toolchain.chain.dalvik_verify import DexImage, _iter_method_ops
 
 MODULE = ROOT / "src/dp-tbt-binder/kr"
 FIXTURE = ROOT / "tests/core/dtbt/DTbtFixture.java"
@@ -39,6 +40,7 @@ def response(kind, seq, body, status=0, caps=319):
 class TbtBridgeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        ensure_wireless_host()
         android_home = os.getenv("ANDROID_HOME")
         sdk = (Path(android_home) / "platforms/android-18/android.jar" if android_home
                else Path.home() / ".cache/danpung/android/android.jar")
@@ -50,7 +52,8 @@ class TbtBridgeTest(unittest.TestCase):
         cls.fixture = cls.root / "fixture"
         cls.mock = cls.root / "mock"
         subprocess.run(["javac", "-encoding", "UTF-8", "-source", "7", "-target", "7", "-Xlint:-options",
-                        "-g:none", "-bootclasspath", cls.sdk, "-d", cls.api, *sorted(MODULE.rglob("*.java"))],
+                        "-g:none", "-bootclasspath", cls.sdk, "-d", cls.api, *sorted(MODULE.rglob("*.java")),
+                        ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java"],
                        check=True, timeout=60)
         subprocess.run(["javac", "--release", "8", "-encoding", "UTF-8", "-cp", cls.api,
                         "-d", cls.fixture, FIXTURE], check=True, timeout=60)
@@ -110,6 +113,10 @@ class TbtBridgeTest(unittest.TestCase):
         one = request(1, 1, body)
         hello_shadow = struct.pack("<4sBBHII", b"DTB1", 0, 0, 0, 0, 63)
         exercise(one, hello_shadow + response(1, 1, body, caps=63), primary=False)
+        # A first stock turn at zero distance with error=-1 is also valid
+        # on the read-only connection. It must not bind or write a turn.
+        stock = TURN.pack(8, 0, 315, 0, 0, 0, 0, 0, -1)
+        exercise(request(1, 1, stock), hello_shadow + response(1, 1, stock, caps=63), primary=False)
         no_proxy = struct.pack("<4sBBHII", b"DTB1", 0, 2, 0, 0, 63)
         for mode in ("null", "mismatch"):
             exercise(one, no_proxy + response(1, 1, body, 2, 63), mode=mode)
@@ -138,6 +145,16 @@ class TbtBridgeTest(unittest.TestCase):
     def test_primary_only_unchanged_calls(self):
         self.run_primary(self.api)
 
+    def missing_policy(self, entry):
+        cp = os.pathsep.join(map(str, (self.mock, self.fixture, entry)))
+        packet = request(1, 1, TURN.pack(13,0,90,5,0,0,0,5,0))
+        proc = subprocess.run(["java", "-Djava.library.path=" + str(self.root / "empty"),
+                               "-cp", cp, MAIN, "primary"], input=packet, capture_output=True, timeout=10)
+        self.assertEqual((proc.returncode,proc.stdout,proc.stderr), (1,HELLO_UNAVAILABLE,b""))
+
+    def test_missing_policy_cannot_bind_or_write(self):
+        self.missing_policy(self.api)
+
     def test_apk_independent_dex(self):
         archive = os.getenv("DANPUNG_CP_TEST_ARCHIVE")
         if archive:
@@ -157,18 +174,36 @@ class TbtBridgeTest(unittest.TestCase):
             self.assertEqual(jar.namelist(), ["classes.dex"])
             dex = jar.read("classes.dex")
         image = DexImage(dex, verify_header=True)
-        self.assertTrue(all(c.startswith("Lkr/danpung/dtbt/") for c in image.classes))
+        policy = "Lkr/danpung/usbexisting/WirelessPolicy;"
+        self.assertEqual({c for c in image.classes if not c.startswith("Lkr/danpung/dtbt/")}, {policy})
         main = image.classes["Lkr/danpung/dtbt/DTbtBinderMain;"].methods["main", "([Ljava/lang/String;)V"]
         self.assertEqual(main.access_flags & 9, 9)
-        self.assertFalse(any(m.access_flags & 0x100 for c in image.classes.values() for m in c.methods.values()))
+        self.assertEqual({(owner,name,sig) for owner,c in image.classes.items()
+                          for (name,sig),m in c.methods.items() if m.access_flags & 0x100}, {
+            (policy,"nativeDecide","(IIIIIJJ)I"), (policy,"nativeEvaluate","(IIII[IJJ)J"),
+            (policy,"nativeFields","(IIII[C)[B"),
+            (policy,"nativePacket","(IIII[B)[B")})
         self.assertFalse(any(owner.startswith("Lcom/hkmc/") or method in
-                             ("transact", "loadLibrary", "newInstance", "setInt", "addListener", "linkToDeath")
+                             ("transact", "newInstance", "setInt", "addListener", "linkToDeath")
                              for owner, method, _ in image.method_ids))
+        # No dynamic loading in DTbtBinder itself. Exactly the shared loader and
+        # two public entry points of WirelessPolicy may cross this boundary.
+        loads, calls = set(), set()
+        for owner, cls in image.classes.items():
+            for (name,_), method in cls.methods.items():
+                for _, _, (target, func, _) in _iter_method_ops(image, method.code_off)[1]:
+                    if func == "loadLibrary" or (func == "load" and target != "Lkr/danpung/dtbt/ClusterProbe;"):
+                        loads.add((owner,name,target,func))
+                    if owner != policy and target == policy:
+                        calls.add((owner,func))
+        self.assertEqual(loads, {(policy,"refresh","Ljava/lang/System;",op) for op in ("load","loadLibrary")})
+        self.assertEqual(calls, {("Lkr/danpung/dtbt/TbtFrame;",op) for op in ("decide","packet")})
         if archive or os.getenv("DANPUNG_ENJARIFY_PATH"):
             restored = self.root / "binder.jar"
-            translate_rail(dex, "DTbtBinder", restored, roots=("kr/danpung/dtbt/",))
+            translate_rail(dex, "DTbtBinder", restored, roots=("kr/danpung/dtbt/", policy[1:-1]))
             self.run_bridge(restored)
             self.run_primary(restored)
+            self.missing_policy(restored)
 
 
 if __name__ == "__main__":

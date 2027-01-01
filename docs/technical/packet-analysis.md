@@ -94,17 +94,19 @@ flowchart LR
 | 이벤트 이름 | `event` 값 | `side` 인수 | `angle` 인수 | `number` 인수 | `text` 인수 | 의미 |
 |---|---:|---|---|---|---|---|
 | `BEGIN` | `0x70` | `0x8006` 또는 `0x8007` | 전체 바이트 길이 (`0..16384`) | 페이로드 CRC32 | `""` (빈 문자열) | 수신기별 새 조립 버퍼 할당. 이전 미완성 조립이나 미종료 커밋이 남아 있으면 즉시 거부 |
-| `CHUNK` | `0x71` | `0x8006` 또는 `0x8007` | 현재 바이트 오프셋 (`used`) | 페이로드 CRC32 | 소문자 16진수(최대 512자 = 256B) | 연속 오프셋·짝수 길이·유효 16진 문자 검증 후 `Assembly.bytes`에 복사 |
+| `CHUNK` | `0x71` | `0x8006` 또는 `0x8007` | 현재 바이트 오프셋 (`used`) | 페이로드 CRC32 | 소문자 16진수(최대 512자 = 256B) | `nativeRouteChunk`가 순서와 시간, 길이, 16진 문자를 확인하고 수신기의 `Stream.body`에 기록 |
 | `COMMIT` | `0x72` | `0x8006` 또는 `0x8007` | 전체 바이트 길이 (`== used`) | 페이로드 CRC32 | `""` (빈 문자열) | Java `CRC32` 재계산 일치 확인 → 구조 진단(`inspectSafely`) → 의미 파싱(`apply`) 게시 |
 | `END` | `0x73` | `0x8006` 또는 `0x8007` | 전체 바이트 길이 | 커밋 CRC32 (`INVALID` 뒤는 `0`) | `""` (빈 문자열) | 원래 `navbridge` 반환 직후 호출. 커밋 메타데이터 일치 시 스코프 한정 억제 해제 |
 | `INVALID` | `0x74` | `0x8006` 또는 `0x8007` | 보고된 길이 | 사유 코드 `1..4` | `""` (빈 문자열) | 네이티브 사전 검사 실패(`1`=null 페이로드, `2`=음수 길이, `3`=`>16384B`, `4`=거리 콜백 누락) |
+
+`1.0.5-r9`의 [Rust 수신부](../../src/d-native/crates/d-aa/src/envelope.rs)는 `GetStringRegion`으로 최대 512개의 코드 단위를 읽는다. 영문 대소문자와 숫자로 된 16진 표기만 허용한다. 8비트로 잘랐을 때만 숫자로 보이는 문자나 대리 코드 단위도 거부한다. 조각마다 Java에 임시 바이트 배열을 만들지 않는다. 조각을 쓸 때 오류가 나면 Java에서 해당 조립 상태를 폐기한다. 완성한 메시지는 `COMMIT`에서 전체 길이와 CRC32를 다시 대조하고 의미 검사를 거친다.
 
 ### 2.2 전송 상한·타이밍 계약과 STLport ABI 보호
 
 | 상수 / 항목 | 값 | 근거와 경계 |
 |---|---:|---|
 | `MAX_BYTES` | `16,384` B | 기존 600B 덤프 절단 한계를 없애고 다수 스텝·차로를 보존하되 메모리 상한을 고정 |
-| `CHUNK_BYTES` | `256` B | 네이티브 스택 512B 16진 버퍼(`sp+64`)로 동적 힙 할당 없이 조각 전송 |
+| `CHUNK_BYTES` | `256` B | 송신부의 512바이트 16진 버퍼와 Rust 수신부의 최대 512개 UTF-16 코드 단위에 대응 |
 | `MAX_RECEIVERS` | `8` 개 | `WeakHashMap<Object, Stream>` 수신기 수 상한으로 교차 세션 누수 방지 |
 | `ASSEMBLY_MS` | `2,000` ms | `BEGIN` 이후 2초 내 `COMMIT` 미완료 시 부분 조립 즉시 폐기 |
 | `SCOPE_MS` | `2,000` ms | `COMMIT` 후 `END`가 유실돼도 최대 2초 뒤 레거시 억제를 자동 해제 |
@@ -120,13 +122,17 @@ sequenceDiagram
     participant N as Native danpung_nav_transport
     participant B as Java DanpungNavBridge
     participant P as Java DanpungNav
+    participant R as Rust libDAA
     participant O as Original navbridge (C++)
 
     N->>B: onNextTurn(event=0x70 BEGIN, kind, len, crc)
     B->>P: accept() -> CONTROL (억제 미활성)
     loop 256B 조각 반복
         N->>B: onNextTurn(event=0x71 CHUNK, offset, crc, hex)
-        B->>P: accept() -> CONTROL
+        B->>P: accept()
+        P->>R: nativeRouteChunk(wire, body, text, now)
+        R-->>P: 검증한 조각 기록 또는 거부
+        P-->>B: CONTROL 또는 REJECTED
     end
     N->>B: onNextTurn(event=0x72 COMMIT, len, crc)
     B->>P: accept() -> CRC32 확인 -> apply() -> STATE/POSITION
@@ -317,6 +323,18 @@ CarPlay의 [iAP2 항목 길이 검사](../../src/kr-cptheme/native/item_span.rs)
 
 ---
 
+#### EV 개발 시험에서 다음 정차지의 충전 정보 확인
+
+개발 모드에서 전기차 모듈과 AA 목적지 시험이 켜진 경우, 새 `0x8006`을 정상적으로 해석하면 `navdiag` 끝에 `evnext`를 추가한다. [상류 수신기의 Google 지도 관측](https://github.com/xwtk/projection.carplay-aa/blob/af206c3c08ccc7fbf3aa7fa3b58a3c396d1026d2/native/livepatch/nav_bridge.c#L700-L716)을 참고해 다음 정차지 한 곳의 필드 2 안에 있는 정수 필드 2를 [Rust에서 구분](../../src/d-native/crates/d-aa/src/nav_trace.rs)한다.
+
+| `evnext` | 기록한 범위 |
+|---|---|
+| 0 | 확인할 수 있는 양수가 없음 |
+| 1 | 1~50,000 |
+| 2 | 50,000 초과. Google 지도가 W로 보낸 경우 급속 충전소 후보 |
+
+다른 앱의 단위와 의미는 확인되지 않았다. 필드가 없을 때 두 번째 정차지나 앞선 경로의 값을 쓰지 않는다. 위치·목적지명·원시 정수는 이 진단에 남기지 않는다. 이 수치로 목적지 전송 성공을 판정하거나 프리컨디셔닝을 시작하지 않는다. `0x8007`에 충전 여부를 합성하지 않으며 차량 제어 조건도 바뀌지 않는다.
+
 ## 6. CarPlay iAP2 `0x5201` · `0x5202` · `0x5204` TLV와 각도 합집합
 
 Apple CarPlay 경로 안내는 Android Auto와 달리 경로 상태(`0x5201`), 개별 회전(`0x5202`), 차로 안내 세트(`0x5204`)가 서로 다른 iAP2 메시지로 비동기 도착한다. 단풍의 `Iap2ServerApp` 훅은 `persist.danpung.cp.lanes`가 켜진 기본 상태에서 `RouteGuidanceDisplayComponent` 식별 정보에 `id=7 (MaxLaneGuidanceDescriptionLength=64)`과 `id=8 (MaxLaneGuidanceStorageCapacity=1)`을 추가하고, `HKMC_DiPO`의 `DanpungCpLaneSet`·`DanpungLane`이 도착한 차로 데이터를 검증·결합한다. `0.9.5-r5` 기준 단계별 입력·경계 관측은 의사결정에 개입하지 않는 [`DanpungCpInput`](../../src/kr-lanes/DanpungCpInput.java)(`cpdiag v=1`)과 [`DanpungCpRoute`](../../src/kr-lanes/DanpungCpRoute.java)(`0x5201`·`0x5202`·`0x5204` 구조 서명·미지 ID 기록) 도우미가 담당한다. [CP 차선 세트 관리자](../../src/kr-lanes/DanpungCpLaneSet.java) · [CP 타입 허용 훅](../../src/kr-lanes/hooks/dipo-r1-lane-types.smali.inc)
@@ -372,6 +390,16 @@ DiPO는 같은 순정 필드를 반복 조회할 때 선언을 최대 128개까�
 
 - `stage=15`는 아이콘 입력·출력(`in`, `out`)과 판정 이유를 기록한다. `why`는 0 통과, 1 구독·회전 목록 검증 실패 또는 이전 목록 보류, 2 거리 미확인, 3 주 안내 아이콘 없음, 4 기존 방향 보류다. `kind`는 0 미확정, 1 직접 거리, 2 이전 검증값, 3 구간 파생, 4 표시값·단위 쌍, 5 명시적 도착이다.
 - `stage=14`는 주 안내 출력 후 단계나 거리 출처가 바뀔 때 경로 잔여 거리(`rem`)와 현재 회전 거리(`m`)를 기록한다. `derived=1`은 구간에서 계산한 거리를 썼다는 뜻이다. [기본 로그 필터](../../src/d-native/crates/d-core/src/logd/basic.rs)와 [주 안내 호스트 시험](../../tests/lanes/HostCpStandardTest.java)에서 필드 범위와 중복 생략을 확인할 수 있다.
+
+#### 경로 종료와 차선 전송 순서
+
+DiPO는 승인된 `0x5201`을 순정 경로 처리기에 전달한 뒤 `DanpungCpLaneSet.route`를 호출한다. [상류의 차선 수명 검토](https://github.com/xwtk/projection.turn-by-turn/blob/8f16ab0b5e44e6e6f3b1c4f4474e97fb6b5d0b01/docs/ar-hud-atlas.md#11-lane-guidance-p)를 대조해 다음 경계를 [Rust 차선 상태](../../src/d-native/crates/d-lanes/src/cp_sets.rs)와 [DiPO 브리지 시험](../../tests/lanes/HostCpStandardTest.java)에 반영했다.
+
+- `0x5201`을 처음 분류할 때 [Rust 판독기](../../src/d-native/crates/d-wireless/src/tbt_packet.rs)가 같은 항목으로 주 안내와 차선 전용 갱신을 함께 판정한다. 순정 판독기가 다음 항목에서 배열을 재사용해도 처음 확인한 대상만 적용한다. 차선 전용으로 명시한 대상은 모두 활성 상태여야 한다. 대상이 없으면 현재 구성 요소를 포함한 전체 경로가 활성 상태일 때만 허용한다. 차선 전용 응답은 주 안내의 유지 시간을 갱신하지 않는다.
+- 첫 경로의 `0x5204`는 순서가 앞서도 저장한다. 표시하려면 안내 상태 1~3, 현재 번호와 표시 허용이 모두 필요하다. 현재 번호를 확인한 뒤에만 번호가 없는 바이트 형식의 세트를 임시로 연결한다.
+- 경로 종료(상태 0)는 현재 번호·표시 여부·회전·차선 캐시를 함께 폐기한다. 지연된 `0x5204`에 경로 세대가 없으므로 새 안내 상태가 오기 전에는 저장하지 않는다. 이 구간에 다음 경로의 첫 차선이 먼저 오면 다시 수신할 때까지 비게 된다. 직전 물리 소거가 실패했다면 같은 소유자에게만 재시도한다.
+- 연결 교체와 안내 비활성화는 판독 중인 객체와 전송 직전 배열에도 적용한다. 순정 그룹 형식(Type 13)은 같은 계기판 객체에서 호출이 끝나야 표시를 기록하고, 숨길 때 한 번 소거한다. 바이트 형식(Type 11)의 원시 행을 그룹의 표시로 재사용하지 않는다.
+- `cpdiag`의 `stage=10`에 찍히는 수신 번호·연결 번호·행 수·판정과 `stage=6`의 전송 직전 허용 여부(`gate`)를 나눠 확인한다. `act=8`은 늦은 세트다. 차량의 실제 표시는 별도로 확인한다. 경로 상태만으로 개별 차선 각도를 받았다고 판단할 수 없다.
 
 ### 6.2 `0x5204` 내부 차로 블롭의 빅엔디언 TLV와 `Uint8` / `Int16` 타입 경계
 
@@ -471,3 +499,15 @@ DHU  STATE=18 accepted=18 withLane=0 withFrame=0 maxLanes=0 maxRecommended=0
 ```
 
 다음 장에서는 해석이 끝난 회전·각도·차선 데이터가 계기판 회전 코드, CarPlay 부분 갱신 기하 유지, 고속도로 분기 그림, 그리고 정차 계기판 능력 프로브로 어떻게 이어지는지 살펴본다. [길안내 렌더링과 회전 매핑](guidance-rendering.md) · [상태 전이·소유권·AR 거리 막대](system-lifecycle.md)
+
+## 개발 소스의 AA 배터리 정보 공유
+
+EV 모듈이 설치된 차량의 개발 모드에서만 명시적으로 켤 수 있다. 기본은 꺼짐이며, 켠 뒤 AA를 다시 연결해 새 서비스 목록을 교환한다. 센서 서비스 3에서 잔량·주행가능거리(유형 6)와 확인된 잔여 전력량·배터리 용량(유형 23)을 지원 범위에 맞춰 알린다.
+
+일부 휴대전화는 기본 센서들만 요청한다. 이때 단풍은 유효한 센서 채널에서 첫 순정 센서 묶음이 나가거나 서로 다른 순정 센서 요청 두 개가 확인되면 최근 측정값을 한 번 보낸다. 거부된 전송은 2초 이상 지난 다음 전송 기회에 한 번 더 시도할 수 있다. 폰이 명시적으로 구독해야 이후 갱신을 보낸다. 순정 요청 처리는 계속 순정 측이 맡는다. 새 연결, 공유 해제 및 재허용 뒤에는 기존 구독을 넘겨받지 않는다. 전송을 위해 휴대전화의 요청이나 응답을 만들어 내지 않는다.
+
+같은 연결에서도 센서 목록을 다시 협상하면 이전 목록의 구독은 끝난다. 목록을 요청할 때 이미 처리 중인 센서 읽기가 있어 순정 목록만 보냈다면 다음 목록에 배터리 항목을 다시 알릴 때까지 전송하지 않는다. 응답 확인과 데이터 전송 사이에 목록이 바뀌면 뒤의 데이터를 보내지 않는다. 반대로 송신 큐가 이미 수락한 초기 측정값은 한 번으로 기록하고 중복 전송하지 않는다.
+
+`aagal v=2`의 `offer`는 알린 항목, `sub`는 실제 구독, `seed`는 초기 전송에 성공한 항목을 나타낸다. 각각 잔량 계열 1과 전력량 계열 2를 더한 값이다. `seen`은 순정 요청 1과 송신 기회 2를 더한 값이다. `tx`는 차량의 송신 큐가 수락한 데이터 건수다. `txsoc`는 마지막으로 수락한 표본의 잔량을 0.001% 단위로 나타내고, `-1`은 해당 표본이 없다는 뜻이다. 지도 앱의 수신과 화면 표시는 별도로 확인한다.
+
+[AA 센서 상태](../../src/d-native/crates/d-aa/src/gal/mod.rs) · [값과 단위](../../src/d-native/crates/d-aa/src/gal/energy.rs)

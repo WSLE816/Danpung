@@ -4,24 +4,24 @@
 
 pub(super) const DIR_LIST: i32 = 6;
 
-pub(super) struct Writer<'a> {
+pub(crate) struct Writer<'a> {
     buffer: &'a mut [u8],
     start: usize,
 }
 
 impl<'a> Writer<'a> {
-    pub(super) fn new(buffer: &'a mut [u8]) -> Self {
+    pub(crate) fn new(buffer: &'a mut [u8]) -> Self {
         Self {
             start: buffer.len(),
             buffer,
         }
     }
 
-    pub(super) fn finish(self) -> Option<&'a [u8]> {
+    pub(crate) fn finish(self) -> Option<&'a [u8]> {
         self.buffer.get(self.start..)
     }
 
-    pub(super) fn prepend(&mut self, data: &[u8]) -> Option<()> {
+    pub(crate) fn prepend(&mut self, data: &[u8]) -> Option<()> {
         let start = self.start.checked_sub(data.len())?;
         let region = self.buffer.get_mut(start..self.start)?;
         if region.len() != data.len() {
@@ -62,12 +62,12 @@ impl<'a> Writer<'a> {
 
     // The largest field number in the channel-13 schema is 15. Int32 negatives
     // must be sign extended to ten bytes, including -26/-27 and seat cooling.
-    pub(super) fn number(&mut self, field: u8, value: i32) -> Option<()> {
+    pub(crate) fn number(&mut self, field: u8, value: i32) -> Option<()> {
         self.var(value as u64)?;
         self.byte(field << 3)
     }
 
-    pub(super) fn message(
+    pub(crate) fn message(
         &mut self,
         field: u8,
         body: impl FnOnce(&mut Self) -> Option<()>,
@@ -75,10 +75,10 @@ impl<'a> Writer<'a> {
         let end = self.start;
         body(self)?;
         self.var(end.checked_sub(self.start)? as u64)?;
-        self.byte((field << 3) | 2)
+        self.var((u64::from(field) << 3) | 2)
     }
 
-    pub(super) fn bytes(&mut self, field: u8, data: &[u8]) -> Option<()> {
+    pub(crate) fn bytes(&mut self, field: u8, data: &[u8]) -> Option<()> {
         self.message(field, |w| w.prepend(data))
     }
 

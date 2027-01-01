@@ -4,32 +4,29 @@ package kr.danpung;
 import android.os.SystemClock;
 import android.util.Log;
 import java.lang.ref.WeakReference;
+import kr.danpung.dnative.DAaBridge;
 
 /** Observes only the PCM sinks of the wireless receiver whose ping just expired. */
 public final class DanpungAaAudio {
     private DanpungAaAudio() {}
 
-    // V039 and V040 PcmPlayThread::run starts AudioTrack then waits 200 ms
-    // before checking quit. A queued STOP joins that thread before the Java
-    // stop callback. Deleting the player meanwhile attempts a second join.
-    private static final long PCM_START_NS = 200000000L;
     private static final Object LOCK = new Object();
     private static volatile WeakReference<Object[]> ending;
-    private static final int[] playback = new int[2];
-    private static final long[] reader = new long[2];
+    // {slot, playback id, two reader records}. Access only with LOCK held.
+    private static final int[] state = new int[8];
 
     private static void clear() {
         ending = null;
-        reader[0] = reader[1] = 0;
         LOCK.notifyAll();
     }
 
     /** Mode 2 is the stock wireless transport. A new start invalidates the
      * previous observation for that exact receiver, including reused arrays. */
     public static void pingExpired(Object[] sinks, int mode) {
-        if (mode != 2 || sinks == null || sinks.length != 2) return;
+        if (sinks == null) return;
         synchronized (LOCK) {
             if (ending != null && ending.get() == sinks) return;
+            if (DAaBridge.projection(194, state, null, mode, sinks.length) != 1) return;
             clear();
             ending = new WeakReference<Object[]>(sinks);
         }
@@ -47,30 +44,18 @@ public final class DanpungAaAudio {
         return sinks[0] == sink ? 0 : sinks[1] == sink ? 1 : -1;
     }
 
-    public static void playbackStarted(Object sink, int id) {
-        if (ending == null || id < 0) return;
-        synchronized (LOCK) {
-            int i = index(sink);
-            if (i < 0) return;
-            playback[i] = id;
-            reader[i] = Thread.currentThread().getId();
-        }
-    }
-
-    public static void playbackStopped(Object sink, int id) {
+    private static void playback(int op, Object sink, int id) {
         if (ending == null) return;
         synchronized (LOCK) {
-            int i = index(sink);
-            if (i < 0 || playback[i] != id || reader[i] == 0) return;
-            reader[i] = 0;
-            LOCK.notifyAll();
+            state[0] = index(sink);
+            state[1] = id;
+            if (DAaBridge.projection(op, state, null, Thread.currentThread().getId(), 0) == 1)
+                LOCK.notifyAll();
         }
     }
 
-    private static boolean pending(long current) {
-        return (reader[0] != 0 && reader[0] != current)
-                || (reader[1] != 0 && reader[1] != current);
-    }
+    public static void playbackStarted(Object sink, int id) { playback(195, sink, id); }
+    public static void playbackStopped(Object sink, int id) { playback(196, sink, id); }
 
     /** Called by GalReceiver.stop before its synchronized doStop. Do not hold
      * the receiver monitor while awaiting a matching native stop callback.
@@ -78,24 +63,21 @@ public final class DanpungAaAudio {
      * A missing STOP never prevents the stock teardown from running. */
     public static void beforeStop(Object[] sinks) {
         long start;
-        int result = 1;
+        int result = 0;
         synchronized (LOCK) {
             WeakReference<Object[]> session = ending;
             if (session == null || sinks == null || session.get() != sinks) return;
             long current = Thread.currentThread().getId();
-            if (!pending(current)) {
-                clear();
-                return;
-            }
             start = System.nanoTime();
-            while (session == ending && pending(current)) {
-                long left = PCM_START_NS - (System.nanoTime() - start);
-                if (left <= 0) {
-                    result = 2;
+            while (session == ending) {
+                int wait = DAaBridge.projection(197, state, null, current, System.nanoTime() - start);
+                if (wait <= 0) {
+                    if (wait == -2) result = 2;
                     break;
                 }
                 try {
-                    LOCK.wait((left + 999999L) / 1000000L);
+                    result = 1;
+                    LOCK.wait(wait);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     result = 3;
@@ -105,27 +87,24 @@ public final class DanpungAaAudio {
             if (session == ending) clear();
             else result = 4;
         }
-        report("aapcm", result, (System.nanoTime() - start) / 1000000L);
+        if (result != 0) report(0, result, (System.nanoTime() - start) / 1000000L);
     }
 
     /** The original isCalling() must run, even when the phone releases focus. */
     public static void callChecked(int request, long since) {
-        long elapsed = SystemClock.elapsedRealtime() - since;
-        if (elapsed >= 100) report("aafocus", request, elapsed);
+        report(1, request, SystemClock.elapsedRealtime() - since);
     }
 
     /** Time the second OEM query as a whole. Its Bluetooth and modem checks
      * may short circuit, so neither one can be blamed from this duration. */
     public static void priorityChecked(int request, long since) {
-        long elapsed = SystemClock.elapsedRealtime() - since;
-        if (elapsed >= 100) report("aapriority", request, elapsed);
+        report(2, request, SystemClock.elapsedRealtime() - since);
     }
 
-    private static void report(String name, int code, long ms) {
+    private static void report(int kind, int code, long ms) {
         try {
-            // Existing connection log accepts only structured numeric fields.
-            Log.i("DanpungExistingAp", name + " v=1 ev=" + (code >= 1 && code <= 4 ? code : 0)
-                    + " ms=" + Math.min(99999L, Math.max(0L, ms)));
+            String row = DAaBridge.record(111, kind, code, (int)ms, (int)(ms >>> 32));
+            if (row != null) Log.i("DanpungExistingAp", row);
         } catch (Throwable ignored) {
             // Logging is not part of the stock callback contract.
         }

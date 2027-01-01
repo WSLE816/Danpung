@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "toolchain/chain")]
-from build import javac, jdk
+from build import host_library, javac, jdk
 import dalvik_verify as dv
 
 PANEL = ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/CpMusicPanel.java"
@@ -112,7 +112,7 @@ final class DanpungClimate {
     static volatile int healthyTicket;
     static volatile boolean media, deny;
     static volatile String mark = "";
-    static volatile Runnable onMark;
+    static volatile Runnable onMark, onClaimRead;
     static volatile int source = 11;
     static int mediaGeneration(int ticket) { return ticket == healthyTicket && media ? source : 0; }
     static final StringBuffer lines = new StringBuffer();
@@ -120,6 +120,7 @@ final class DanpungClimate {
     static String prop(String key) {
         if ("ro.build.product".equals(key)) return "NEEV.KOR.0000.V040.001.261103";
         if (!"sys.danpung.cpvol".equals(key)) throw new AssertionError(key);
+        if (onClaimRead != null) onClaimRead.run();
         return mark;
     }
     static void setProp(String key, String value) {
@@ -130,6 +131,20 @@ final class DanpungClimate {
 }
 """,
 }
+
+
+def panel_stubs():
+    """표시 이벤트만 모의한다. 세션·재시도 판정은 제품 JNI로 실행한다."""
+    path = "kr/danpung/dnative/DCarPlayBridge.java"
+    bridge = (ROOT / "src/kr-cpclimate/java" / path).read_text(encoding="utf-8")
+    begin = bridge.index("    public static final int DRAIN =")
+    end = bridge.index("\n    }", bridge.index("    public static int panelEvent(", begin)) + 6
+    stub = STUBS[path]
+    return {**STUBS, path: bridge[:begin] + stub[stub.index("    public static final int DRAIN ="):stub.rindex("}")] + bridge[end:]}
+
+
+PANEL_SOURCES = [ROOT / "src/kr-lanes/NativeFiles.java", ROOT / "tests/climate/HostCarPlayRunner.java"]
+PANEL_RUNNER = "kr.danpung.cpc.HostCarPlayRunner"
 
 
 class MusicPanelTest(unittest.TestCase):
@@ -150,15 +165,16 @@ class MusicPanelTest(unittest.TestCase):
             panel = root / "kr/danpung/cpc/CpMusicPanel.java"
             panel.parent.mkdir(parents=True)
             panel.write_text(source, encoding="utf-8")
-            inputs = [panel, ROOT / "tests/core/HostCpMusicPanelTest.java"]
-            for name, text in STUBS.items():
+            inputs = [panel, ROOT / "tests/core/HostCpMusicPanelTest.java", *PANEL_SOURCES]
+            for name, text in panel_stubs().items():
                 f = root / name
                 f.parent.mkdir(parents=True, exist_ok=True)
                 f.write_text(text, encoding="utf-8")
                 inputs.append(f)
             javac(["--release", "7", "-Xlint:-options", "-encoding", "UTF-8",
                             "-d", root, *inputs], check=True, timeout=30)
-            subprocess.run([jdk("java"), "-Xverify:all", "-cp", root, "kr.danpung.cpc.HostCpMusicPanelTest",
+            subprocess.run([jdk("java"), "-Xverify:all", "-Xcheck:jni", "-cp", root, PANEL_RUNNER,
+                            host_library("d-carplay", "DCarPlay"), "kr.danpung.cpc.HostCpMusicPanelTest",
                             *scenario], check=True, timeout=30)
 
     @unittest.skipUnless(os.environ.get("DANPUNG_HISTORY_CHAIN_OUT"), "requires assembled DEXes")

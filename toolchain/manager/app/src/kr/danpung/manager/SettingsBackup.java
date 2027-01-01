@@ -38,16 +38,16 @@ final class SettingsBackup {
         if (k.startsWith("nav.") && k.endsWith(".toml")) return t("필터 ", "Filter ") + k.substring(4, 6);
         String[] keys = {"language","ar_dist_m","ar_speed","ar_low_kmh","ar_low_m","ar_high_kmh","ar_high_m","dist_round",
             "switch_autoplay","aa_seat_c","aa_dpi","aa_buffer","aa_stock_lanes","aa_roundabout","warn_guard","arrival_hold",
-            "tunnel_guide","cp_appearance","media_auto_popup","cp_scale","cp_nav_db","nav_focus","aa_split_cc","aa_split_dpi",
+            "tunnel_guide","cp_appearance","media_auto_popup","knob_focus","cp_scale","cp_nav_db","nav_focus","aa_split_cc","aa_split_dpi",
             "cp_demo","nav.active","cc.layout","cpcc.layout","cc.split","projection_climate"};
         String[] labels = UiText.english() ?
             new String[]{"Language","Near view (m)","Speed link","Low speed (km/h)","Low range (m)","High speed (km/h)","High range (m)","Distance rounding",
                 "Music autoplay","Smart climate threshold (°C)","AA DPI","Audio buffer","AA lanes","Roundabouts","Warning priority","Arrival hold",
-                "Tunnel guidance","Map theme","Track popup","CarPlay scale (%)","Guidance (dB)","Navigation focus","Split climate","Split DPI",
+                "Tunnel guidance","Map theme","Track popup","Map knob focus","CarPlay scale (%)","Guidance (dB)","Navigation focus","Split climate","Split DPI",
                 "Vehicle demo","Active filter","AA climate layout","CarPlay climate layout","AA split","AA climate and CarPlay S2"} :
             new String[]{"언어","근접 거리(m)","속도 연동","저속(km/h)","저속 거리(m)","고속(km/h)","고속 거리(m)","거리 반올림",
                 "음악 자동 재생","스마트 공조 기준(°C)","AA DPI","오디오 버퍼","AA 차선","회전교차로","순정 경고 우선","도착 안내 유지",
-                "터널 보정","지도 테마","곡명 팝업","CarPlay 배율(%)","안내음(dB)","길안내 집중","분할 공조","분할 DPI",
+                "터널 보정","지도 테마","곡명 팝업","지도 노브 포커스","CarPlay 배율(%)","안내음(dB)","길안내 집중","분할 공조","분할 DPI",
                 "차량 데모","적용 필터","AA 공조 배치","CarPlay 공조 배치","AA 분할","AA 공조 및 CarPlay S2"};
         for (int i=0; i<keys.length; i++) if (keys[i].equals(k)) return labels[i];
         if (k.contains(".preset.")) return (k.startsWith("cp") ? "CarPlay" : "AA") + t(" 프리셋 ", " preset ") + k.substring(k.length()-1);

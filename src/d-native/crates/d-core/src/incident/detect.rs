@@ -144,10 +144,10 @@ impl Detector {
             return None;
         }
         match tag {
-            b"DanpungPCM" if (4..=6).contains(&level) => {
+            part if part == b"DanpungPCM" && (4..=6).contains(&level) => {
                 crate::supervisor::Xrun::parse(msg).map(Cause::PcmXrun)
             }
-            b"GalReceiver" if (4..=6).contains(&level) => {
+            part if part == b"GalReceiver" && (4..=6).contains(&level) => {
                 if level >= 5 && msg == super::summary::CODEC {
                     return Some(Cause::AaCodec);
                 }
@@ -159,21 +159,21 @@ impl Detector {
                 }
                 let (series, kind) = match logd::milestone(msg)? {
                     b"play" => (&mut self.play, "play"),
-                    b"decoder" => (&mut self.decoder, "decoder"),
-                    b"config" => (&mut self.config, "config"),
+                    part if part == b"decoder" => (&mut self.decoder, "decoder"),
+                    part if part == b"config" => (&mut self.config, "config"),
                     // A resize also reports a surface. Only the summary counts it.
                     _ => return None,
                 };
                 series.repeated(pid, ms).then_some(Cause::AaVideo(kind))
             }
-            b"DanpungLane" if level == 4 => logd::control_failure(msg).map(|event| {
+            part if part == b"DanpungLane" && level == 4 => logd::control_failure(msg).map(|event| {
                 if event == 13 {
                     Cause::AaGuard
                 } else {
                     Cause::AaController
                 }
             }),
-            b"DanpungClimate" => {
+            part if part == b"DanpungClimate" => {
                 let n = msg.strip_prefix(b"climbridge v=1 side=dcore stage=retry rc=-1 n=")?;
                 if n.is_empty() || n.len() > 10 || !n.iter().all(u8::is_ascii_digit) {
                     return None;
@@ -182,7 +182,7 @@ impl Detector {
                     .repeated(pid, ms)
                     .then_some(Cause::ClimateBridge)
             }
-            b"ActivityManager" if level >= 6 => {
+            part if part == b"ActivityManager" && level >= 6 => {
                 let package = msg
                     .strip_prefix(b"ANR in ")?
                     .split(|b| b.is_ascii_whitespace())
@@ -190,12 +190,12 @@ impl Detector {
                 crate::health::incident_app(std::str::from_utf8(package).ok()?)
                     .map(Cause::NotResponding)
             }
-            b"CarPlayService" => match msg {
-                b"[ CarPlayService ] onScreenStarted()" => {
+            part if part == b"CarPlayService" => match msg {
+                part if part == b"[ CarPlayService ] onScreenStarted()" => {
                     self.cp_off.resume();
                     self.cp_start.repeated(pid, ms).then_some(Cause::CpVideo)
                 }
-                b"[ CarPlayService ] onScreenTimeout()" => Some(Cause::CpTimeout),
+                part if part == b"[ CarPlayService ] onScreenTimeout()" => Some(Cause::CpTimeout),
                 s if s.starts_with(b"[ CarPlayService ] onSessionFailed()") => {
                     Some(Cause::CpFailed)
                 }
@@ -205,7 +205,7 @@ impl Detector {
                 }
                 _ => None,
             },
-            b"CarPlay_" | b"TccCarPlay" => {
+            part if part == b"CarPlay_" || part == b"TccCarPlay" => {
                 if tag == b"TccCarPlay" && super::summary::cp_retry(msg) {
                     return self.cp_audio.repeated(pid, ms).then_some(Cause::CpAudio);
                 }

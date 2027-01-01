@@ -35,6 +35,27 @@ fn round_projection(degrees: i32) -> i32 {
     }
 }
 
+// A DEPEHEV V040 cluster drew the 330 and 120 degree approaches without
+// arrows as type 32. Reuse the agreed projection symbol on that display
+// only. Never change the source geometry, HUD, travel side or an absent exit.
+pub(super) fn project_round(
+    shape: i32,
+    angle: i32,
+    icon: i32,
+    [product, target, onebin]: [Option<&str>; 3],
+) -> bool {
+    let active = |s| matches!(s,
+        Some("" | "depehev_kr" | "/system/onebin/depehev_kr" | "/system/onebin/depehev_kr/"));
+    shape == 32
+        && (1..360).contains(&angle)
+        && angle % 45 != 0
+        && icon != 96
+        && icon == round_projection(angle)
+        && matches!(product, Some("DEPEHEV.KOR.0000.V040.001.261103" | "DEPEHEV.KOR.S5W_M.V040.001.261103"))
+        && active(target)
+        && active(onebin)
+}
+
 struct Turn {
     shape: i32,
     degrees: i32,
@@ -104,7 +125,7 @@ fn turn(
             t(
                 if left_hand { 33 } else { 32 },
                 angle,
-                round_projection(angle),
+                round_projection(angle).checked_add(if left_hand { 96 } else { 0 })?,
             )
         }
         // No generic icon for DM=0. The current turn, its live session and its
@@ -153,13 +174,57 @@ fn turn(
     })
 }
 
+// DiPO's short preview selector handles ordinary types 1..4 and
+// returns 0x40 for unknowns. Keep an actual icon except when the selector
+// flattened a confirmed roundabout into a regular left/right turn.
+fn preview(kind: i32, side: i32, junction: i32, angle: i32, seen: i64, prior: i32) -> i32 {
+    if !matches!(seen, 0 | 1)
+        || !matches!(junction, 0 | 1)
+        || (seen == 1 && !(-360..=360).contains(&angle))
+        || (prior != 64 && !(junction == 1 && matches!((kind, prior), (1, 70) | (2, 67))))
+    {
+        return prior;
+    }
+    let exit = (seen == 1).then_some(angle);
+    // These are preview glyphs, not native low display types. There is
+    // no verified side for a generic on-ramp or change of motorway.
+    match (kind, junction) {
+        (5, 0) => 65,
+        (9 | 51, 0) => 86,
+        (52, 0) => 71,
+        (53, 0) => 66,
+        (19 | 28..=46, 0) => prior,
+        _ => turn(kind, side, junction, exit, 1, false).map_or(prior, |t| t.icon),
+    }
+}
+
+// The preview list has no OEM route scope of its own. Never replace its
+// icon using an uncorrelated maneuver. Main guidance can still see a leg
+// before 0x5202, except after eviction in the same wireless subscription.
+fn approved(stamp: i32, context: i32) -> bool {
+    let owner = context & 7; // none, wireless, isolated host, wired
+    let preview = context & 8 != 0;
+    if context & !15 != 0 || !matches!(owner, 0 | 1 | 3 | 5) || (preview && owner == 0) {
+        return false;
+    }
+    match stamp {
+        0 | 16 => (!preview || owner == 3) && (stamp == 0 || owner != 1),
+        5 => matches!(owner, 0 | 3), // intact, no owner to compare
+        13 => true,                  // present, intact and equal
+        _ => false,
+    }
+}
+
 /// JNI reserves -1 for invalid or unavailable. Bias both signed results.
 /// 73/74 use DM, DR, DS, DU, route state and flags (bit 0 item 11, bit 1 approval).
 /// 74 only fills a missing OEM icon. 73 returns shape:degrees in two 16-bit fields.
 pub(crate) fn decide(op: i32, a: i32, b: i32, c: i32, d: i32, x: i64, y: i64) -> i32 {
     match (op, b, c, d, x, y) {
+        (924, _, 0, 0, 0, 0) => i32::from(approved(a, b)),
+        (894, _, _, _, _, 0..=255) => preview(a, b, c, d, x, y as i32),
         (70, 0, 0, 0, 0, 0) => signed_angle(a).wrapping_add(180),
-        (71, 0 | 1, 0, 0, 0, 0) => angle_sign(a, b == 1).wrapping_add(1),
+        (71, -1, 1, 0, 0, 0) => 3, // stale item 11 (invalid, not straight)
+        (71, 0 | 1, 0 | 1, 0, 0, 0) => angle_sign(a, b == 1).wrapping_add(1),
         (72, 0, 0, 0, 0, 0) => round_projection(a),
         (73 | 74, _, _, _, _, 0..=3) if i32::try_from(x).is_ok() => {
             let exit = (y & 1 != 0).then_some(d);
@@ -185,6 +250,43 @@ pub(crate) fn decide(op: i32, a: i32, b: i32, c: i32, d: i32, x: i64, y: i64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_preview_check_requires_an_intact_matching_stamp() {
+        for ctx in -1..=32 {
+            for stamp in -1..=32 {
+                let accepted = match ctx {
+                    0 | 3 | 11 => matches!(stamp, 0 | 5 | 13 | 16),
+                    1 => matches!(stamp, 0 | 13),
+                    5 => matches!(stamp, 0 | 13 | 16),
+                    9 | 13 => stamp == 13,
+                    _ => false,
+                };
+                assert_eq!(decide(924, stamp, ctx, 0, 0, 0, 0), i32::from(accepted));
+            }
+        }
+        assert_eq!(decide(924, 13, 9, 1, 0, 0, 0), -1);
+    }
+
+    #[test]
+    fn non_cardinal_roundabout_reuses_only_the_confirmed_projection() {
+        let model = [Some("DEPEHEV.KOR.0000.V040.001.261103"), Some("depehev_kr"), Some("")];
+        for (angle, icon) in [(330, 107), (120, 100), (30, 97), (240, 104)] {
+            assert!(project_round(32, angle, icon, model));
+            assert!(!project_round(33, angle, icon, model));
+            assert!(!project_round(32, angle, 65, model));
+            assert!(!project_round(32, angle, icon + 1, model));
+        }
+        for angle in [-30, 0, 15, 45, 90, 135, 180, 270, 315, 360, 390] {
+            assert!(!project_round(32, angle, round_projection(angle), model));
+        }
+        for target in [None, Some("nx4_kr"), Some("depehev_krX")] {
+            assert!(!project_round(32, 330, 107, [model[0], target, model[1]]));
+        }
+        for fw in ["DEPEHEV.KOR.0000.V039.001.260902", "CVEV.KOR.0000.V040.001.261103"] {
+            assert!(!project_round(32, 120, 100, [Some(fw), model[1], model[2]]));
+        }
+    }
 
     fn outputs(dm: i32, dr: i32, ds: i32, du: i32, state: i64, flags: i64) -> (i32, i32) {
         (
@@ -280,9 +382,35 @@ mod tests {
     }
 
     #[test]
+    fn preview_respects_traffic_side_without_replacing_a_supplied_turn() {
+        for side in [0, 1] {
+            for kind in [4, 18, 26] {
+                assert_eq!(decide(894, kind, side, 0, 0, 0, 64), 72 + side);
+            }
+            assert_eq!(decide(894, 8, side, 0, 0, 0, 64), 81 + side);
+            for kind in [1, 2, 6, 7, 28, 29, 31, 46] {
+                for (angle, icon) in [(0,96),(90,99),(-90,105),(-120,104),(-30,107),(180,102)] {
+                    let prior = if kind == 1 { 70 } else if kind == 2 { 67 } else { 64 };
+                    assert_eq!(decide(894, kind, side, 1, angle, 1, prior), icon + side * 96);
+                }
+                assert_eq!(decide(894, kind, side, 1, 0, 0, 64), 64);
+            }
+            assert_eq!(decide(894, 19, side, 1, 0, 0, 64), 102 + side * 96);
+        }
+        for kind in 0..=55 {
+            assert_eq!(decide(894, kind, 0, 0, 0, 0, 114), 114);
+        }
+        for (kind, side, junction, du, seen) in [
+            (8,-1,0,0,0),(50,0,0,-35,1),(7,0,1,361,1),(51,0,1,0,0),
+            (0,0,0,90,1),(19,2,1,0,0),(9,0,0,0,-1),(54,0,0,0,0)] {
+            assert_eq!(decide(894,kind,side,junction,du,seen,64),64);
+        }
+    }
+
+    #[test]
     fn roundabout_and_signed_angles_keep_presence_distinct() {
         assert_eq!(outputs(6, 0, 0, 0, 1, 0), (-1, 65));
-        assert_eq!(outputs(7, 1, 1, 0, 1, 1), (33 << 16, 96));
+        assert_eq!(outputs(7, 1, 1, 0, 1, 1), (33 << 16, 192));
         assert_eq!(outputs(19, 0, 1, 0, 1, 0), ((32 << 16) | 180, 102));
         for (degrees, icon) in [
             (22, 96),
@@ -300,6 +428,9 @@ mod tests {
             assert_eq!(decide(71, angle, 0, 0, 0, 0, 0), 1);
         }
         assert_eq!(decide(71, 0, -1, 0, 0, 0, 0), -1);
+        assert_eq!(decide(71, 0, -1, 1, 0, 0, 0), 3);
+        assert_eq!(decide(71, 315, 1, 1, 0, 0, 0), 0);
+        assert_eq!(decide(71, 315, 0, 1, 0, 0, 0), 1);
         assert_eq!(outputs(0, 0, 0, -120, 1, 7), (-1, -1));
         assert_eq!(outputs(0, 0, 0, -120, i64::MAX, 3), (-1, -1));
     }

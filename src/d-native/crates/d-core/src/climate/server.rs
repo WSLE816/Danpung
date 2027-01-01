@@ -889,6 +889,14 @@ impl Server {
             self.disconnect(fd, Lost::Off, Instant::now());
             return;
         }
+        if call.method.is_write() {
+            let args = &call.args[..usize::from(call.method.argc())];
+            if d_climate_wire::permissions(call.method, args) == 0 {
+                self.drop_confirm(Instant::now());
+                self.finish(dcc4::WHY_REQUEST, 3, Instant::now());
+                return;
+            }
+        }
         if call.method.is_write() && !self.queue.fence.current(role) {
             self.drop_confirm(Instant::now());
             self.finish(dcc4::WHY_EXPIRED, 3, Instant::now());
@@ -1880,6 +1888,8 @@ fn unavailable(reason: &str) -> String {
     format!("seat.backend=none\nseat.driver.reason={reason}\nseat.passenger.reason={reason}\nseat.rear_left.reason={reason}\nseat.rear_right.reason={reason}\n")
 }
 
+// Keep the diagnostic format and bounded stream buffer off the normal command path.
+#[inline(never)]
 fn report(server: &Server, now: Instant) -> String {
     if !platform::climate_switches_on() {
         return unavailable("disabled");
@@ -1894,12 +1904,14 @@ fn report(server: &Server, now: Instant) -> String {
     server.core.seat_report(now, write(CallerRole::Aa), write(CallerRole::Cp))
 }
 
+#[inline(never)]
 fn current_report() -> Option<String> {
     let stream = platform::local_reader(diagnostic_name().as_bytes()).ok()?;
     if !platform::root_peer(&stream) { return None; }
     read_report(stream)
 }
 
+#[inline(never)]
 fn read_report(mut stream: std::os::unix::net::UnixStream) -> Option<String> {
     let mut buf = [0u8; super::REPORT_MAX];
     let mut used = 0usize;
@@ -2516,6 +2528,33 @@ mod seat_tests {
         assert_eq!(s.listener_probe_due, None);
         assert_eq!(s.listener_probe_after, Some(until + Duration::from_secs(3)));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unsupported_selectors_never_enter_the_binder_queue() {
+        let dir = scratch("permission");
+        let mut s = server(&dir);
+        let (bridge, _b) = peer(&mut s, Protocol::Dcb1);
+        s.bridge = Some(bridge);
+        let now = Instant::now();
+        for role in [CallerRole::Aa, CallerRole::Cp] {
+            for call in [
+                Call::new(MethodId::SetVrClimateStatus, &[999, 1, 0]),
+                Call::new(MethodId::SetFrontClimateControl, &[65536 + 24, 1]),
+                Call::new(MethodId::RequestSeatHeaterVentInfo, &[-1; 4]),
+                Call::new(MethodId::RequestHeatingSeatProfileCmd, &[3, 3, 3, 15, 15, 15, 15, 3]),
+            ] {
+                s.issue(role, call, Purpose::Write, now + CALL_TIME);
+                assert!(s.peers[&bridge].output.is_empty());
+                assert!(s.queue.flight.is_none() && s.queue.write_at.is_none());
+            }
+        }
+        assert_eq!(s.tx_seq, 0);
+        s.issue(CallerRole::Cp, Call::new(MethodId::SetVrClimateStatus, &[9, 1, 0]),
+            Purpose::Write, now + CALL_TIME);
+        assert!(!s.peers[&bridge].output.is_empty());
+        assert!(s.queue.flight.is_some());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

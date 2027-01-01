@@ -252,6 +252,7 @@ fn fallback(core: &Path, signals: &mut Signals) -> io::Result<()> {
     }
     Ok(())
 }
+#[inline(never)]
 fn supervise(name: &str, signals: &mut Signals) -> io::Result<()> {
     let core = path("/data/nemesis/apps/danpung/bin/DCore");
     if !core.parent().is_some_and(hooks::checked_dir) || !hooks::regular(&core) {
@@ -338,6 +339,7 @@ fn supervise(name: &str, signals: &mut Signals) -> io::Result<()> {
         signals.park()
     }
 }
+#[inline(never)]
 pub(crate) fn run(name: &str) -> i32 {
     if !matches!(name, "health" | "climate") {
         return 64;

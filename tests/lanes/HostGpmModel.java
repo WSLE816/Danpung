@@ -63,7 +63,7 @@ public final class HostGpmModel {
 
     public void onNextTurn(String road, int side, int event, int angle, int number) {
         if (!DanpungNavBridge.in(this, road, side, event, angle, number)
-                || !DanpungTurn.in(this, road, side, event, angle, number) || event >= 0x20) return;
+                || !DanpungTurn.onGpmTurn(this, road, side, event, angle, number) || event >= 0x20) return;
         mEvent = event;
         mTurnSide = side;
         mRoad = road;

@@ -18,7 +18,7 @@ def check_fresh_settings(test, lines, *, trial_install=False):
         "switch_autoplay": "on", "aa_seat_c": "18", "aa_dpi": "216", "aa_buffer": "normal",
         "aa_stock_lanes": "off", "aa_roundabout": "auto", "warn_guard": "on",
         "arrival_hold": "off", "tunnel_guide": "off", "boot_confirm": "off",
-        "cp_appearance": "auto", "media_auto_popup": "off", "cp_scale": "100",
+        "cp_appearance": "auto", "media_auto_popup": "off", "knob_focus": "off", "cp_scale": "100",
         "cp_dock": "auto", "cp_fps": "60", "cp_nav_db": "0", "cp_demo": "off",
         "music_resume": "off", "nav_focus": "off", "aa_split_cc": "off",
         "aa_split_dpi": "auto", "projection_climate": "on",
@@ -33,7 +33,7 @@ def check_fresh_settings(test, lines, *, trial_install=False):
         test.assertEqual(sep, "=", line)
         test.assertNotIn(key, settings, "duplicate settings row: " + key)
         settings[key] = value
-    test.assertEqual(len(settings), 30)
+    test.assertEqual(len(settings), 31)
     test.assertDictEqual(settings, expected)
     return settings
 
@@ -68,11 +68,13 @@ class CarPlayModes(unittest.TestCase):
     def test_cp35_dcarplay_trampoline_fallback(self):
         rows = read_dpjni_table(self.elf, "libDCarPlay.so")
         self.assertEqual(Counter(desc.rsplit("/", 1)[-1] for desc, _, _ in rows),
-                         {"DCarPlayBridge;": 23, "DIap2Bridge;": 3}, "후보 JNI 2프로세스 등록표")
+                         {"DCarPlayBridge;": 25, "DIap2Bridge;": 3}, "후보 JNI 2프로세스 등록표")
         self.assertCountEqual(rows, JNI_ROWS["libDCarPlay.so"])
         for method, expected in (("nativePrimaryTbt", "(IIIIIIIII)I"),
                                  ("nativeVehicle", "(IIII[IJJ)I"),
-                                 ("nativeClimateFrame", "(I[I[BJ)I")):
+                                 ("nativeClimateFrame", "(I[I[BJ)I"),
+                                 ("nativeVehicleFrame", "(I[BII[IJ)I"),
+                                 ("nativeOpackView", "(I[I[B)[B")):
             self.assertEqual([(c, sig) for c, name, sig in rows if name == method],
                              [("Lkr/danpung/dnative/DCarPlayBridge;", expected)], method)
         from tests.core.carplay_mode_replay import replay_fallback

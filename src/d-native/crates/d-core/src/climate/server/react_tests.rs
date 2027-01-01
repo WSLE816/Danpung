@@ -957,7 +957,8 @@ fn frequent_callbacks_do_not_multiply_car_reads() {
         println!("SIM temperature callback every {every} ms, no phone: unit read {} times in 9 s", hidden.len());
         assert!(hidden.windows(2).all(|t| t[1] - t[0] >= 100), "{hidden:?}");
         assert!((last..=last + 100 + 10 * COST).contains(hidden.last().unwrap()), "{hidden:?}");
-        let (shown, last, phone) = turn("burst-shown", &[(CP, 400)], every, steps);
+        let (shown, shown_last, phone) = turn("burst-shown", &[(CP, 400)], every, steps);
+        assert_eq!(last, shown_last);
         println!("SIM temperature callback every {every} ms, CP reads: unit read {} times in 9 s", shown.len());
         assert!(shown.len() <= 90 + 10 + 4, "{shown:?}");
         let end = 2 * (18 + (steps as i32 - 1) % 9);

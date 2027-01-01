@@ -15,15 +15,15 @@ pub(super) fn observe(line: &Ln) -> Option<B> {
 // Exact, parameter-free V039/V040 signatures only. Never copy a source substring.
 pub(crate) fn milestone(msg: &[u8]) -> Option<&'static [u8]> {
     Some(match msg {
-        b"[VideoSink]handleSetup()" => b"setup",
-        b"[VideoSink]setSurface()" => b"surface",
-        b"[VideoSink]handleCodecConfig()" => b"config",
-        b"[GalMediaCodec] GalMediaCodec() - start name:video/avc,type=1,encoder=0" => b"decoder",
-        b"[VideoSink]playbackStart()" => b"play",
-        b"[VideoSink]playbackStop()" => b"stop",
-        b"[VideoSink]shutdown()" => b"shutdown",
-        b"[VideoSink]setVideoFocus() focusMode=1" => b"focus1",
-        b"[VideoSink]setVideoFocus() focusMode=2" => b"focus2",
+        part if part == b"[VideoSink]handleSetup()" => b"setup",
+        part if part == b"[VideoSink]setSurface()" => b"surface",
+        part if part == b"[VideoSink]handleCodecConfig()" => b"config",
+        part if part == b"[GalMediaCodec] GalMediaCodec() - start name:video/avc,type=1,encoder=0" => b"decoder",
+        part if part == b"[VideoSink]playbackStart()" => b"play",
+        part if part == b"[VideoSink]playbackStop()" => b"stop",
+        part if part == b"[VideoSink]shutdown()" => b"shutdown",
+        part if part == b"[VideoSink]setVideoFocus() focusMode=1" => b"focus1",
+        part if part == b"[VideoSink]setVideoFocus() focusMode=2" => b"focus2",
         _ => return None,
     })
 }

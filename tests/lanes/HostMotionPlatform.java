@@ -3,6 +3,7 @@ package kr.danpung.dnative;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import kr.danpung.HostTunnelDistanceTest;
 
@@ -43,9 +44,15 @@ public final class HostMotionPlatform extends DLanesBridge.Platform {
 
     public static void main(String[] args) throws Exception {
         if (args.length != 3) throw new IllegalArgumentException("library private-root package");
-        DLanesBridge.resetForTest(new HostMotionPlatform(args[0], new File(args[1]), args[2]));
-        if (!DLanesBridge.hotEnabledForTest()) throw new AssertionError(DLanesBridge.state());
+        // The host and each Dalvik probe start in a fresh process. Only the two
+        // probe classes travel in this DEX. Exercise the app's own hot-path gate.
+        Field platform = DLanesBridge.class.getDeclaredField("platform");
+        platform.setAccessible(true);
+        platform.set(null, new HostMotionPlatform(args[0], new File(args[1]), args[2]));
+        Method enabled = DLanesBridge.class.getDeclaredMethod("enabled", Boolean.TYPE);
+        enabled.setAccessible(true);
+        if (!Boolean.TRUE.equals(enabled.invoke(null, true))) throw new AssertionError(DLanesBridge.state());
         HostTunnelDistanceTest.main(new String[0]);
-        if (!DLanesBridge.hotEnabledForTest()) throw new AssertionError(DLanesBridge.state());
+        if (!Boolean.TRUE.equals(enabled.invoke(null, true))) throw new AssertionError(DLanesBridge.state());
     }
 }

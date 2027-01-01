@@ -24,13 +24,16 @@ def keystore(path):
         subprocess.run([jdk("keytool"), "-genkeypair", "-keystore", path, "-storetype", "PKCS12", "-storepass", "changeit",
                         "-alias", alias, "-keyalg", "EC", "-groupname", "secp256r1", "-dname", f"CN=Danpung test {alias}", *options],
                        check=True, capture_output=True, timeout=120)
-    make("ca", "-ext", "bc:c", "-validity", "3650")
+    # 호스트와 게스트의 시각 보정으로 발급 직후 정상 인증서가 미래가 되지 않게 한다.
+    # 만료 및 미래 인증서 시험에는 아래의 명시적인 날짜를 유지한다.
+    valid = ("-startdate", "-1d", "-validity", "3650")
+    make("ca", "-ext", "bc:c", *valid)
     signed = ("-signer", "ca")
-    make("good", *signed, "-validity", "3650", "-ext", SAN)
-    make("wrong", *signed, "-validity", "3650", "-ext", "san=dns:other.example,dns:github.com.other.example")
+    make("good", *signed, *valid, "-ext", SAN)
+    make("wrong", *signed, *valid, "-ext", "san=dns:other.example,dns:github.com.other.example")
     make("old", *signed, "-startdate", "2015/01/01 00:00:00", "-validity", "365", "-ext", SAN)
     make("future", *signed, "-startdate", "+1y", "-validity", "365", "-ext", SAN)
-    make("rogue", "-validity", "3650", "-ext", SAN)
+    make("rogue", *valid, "-ext", SAN)
 
 
 class ManagerUpdateTest(unittest.TestCase):
@@ -48,7 +51,9 @@ class ManagerUpdateTest(unittest.TestCase):
         """kitkat이면 PC의 Java 대신 차량처럼 다시 시도하는 클라이언트로 접속한다."""
         work = self.temp / f"{case}-{kitkat}"
         work.mkdir()
-        result = subprocess.run([jdk("java"), f"-Dkitkat={str(kitkat).lower()}", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-cp",
+        # PID namespaces can share /tmp and collide on hsperfdata. Keep
+        # diagnostic chatter out of this driver's exact stdout contract.
+        result = subprocess.run([jdk("java"), "-XX:-UsePerfData", f"-Dkitkat={str(kitkat).lower()}", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-cp",
                                  str(self.classes), "kr.danpung.manager.ManagerUpdateTest", case, str(work), str(self.keys), *map(str, args)],
                                 capture_output=True, encoding="utf-8", errors="replace", timeout=300)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -106,7 +111,14 @@ class ManagerUpdateTest(unittest.TestCase):
         # DCore는 설치를 받을 때 같은 여유에 패키지 크기의 네 배와 1 MiB를 더 요구한다. 앱의 UpdateStore.install()과 같아야 한다.
         fill = (core / "ctl/update.rs").read_text(encoding="utf-8")
         self.assertIn(f"const MARGIN_MIB: i64 = {margin.group(1)};", fill)
-        self.assertIn("MARGIN_MIB + (left as i64 * 4 >> 20) + 1", fill)
+        # Include the comparison itself and the separate reservation when
+        # LivePatch output remains on this partition.
+        formula = " ".join(fill.split())
+        self.assertIn("let more = if kept { OUTPUTS_MIB - MARGIN_MIB } else { 0 };", formula)
+        self.assertIn("if state::free_mib() < MARGIN_MIB + ((left as i64 * 4) >> 20) + 1 + more {", formula)
+        self.assertIn("const OUTPUTS_MIB: i64 = 112;", formula)
+        app = (MANAGER / "UpdateStore.java").read_text(encoding="utf-8")
+        self.assertIn("static long install(long size) { return 4 * size + 1024 * 1024; }", " ".join(app.split()))
 
     def test_published_archive(self):
         vault = os.environ.get("DANPUNG_PRIVATE")

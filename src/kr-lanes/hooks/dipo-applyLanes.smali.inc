@@ -1,4 +1,4 @@
-    invoke-static {v2, v10, v11, v12, v13}, Lkr/danpung/DanpungLane;->cp([B[I[I[I[I)V
+    invoke-static {v2, v10, v11, v12, v13}, Lkr/danpung/DanpungLane;->packCarPlayLanes([B[I[I[I[I)V
 
     const/4 v3, -0x1
 
@@ -19,10 +19,15 @@
     :danpung_cpdiag_gate_done
     invoke-static {v14, v3}, Lkr/danpung/DanpungCpInput;->frameBytes([BI)V
 
+    invoke-static {v6, v10, v0, v3}, Lkr/danpung/DanpungCpLaneSet;->allowApply(Ljava/lang/Object;[ILjava/lang/Object;I)Z
+
+    move-result v3
+
+    if-eqz v3, :danpung_drop_cp
+
     if-nez v2, :danpung_go_cp
 
-    invoke-static {}, Lkr/danpung/DanpungCpLaneSet;->applyAborted()V
-
+    :danpung_drop_cp
     return-void
 
     :danpung_go_cp

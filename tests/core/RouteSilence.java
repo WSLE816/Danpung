@@ -149,7 +149,12 @@ public class RouteSilence {
         Message(){this(1,1,8,1);}
         Message(int target,int id,int type,int v){items=new Item[]{new Item(0,5,target),new Item(id,type,v)};}
         Message(Item... items){this.items=items;}
-        public Message getItemGroup(){return this;}
+        Runnable onRead;
+        public Message getItemGroup(){
+            Runnable hook=onRead;onRead=null;
+            if(hook!=null)hook.run();
+            return this;
+        }
         public int getItemCnt(){return items.length;}
         public Item getObjItem(int i){return items[i];}
     }
@@ -728,15 +733,6 @@ public class RouteSilence {
             throw new AssertionError("guidanceMeters reflect failed: " + e);
         }
     }
-    static void resetCpStandardForTest() {
-        try {
-            Method m = DanpungCpStandard.class.getDeclaredMethod("resetForTest");
-            m.setAccessible(true);
-            m.invoke(null);
-        } catch (Exception e) {
-            throw new AssertionError("DanpungCpStandard.resetForTest failed: " + e);
-        }
-    }
     static ManeuverState addLeg(Output out, int compId, int idx, int dm, int meters) {
         Integer cKey = Integer.valueOf(compId);
         LinkedHashMap<Integer, Object> inner = out.Am.get(cKey);
@@ -751,9 +747,22 @@ public class RouteSilence {
         DanpungCpStandard.rawLeg(m, meters);
         return m;
     }
+    /** Simulate one table slot being replaced while DiPO draws the same dispatch. */
+    static void replaceAfterRead(Output out, int compId, int idx, int reads, Object replacement) {
+        LinkedHashMap<Integer,Object> table = new LinkedHashMap<Integer,Object>() {
+            int left = reads;
+            @Override public Object get(Object key) {
+                Object result = super.get(key);
+                if (Integer.valueOf(idx).equals(key) && --left == 0) put(idx, replacement);
+                return result;
+            }
+        };
+        table.putAll(out.Am.get(compId));
+        out.Am.put(compId, table);
+    }
     static RouteState anchorIndex0Only(int compId) {
         beginSubscribedOnly();
-        resetCpStandardForTest();
+        kr.danpung.test.RuntimeFixture.resetCpDistances();
         Integer cKey = Integer.valueOf(compId);
         addLeg(s.ah, compId, 0, 2, 49);
         RouteState r = new RouteState();
@@ -798,7 +807,7 @@ public class RouteSilence {
 
         // 1. Naver Map CP1 exact sequence (0 -> 0->3 shift without item 10 + 15s 1 Hz updates, 0 refresh spam).
         beginSubscribedOnly();
-        resetCpStandardForTest();
+        kr.danpung.test.RuntimeFixture.resetCpDistances();
         addLeg(s.ah, 5, 0, 2, 49);
         addLeg(s.ah, 5, 1, 2, 21);
         addLeg(s.ah, 5, 2, 2, 135);
@@ -866,7 +875,7 @@ public class RouteSilence {
 
         // 2. Mid-route direct join at index=3 rejected + <=1 refresh across 25s + forward 3->4 recovery.
         beginSubscribedOnly();
-        resetCpStandardForTest();
+        kr.danpung.test.RuntimeFixture.resetCpDistances();
         addLeg(s.ah, 5, 3, 2, 49);
         RouteState r2 = new RouteState();
         r2.aR = 1; r2.bd = new int[]{3}; r2.bb = ""; r2.ba = 0; r2.aX = 3100;
@@ -905,7 +914,7 @@ public class RouteSilence {
 
         // 3. Fresh item 11 display string without item 10 vs stale route.bb + explicit aR=2 Arrived.
         beginSubscribedOnly();
-        resetCpStandardForTest();
+        kr.danpung.test.RuntimeFixture.resetCpDistances();
         LinkedHashMap<Integer, Object> am3 = new LinkedHashMap<Integer, Object>();
         ManeuverState mDisp = new ManeuverState(); mDisp.DK = 0; mDisp.DM = 2;
         am3.put(Integer.valueOf(0), mDisp);
@@ -939,7 +948,7 @@ public class RouteSilence {
 
         // Explicit item 1 == 2 (aR == 2 Arrived) without item 10 -> returns arrival icon, starts == 0.
         beginSubscribedOnly();
-        resetCpStandardForTest();
+        kr.danpung.test.RuntimeFixture.resetCpDistances();
         LinkedHashMap<Integer, Object> amArr = new LinkedHashMap<Integer, Object>();
         ManeuverState mArr = new ManeuverState(); mArr.DK = 0; mArr.DM = 12;
         amArr.put(Integer.valueOf(0), mArr);
@@ -1033,7 +1042,7 @@ public class RouteSilence {
 
         for (long delta : new long[]{1L, 500L}) {
             beginSubscribedOnly();
-            resetCpStandardForTest();
+            kr.danpung.test.RuntimeFixture.resetCpDistances();
             addLeg(s.ah, 5, 0, 2, 49);
             RouteState rPre = new RouteState();
             rPre.aR = 1; rPre.bd = new int[]{0}; rPre.bb = ""; rPre.ba = 0; rPre.aX = 3100;
@@ -1055,7 +1064,7 @@ public class RouteSilence {
     static int lastBar = -1;
     static RouteState initBoundaryRoute(int legMeters) {
         beginSubscribedOnly();
-        resetCpStandardForTest();
+        kr.danpung.test.RuntimeFixture.resetCpDistances();
         lastBar = -1;
         RouteState r = new RouteState();
         r.bb = ""; r.ba = 0; r.bc = 0; r.aR = 1;
@@ -1495,7 +1504,7 @@ public class RouteSilence {
         if (wired) {
             OwnerRegressionSuite.reset(false);
             DanpungCpTurn.sessionCreated();
-            resetCpStandardForTest();
+            kr.danpung.test.RuntimeFixture.resetCpDistances();
             Bridge.sUsb = true;
             DanpungProjectionOwner.created(OwnerRegressionSuite.cp);
             DanpungProjectionOwner.started(OwnerRegressionSuite.cp, 0);
@@ -1505,7 +1514,7 @@ public class RouteSilence {
             q = new Handler(); s = new Sender(); c = s.ah.Ak; ms = 20000; advance(0);
         } else {
             beginSubscribedOnly();
-            resetCpStandardForTest();
+            kr.danpung.test.RuntimeFixture.resetCpDistances();
             ms = 20000; advance(0);
         }
         RouteState r = new RouteState();
@@ -2329,8 +2338,12 @@ public class RouteSilence {
 
     static void heldTurnWatchdog() {
         final RouteState r = startHeldTurn();
+        check(!DanpungProjectionOwner.routeTokenValid(s.ah,Long.valueOf(DanpungProjectionOwner.current.generation)),
+                "wireless subscription admitted a wired token with the same generation");
         final Message explicit = new Message(new Item(0, 5, 1), new Item(1, 8, 1), new Item(7, 6, 3000));
         final Message tripOnly = new Message(new Item(0, 5, 1), new Item(7, 6, 3000));
+        Message foreign=new Message(new Item(0,5,2),new Item(1,8,1),new Item(7,6,3000));
+        check(!DanpungCpTurn.routeKeepalive(s.ah,foreign),"different component kept a held turn alive");
         for (Message invalid : new Message[]{
                 new Message(new Item(1, 8, 1), new Item(10, 8, 0)),
                 new Message(new Item(7, 6, 3000), new Item(1, 8, 2)),
@@ -2468,6 +2481,19 @@ public class RouteSilence {
         expectDistance(errors, "P1-C exact", distUpdate(r, 80, "80", 2, false), 67, null, 80);
         expectDistance(errors, "P1-C list", distUpdate(r, -1, null, -1, false), 67, null, 80);
         expectDistance(errors, "P1-C bogus km", distUpdate(r, -1, "9", 0, false), 0, null, 0);
+
+        // Same USB owner, same output and component. Replace only the input
+        // queue. The old maneuver is still reachable from the OEM table.
+        r=initDistanceFixture(true);
+        approvedDetail(7,2,80);
+        Object previous=DanpungProjectionOwner.routeToken(s.ah);
+        q=new Handler();
+        int stale=approvedSnapshot(r,indexedSnapshot(1,7,80));
+        checkCollect(errors,stale==0&&!DanpungProjectionOwner.routeTokenValid(s.ah,previous),
+                "previous wired handler supplied icon="+stale);
+        approvedDetail(7,2,80);
+        int fresh=approvedSnapshot(r,indexedSnapshot(1,7,80));
+        checkCollect(errors,fresh==67,"replacement wired handler supplied icon="+fresh);
 
         r = initDistanceFixture(true);
         SwitchCluster cluster = new SwitchCluster();
@@ -3086,13 +3112,7 @@ public class RouteSilence {
 
     static void mixedLaneDistance(List<String> errors, boolean wired, String label, boolean validHide, Item... lane) {
         RouteState r = strictLaneRightTurn(wired);
-        try {
-            Method reset = DanpungCpLaneSet.class.getDeclaredMethod("resetForTest");
-            reset.setAccessible(true);
-            reset.invoke(null);
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError(e);
-        }
+        kr.danpung.test.RuntimeFixture.resetCpLanes();
         // Each six-byte TLV contains length, id and value in network order: status=1, angle=0.
         byte[] oneLane = {0, 6, 0, 1, 0, 1, 0, 6, 0, 2, 0, 0};
         Message group = new Message(new Item(1, new byte[]{0}), new Item(2, oneLane));
@@ -4169,6 +4189,22 @@ public class RouteSilence {
     // DISABLE / Stop / nS, then the terminal 0x5201 on the route queue.
     // Neither the release nor a transport Stop by itself proves arrival.
     private static void relinquishedOwner() throws Exception {
+        // The controller can disappear after the first ownership check, while
+        // the receiver is reading the OEM object. Nothing may renew that ticket.
+        for(int i=0;i<3;i++){
+            begin();
+            final int change=i;
+            Message packet=new Message();
+            packet.onRead=new Runnable(){public void run(){
+                if(change==1)s.ar=Mode.Accessory;
+                if(change==2)s.ac=new Binder();
+            }};
+            input(packet);
+            check(packet.onRead==null,"route packet was not sampled");
+            check(DanpungProjectionOwner.routeApproved(s.ah,packet)==(i==0),
+                  "route ownership changed during packet read "+i);
+            DanpungProjectionOwner.clearRouteMessageToken(s.ah,packet);
+        }
         android.content.Context app = new android.content.Context();
         access(Class.forName("kr.danpung.DanpungTrapBar"), "application").set(null, app);
         for (int scenario = 0; scenario < 18; scenario++) {

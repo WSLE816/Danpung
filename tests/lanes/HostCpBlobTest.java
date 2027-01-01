@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
+import kr.danpung.dnative.DLanesProbe;
+
 import static kr.danpung.DanpungCpLaneSet.*;
 import java.io.ByteArrayOutputStream;
 import java.security.MessageDigest;
@@ -277,7 +279,7 @@ public final class HostCpBlobTest {
     }
 
     private static void nativeContract() {
-        int[] scratch = DLanesBridge.cpLaneBuffer();
+        int[] scratch = DLanesProbe.cpLaneBuffer();
         byte[] input = record(2, 2, 0, -90, 2);
         if (scratch == null || scratch.length != 18
                 || DLanesBridge.cpLaneRecord(input, scratch) != 0
@@ -298,19 +300,21 @@ public final class HostCpBlobTest {
     public static void main(String[] args) throws Exception {
         HostLaneLibrary library = new HostLaneLibrary(args[0]);
         library.enable(false);
-        if (DLanesBridge.cpLaneBuffer() != null) throw new AssertionError("fuse");
+        if (DLanesProbe.cpLaneBuffer() != null) throw new AssertionError("fuse");
         int[] data = new int[32];
         Arrays.fill(data, 99);
         int rejected = DanpungCpLaneSet.parse(new Group(new Item[]{
                 new Item(2, 11, new byte[]{0,5,0,2,0})}), data, new int[8]);
         if (rejected != WHY_READ || data[0] != 99) throw new AssertionError("no row without DLanes");
         compareOriginal = true;
-        String expected = diagnostic();
         String old = new HostCpBlobTest().replay();
         if (!EXPECTED.equals(old)) throw new AssertionError("Java " + old);
         library.expect(false);
-        compareOriginal = false;
         library.enable(true);
+        // The old parser above still executes with the native encoder off.
+        // Both diagnostic rows use the actual file/incident logging gate.
+        String expected = diagnostic();
+        compareOriginal = false;
         nativeContract();
         if (!expected.equals(diagnostic())) throw new AssertionError("diagnostic fields");
         String actual = new HostCpBlobTest().replay();

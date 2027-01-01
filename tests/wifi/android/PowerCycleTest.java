@@ -119,8 +119,76 @@ public final class PowerCycleTest {
         DanpungExistingAp.detach(service);
     }
 
+    private void powerAtRead() {
+        rt.setReady(1, 9, rt.now, rt.now + 3000);
+        ApLease initial = ExistingApClient.current();
+        Runnable change = new Runnable() { public void run() { stop(); resume(); } };
+        rt.duringRead = change;
+        check(ExistingApClient.peekLease() == null, "power changed inside passive read");
+        ExistingApClient.pollOnce();
+        check(ExistingApClient.current() != null && !ExistingApClient.current(initial),
+                "old work after same network re-authenticated");
+        ApLease active = ExistingApClient.current();
+        rt.now += 1000;
+        rt.setReady(1, 9, rt.now, rt.now + 3000);
+        check(ExistingApClient.current(active), "continued renewal");
+        rt.duringRead = new Runnable() { public void run() { stop(); } };
+        check(ExistingApClient.state() == ExistingApClient.STATE_UNAVAILABLE, "parked inside state read");
+        resume();
+        ExistingApClient.pollOnce();
+        active = ExistingApClient.current();
+        rt.setStock(1, 10);
+        rt.setReady(1, 9, rt.now, rt.now + 3000);
+        check(!ExistingApClient.current(active), "withdrawal then same network");
+        active = ExistingApClient.current();
+        rt.now += 3001;
+        rt.setReady(1, 9, rt.now, rt.now + 3000);
+        check(!ExistingApClient.current(active), "same parameters after expiry gap");
+        DanpungExistingAp.detach(service);
+    }
+
+    private static void setting(String key, String value) {
+        try {
+            File f = new File(PROPS,key);
+            if (value == null) Files.deleteIfExists(f.toPath());
+            else Files.write(f.toPath(), value.getBytes("US-ASCII"));
+        } catch (Exception e) { throw new AssertionError(e); }
+    }
+    private static void expectRail(int op, int value) {
+        int actual = WirelessPolicy.decide(916,op,0,0,0,0,0);
+        if (actual != value) throw new AssertionError("PP rail "+op+" expected="+value+" got="+actual);
+        checks++;
+    }
+    private static void rails() {
+        String keep="persist.danpung.switch.keep", stop="sys.danpung.cp.stopping";
+        String log="persist.danpung.log", old="persist.danpung.lane.log";
+        for (String name : new String[]{keep,stop,log,old})
+            if (new File(PROPS,name).exists()) throw new AssertionError("fresh property directory required");
+        try {
+            expectRail(0,1);
+            expectRail(1,0);
+            expectRail(2,0);
+            setting(keep,"0"); setting(stop,"1"); setting(old,"1");
+            expectRail(0,0);
+            expectRail(1,1);
+            expectRail(2,1);
+            setting(log,"0");
+            expectRail(2,0);
+            setting(log,"1");
+            expectRail(2,1);
+            setting(log,"?"); setting(keep,"?"); setting(stop,"11");
+            expectRail(2,0);
+            expectRail(0,-1);
+            expectRail(1,0);
+            expectRail(3,-1);
+        } finally {
+            setting(keep,null); setting(stop,null); setting(log,null); setting(old,null);
+        }
+    }
+
     public static void main(String[] args) {
         if (!PROPS.isDirectory() || !WirelessPolicy.available()) throw new AssertionError("native host policy required");
+        rails();
         for (int role = 1; role <= 4; role++) {
             if (args.length > 0 && Integer.parseInt(args[0]) != role) continue;
             for (int when = 0; when < 3; when++) {
@@ -128,6 +196,7 @@ public final class PowerCycleTest {
                 new PowerCycleTest(role).pending(when);
             }
             new PowerCycleTest(role).lease();
+            new PowerCycleTest(role).powerAtRead();
         }
         if (!failures.isEmpty()) throw new AssertionError(failures.toString());
         System.out.println("PowerCycleTest checks=" + checks + " passed");

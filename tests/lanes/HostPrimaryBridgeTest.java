@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.dnative;
 
+import kr.danpung.test.RuntimeFixture;
+
 import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -28,7 +30,7 @@ public final class HostPrimaryBridgeTest {
         public Ack(int type, int status) throws Exception {
             this.symbol = type;
             this.status = status;
-            DAaBridge.resetForTest(this);
+            RuntimeFixture.bridge(DAaBridge.class, this);
             for (String flag : new String[]{"loaded", "bound", "active"}) field(DAaBridge.class, flag, true);
         }
         @Override int primary(int type, int side, int direction, int distance, int a5, int a6, int unit, int bar, int error) {
@@ -38,7 +40,7 @@ public final class HostPrimaryBridgeTest {
             }
             return 1;
         }
-        public void reset() { DAaBridge.resetForTest(new DAaBridge.Platform()); }
+        public void reset() { RuntimeFixture.bridge(DAaBridge.class, new DAaBridge.Platform()); }
     }
 
     static void exercise(Class<?> cls, File control, boolean cp) throws Exception {
@@ -46,8 +48,8 @@ public final class HostPrimaryBridgeTest {
         DCarPlayBridge.Platform car = new DCarPlayBridge.Platform();
         aa.control = control;
         car.control = control;
-        DAaBridge.resetForTest(aa);
-        DCarPlayBridge.resetForTest(car);
+        RuntimeFixture.bridge(DAaBridge.class, aa);
+        RuntimeFixture.bridge(DCarPlayBridge.class, car);
         String name = cls.getSimpleName();
         Method guard = cls.getDeclaredMethod("canSubmitPrimaryTbt");
         guard.setAccessible(true);

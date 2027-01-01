@@ -81,6 +81,31 @@ def _smali_method_block(class_smali, method_sig):
         pos = idx + len(marker)
 
 
+def _projection_queries(dex, method, dv):
+    """Read op from the actual first argument register of each AA status query."""
+    if method is None or not method.code_off:
+        return []
+    ref = ("Lkr/danpung/usbexisting/WirelessPolicy;", "decide", "(IIIIIJJ)I")
+    count = struct.unpack_from("<I", dex.data, method.code_off + 12)[0]
+    code = struct.unpack_from(f"<{count}H", dex.data, method.code_off + 16)
+    ops = []
+    for pc, kind, called in dv._iter_method_ops(dex, method.code_off)[1]:
+        if called != ref:
+            continue
+        # Nine argument words force invoke-static/range. Only the zero
+        # constants for later arguments may separate const/16 from the call.
+        if kind != "static" or code[pc] != 0x0977:
+            return []
+        first = code[pc+2]
+        end = pc
+        while end > 0 and code[end-1] & 255 == 0x12 and first < code[end-1] >> 8 <= first+8:
+            end -= 1
+        if end < 2 or code[end-2] != (first << 8 | 0x13):
+            return []
+        ops.append(code[end-1])
+    return ops
+
+
 def _verify_gpm_stale_bypass_in_dex(dex_bytes, label, failures, require_aaver=False):
     if str(ROOT / "toolchain/chain") not in sys.path:
         sys.path.insert(0, str(ROOT / "toolchain/chain"))
@@ -96,7 +121,40 @@ def _verify_gpm_stale_bypass_in_dex(dex_bytes, label, failures, require_aaver=Fa
     cfv_sig = ("connectionForVersion", "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/Object;")
     cfv_m = methods.get(cfv_sig)
     idle_sig = ("isConfirmedIdleForStaleBypass", "(Ljava/lang/Object;)Z")
+    policy = "Lkr/danpung/usbexisting/WirelessPolicy;"
+    native = ("projection", "(Ljava/lang/Object;Z)Z")
+    shared = native in methods
+    if shared:
+        idle_sig = native
     idle_m = methods.get(idle_sig)
+
+    def requires(method, ref, opcode):
+        # Check the call and the concrete operation number in this method,
+        # not constants present somewhere in the DEX string pool.
+        if method and method.code_off:
+            calls = dv._iter_method_ops(dex, method.code_off)[1]
+            n = struct.unpack_from("<I", dex.data, method.code_off + 12)[0]
+            units = struct.unpack_from(f"<{n}H", dex.data, method.code_off + 16)
+            pc = 0
+            while pc < n:
+                op = units[pc] & 255
+                if op == 0x13 and units[pc+1] == opcode:
+                    if any(pos > pc and target == ref for pos, _, target in calls):
+                        return
+                width = dv._INSN_WIDTH[op]
+                if not width or op == 0 and units[pc] != 0:
+                    break
+                pc += width
+        failures.append(f"{label}: missing policy call {opcode} to {ref[1]} in {getattr(method, 'name', '?')}")
+
+    if shared:
+        requires(idle_m, (policy, "decide", "(IIIIIJJ)I"), 860)
+        requires(cfv_m, (policy, "decide", "(IIIIIJJ)I"), 723)
+        link = methods.get(("versionLink", "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Object;)Z"))
+        if _projection_queries(dex, link, dv) != [871]:
+            failures.append(f"{label}: versionLink must require GPM idle and peer evidence (871)")
+        if require_aaver:
+            requires(methods.get(("aaverLog", "(IZI)V")), (policy, "line", "(I[I)Ljava/lang/String;"), 36)
 
     if conn_m is None:
         failures.append(f"{label}: missing DanpungExistingAp.connection")
@@ -166,7 +224,7 @@ def _verify_gpm_stale_bypass_in_dex(dex_bytes, label, failures, require_aaver=Fa
                 f"{label}: isConfirmedIdleForStaleBypass uses ordering branch opcode 0x{branch_op:02x} instead of ==0/!=0"
             )
 
-    if require_aaver and not any("aaver v=1" in s for s in dex.strings):
+    if require_aaver and not shared and not any("aaver v=1" in s for s in dex.strings):
         failures.append(f"{label}: DanpungExistingAp missing aaver v=1 telemetry string")
 
 
@@ -222,35 +280,33 @@ def _verify_cold_boot_first_frame_in_dex(test, dex_bytes):
 
     act_m = dex.classes[ac_cls].methods.get(("onActivated", "(Ljava/lang/Object;I)V"))
     test.assertIsNotNone(act_m, "Missing AutoCarPlay.onActivated")
-    off = act_m.code_off
-    count = struct.unpack_from("<I", dex.data, off + 12)[0]
-    units = struct.unpack_from(f"<{count}H", dex.data, off + 16)
-    has_const_36 = any(
-        (units[pc] & 0xFF) == 0x13 and pc + 1 < count and units[pc + 1] == 36
-        for pc in range(count)
-    )
-    test.assertTrue(has_const_36, "AutoCarPlay.onActivated must initialize firstFrameChecks = 36 (0x24)")
-
-    run_m = dex.classes[ac_cls].methods.get(("runEnter", "(Ljava/lang/Object;J)V"))
-    test.assertIsNotNone(run_m, "Missing AutoCarPlay.runEnter")
-    retry_m = dex.classes[ac_cls].methods.get(("runFirstFrameRetry", "(Ljava/lang/Object;J)V"))
-    test.assertIsNotNone(retry_m, "Missing AutoCarPlay.runFirstFrameRetry")
-    for m_label, m_obj in (("runEnter", run_m), ("runFirstFrameRetry", retry_m)):
-        m_off = m_obj.code_off
-        m_count = struct.unpack_from("<I", dex.data, m_off + 12)[0]
-        m_units = struct.unpack_from(f"<{m_count}H", dex.data, m_off + 16)
-        sput_checks = 0
+    def calls(method):
+        return [ref for _, _, ref in dv._iter_method_ops(dex, method.code_off)[1]]
+    def writes(method):
+        off = method.code_off
+        count = struct.unpack_from("<I", dex.data, off + 12)[0]
+        units = struct.unpack_from(f"<{count}H", dex.data, off + 16)
         pc = 0
-        while pc < m_count:
-            op = m_units[pc] & 0xFF
-            if op == 0x67 and pc + 1 < m_count:
-                if dex.field_ids[m_units[pc + 1]] == (ac_cls, "firstFrameChecks", "I"):
-                    sput_checks += 1
+        while pc < count:
+            op = units[pc] & 0xff
+            if op == 0x67 and dex.field_ids[units[pc+1]] == (ac_cls, "frameTicket", "I"):
+                return True
             pc += dv._INSN_WIDTH[op]
-        test.assertGreaterEqual(
-            sput_checks, 2,
-            f"AutoCarPlay.{m_label} must retry both initial and confirmation null ScreenSample reads",
-        )
+        return False
+    ac = dex.classes[ac_cls].methods
+    enter = ("runEnter", "(Ljava/lang/Object;JZ)V")
+    wait = ("waitForFrame", "(Lcom/ev6/cpwl/DanpungProjectionOwner$AutoCarPlayOps;Ljava/lang/Object;JII)V")
+    task = dex.classes["Lcom/ev6/cpwl/DanpungProjectionOwner$AutoCarPlayTask;"].methods[("run","()V")]
+    test.assertIn((ac_cls,*enter), calls(task))
+    test.assertEqual(calls(ac[enter]).count((ac_cls,*wait)), 2,
+                     "both initial and confirmation reads must reserve the same ticket")
+    test.assertEqual(sum(ref[1]=="video" for ref in calls(ac[enter])), 2)
+    test.assertIn("postDelayed", [ref[1] for ref in calls(ac[wait])])
+    decide = ("Lkr/danpung/usbexisting/WirelessPolicy;", "decide", "(IIIIIJJ)I")
+    for method in (act_m, ac[enter], ac[wait]):
+        test.assertIn(decide, calls(method))
+        test.assertTrue(writes(method))
+    test.assertTrue(writes(ac[("onScreenInterrupted","()V")]))
 
 
 # V040 can rename the stock method. Identify the caller by its owner, type
@@ -262,12 +318,137 @@ _AP_TARGET = {
 }
 
 
+def _verify_phone_rearm(test, dex, dv, arm):
+    """The initial request and the accepted-remote path share one confirmed tail."""
+    owner = arm[0]
+    off = dex.classes[owner].methods["publish", "(JZ)V"].code_off
+    calls = dv._iter_method_ops(dex, off)[1]
+    sent, = [p for p, _, ref in calls if ref[1] == "requestWLDeviceConnectStatusUpdate"]
+    remote, = [p for p, _, ref in calls if ref[:2] == (owner, "queryCpConnectedAddress") and p < sent]
+    confirm, = [p for p, _, ref in calls if ref[:2] == (owner, "confirmStart")]
+    rearm, = [p for p, _, ref in calls if ref == arm]
+    test.assertTrue(remote < sent < confirm < rearm)
+    count = struct.unpack_from("<I", dex.data, off + 12)[0]
+    code = struct.unpack_from(f"<{count}H", dex.data, off + 16)
+
+    def signed(n, width):
+        return n - (1 << width) if n >> (width - 1) else n
+
+    # Normal control flow only. A Binder exception must not prove success.
+    edges = {}
+    pc = 0
+    while pc < count:
+        op = code[pc] & 255
+        test.assertNotIn(op, (0x2b, 0x2c), "inspect new switch in publish")
+        width = dv._INSN_WIDTH[op]
+        test.assertGreater(width, 0)
+        if op in (0x0e, 0x27):
+            dest = ()  # return-void / throw
+        elif op == 0x28:
+            dest = (pc + signed(code[pc] >> 8, 8),)
+        elif op in (0x29, 0x2a):
+            offset = code[pc + 1] if op == 0x29 else code[pc + 1] | code[pc + 2] << 16
+            dest = (pc + signed(offset, 16 if op == 0x29 else 32),)
+        elif 0x32 <= op <= 0x3d:
+            dest = (pc + width, pc + signed(code[pc + 1], 16))
+        else:
+            dest = (pc + width,)
+        edges[pc] = dest
+        pc += width
+    test.assertTrue(all(p in edges for targets in edges.values() for p in targets))
+
+    def reaches(start, goal, exclude=None):
+        work, seen = [start], {exclude}
+        while work:
+            at = work.pop()
+            if at not in seen:
+                if at == goal:
+                    return True
+                seen.add(at)
+                work.extend(edges[at])
+        return False
+
+    for entry, blocked in ((remote, sent), (sent, remote)):
+        test.assertTrue(reaches(0, entry, blocked), "missing publication path")
+        test.assertTrue(reaches(entry, confirm, blocked), "publication lost its confirmation")
+    test.assertFalse(reaches(0, rearm, confirm), "unconfirmed rearm")
+    result, = edges[confirm]
+    test.assertEqual(code[result] & 255, 0x0a)  # move-result
+    branch, = edges[result]
+    test.assertIn(code[branch] & 255, (0x38, 0x39))  # if-eqz / if-nez
+    test.assertEqual(code[result] >> 8, code[branch] >> 8)
+    yes, no = edges[branch] if code[branch] & 255 == 0x38 else reversed(edges[branch])
+    test.assertTrue(reaches(yes, rearm))
+    test.assertFalse(reaches(no, rearm), "failed confirmation rearmed phone services")
+    # Both sides of the logging branch must reach the same subscription call.
+    work, seen = [yes], set()
+    while work:
+        at = work.pop()
+        if at not in seen and at != rearm:
+            seen.add(at)
+            test.assertTrue(edges[at] and reaches(at, rearm), "success can skip subscriptions")
+            work.extend(edges[at])
+
+
+def _verify_queued_timer(test, dex, dv):
+    # V039 ah and V040 ad have different names. Identify the remover
+    # by its actual call to Handler.removeMessages, not by spelling.
+    service = "Lcom/daudio/app/phoneprojection/wireless/service/WirelessPhoneProjectionService;"
+    marker = ("Lkr/danpung/usbexisting/DanpungPendingSwitch;", "queued",
+              "(Ljava/lang/Object;Landroid/os/Message;)V")
+    copy = ("Landroid/os/Message;", "copyFrom", "(Landroid/os/Message;)V")
+    owner = dex.classes[service]
+    checked = 0
+    for method in owner.methods.values():
+        if method.proto_desc != "(Landroid/os/Message;J)V" or not method.code_off:
+            continue
+        off = method.code_off
+        calls = dv._iter_method_ops(dex, off)[1]
+        hooks = [p for p, kind, ref in calls if ref == marker and kind == "static"]
+        if not hooks:
+            continue
+        test.assertEqual(len(hooks), 1)
+        hook = hooks[0]
+        copies = [p for p, _, ref in calls if ref == copy]
+        test.assertEqual(len(copies), 1)
+        sent = [p for p, _, ref in calls if ref[1] in ("sendMessage", "sendMessageDelayed")]
+        test.assertEqual(len(sent), 2)
+        removals = []
+        for pc, _, (cls, name, sig) in calls:
+            if cls == service and sig == "(I)V":
+                remove = owner.methods[name, sig]
+                if any(ref[1:] == ("removeMessages", "(I)V") for _, _, ref in
+                       dv._iter_method_ops(dex, remove.code_off)[1]):
+                    removals.append(pc)
+        test.assertEqual(len(removals), 1)
+        test.assertTrue(copies[0] < removals[0] < hook < min(sent),
+                        "PP must bind the queued copy after removing older messages and before scheduling")
+        registers, args = struct.unpack_from("<2H", dex.data, off)
+        size = struct.unpack_from("<I", dex.data, off + 12)[0]
+        insns = struct.unpack_from(f"<{size}H", dex.data, off + 16)
+        test.assertEqual((insns[hook] & 255, insns[hook] >> 12), (0x71, 2))
+        test.assertEqual(insns[hook+2] & 15, registers - args)
+        message = (insns[hook+2] >> 4) & 15
+        test.assertEqual(message, insns[copies[0]+2] & 15)
+        for pos in sent:
+            test.assertEqual(message, (insns[pos+2] >> 4) & 15)
+        checked += 1
+    test.assertEqual(checked, 1)
+
+
 def _verify_existing_ap_race_in_dex(test, dex_bytes, app_label):
     if str(ROOT / "toolchain/chain") not in sys.path:
         sys.path.insert(0, str(ROOT / "toolchain/chain"))
     import dalvik_verify as dv
 
     dex = verified_image(dex_bytes)
+    if app_label == "PhoneProjection":
+        _verify_queued_timer(test, dex, dv)
+    elif app_label == "HKMC_DiPO":
+        owner = dex.classes["Lcom/ev6/cpwl/DanpungProjectionOwner;"]
+        method = owner.methods.get(("isAaProjectionActive", "()Z"))
+        test.assertEqual(_projection_queries(dex, method, dv), [767, 767],
+                         "DiPO must read AA-active on both status paths, independently of GPM idle")
     cls_desc = "Lkr/danpung/usbexisting/DanpungExistingAp;"
     test.assertIn(cls_desc, dex.classes, f"{app_label}: missing DanpungExistingAp")
     state_ref = ("Lkr/danpung/usbexisting/ExistingApClient;", "state", "()I")
@@ -293,6 +474,31 @@ def _verify_existing_ap_race_in_dex(test, dex_bytes, app_label):
             continue
         test.assertIsNotNone(m, f"{app_label}: missing DanpungExistingAp.{name}{sig}")
         calls = dv._iter_method_ops(dex, m.code_off)[1]
+        # The three hooks share a recheck, but only in DEXes that actually
+        # reach it. Walk this exact chain, never count unreachable helpers.
+        def targets(method):
+            return [r for _, _, r in dv._iter_method_ops(dex, method.code_off)[1]]
+
+        ap = dex.classes[cls_desc].methods
+        wait = ("waitForAp", "(Lkr/danpung/usbexisting/DanpungExistingAp$ServiceBinding;I)Z")
+        if wait in ap:
+            if name != "iap2Send":
+                route = ("requestAp", "(I)Z")
+                test.assertEqual(targets(m).count((cls_desc, *route)), 1, (app_label, name))
+                m = ap[route]
+            source = targets(m)
+            test.assertEqual(source.count((cls_desc, *wait)), 1)
+            test.assertLess(source.index(state_ref), source.index((cls_desc, *wait)))
+            locked = ap[wait]
+            test.assertTrue(locked.access_flags & (0x20 | 0x20000), "missing AP state monitor")
+            wake = cls_desc[:-1] + "$PendingWake;"
+            protected = targets(locked)
+            steps = [(wake, "step", "(IJ)Z"), state_ref, (wake, "valid", "(Ljava/lang/Object;JJ)Z"), sig_ref]
+            positions = [protected.index(x) for x in steps]
+            test.assertEqual(positions, sorted(positions), (app_label, name, "AP recheck order"))
+            calls = [*calls, *dv._iter_method_ops(dex, locked.code_off)[1]]
+            if name != "iap2Send":
+                calls.extend(dv._iter_method_ops(dex, m.code_off)[1])
         n_state = sum(1 for _, _, r in calls if r == state_ref)
         n_sig = sum(1 for _, _, r in calls if r == sig_ref)
         test.assertGreaterEqual(n_state, min_state, f"{app_label}: {name} must re-check ExistingApClient.state() inside lock")
@@ -413,9 +619,6 @@ class CpLifecycleHistory(unittest.TestCase):
             " static boolean mediaFocus(int role,long now){return false;} }"
         )
         stubs["com/ev6/cpwl/OwnerRegressionSuite.java"] = owner.TEST_MAIN_JAVA
-        stubs["android/content/Context.java"] = stubs["android/content/Context.java"].replace(
-            "public void startActivity(Intent intent) { }", """public final List<Intent> openedApps=new ArrayList<Intent>();
-            public void startActivity(Intent intent) { openedApps.add(intent); }""")
         key = "com/tcc/iap2/IIap2Service.java"
         stubs[key] = stubs[key].replace("boolean Iap2SvcNowPlayingStart();", """boolean Iap2SvcNowPlayingStart();
             default boolean Iap2SvcTelephonyStartCallState(){return false;}
@@ -432,8 +635,12 @@ class CpLifecycleHistory(unittest.TestCase):
                        check=True, timeout=90)
 
     def java(self, *args):
-        return subprocess.check_output([jdk("java"), "-cp", self.out, "com.ev6.cpwl.CpLifecycleHistory",
-                                        *args], text=True, timeout=30).strip()
+        # Parallel workers have private PID namespaces but share /tmp. Two
+        # HotSpot VMs can otherwise lock the same hsperfdata/<pid> and write
+        # a warning into the protocol on stdout. Keep exact output assertions.
+        return subprocess.check_output([jdk("java"), "-XX:-UsePerfData", "-cp", self.out,
+                                        "com.ev6.cpwl.CpLifecycleHistory", *args],
+                                       text=True, timeout=30).strip()
 
     def build(self, test):
         out = self.out / (test + (".exe" if os.name == "nt" else ""))
@@ -544,8 +751,10 @@ class CpLifecycleHistory(unittest.TestCase):
 
         if not verified_candidate:
             owner_src = (ROOT / "src/kr-projection-owner/DanpungProjectionOwner.java").read_text(encoding="utf-8")
-            self.assertIn("FIRST_FRAME_MAX_CHECKS=36;", owner_src)
-            self.assertIn("firstFrameChecks=FIRST_FRAME_MAX_CHECKS;", owner_src)
+            self.assertIn("frameTicket=WirelessPolicy.decide(763,0,0,0,0,0,0);", owner_src)
+            self.assertEqual(owner_src.count("waitForFrame(o,svc,gen,facts,"), 2)
+            self.assertIn("const FRAME_BUDGET: i32 = 36;",
+                          (ROOT / "src/d-native/crates/d-wireless/src/cp_screen.rs").read_text(encoding="utf-8"))
             self.assertIn("Thread.yield();", owner_src)
 
     def test_f01_first_frame_retry_vehicle_interrupt_and_ownership_guard(self):
@@ -568,7 +777,7 @@ class CpLifecycleHistory(unittest.TestCase):
             dex = verified_image(dex_bytes)
             ac_cls = "Lcom/ev6/cpwl/DanpungProjectionOwner$AutoCarPlay;"
             self.assertIn(ac_cls, dex.classes)
-            self.assertIn(("runFirstFrameRetry", "(Ljava/lang/Object;J)V"), dex.classes[ac_cls].methods)
+            self.assertIn(("runEnter", "(Ljava/lang/Object;JZ)V"), dex.classes[ac_cls].methods)
             self.assertIn(("onScreenInterrupted", "()V"), dex.classes[ac_cls].methods)
 
         if archive and Path(archive).is_file():
@@ -594,7 +803,7 @@ class CpLifecycleHistory(unittest.TestCase):
             owner_src = (ROOT / "src/kr-projection-owner/DanpungProjectionOwner.java").read_text(encoding="utf-8")
             # It can share a declaration with the next stage.
             self.assertRegex(owner_src, r"(?m)^\s*static\s+final\s+int\s+STAGE_FIRST_FRAME_RETRY\s*=\s*5\s*[,;]")
-            self.assertIn("static void runFirstFrameRetry(", owner_src)
+            self.assertIn("AutoCarPlay.runEnter(service,gen,stage==AutoCarPlay.STAGE_FIRST_FRAME_RETRY);", owner_src)
             self.assertIn("AutoCarPlay.onScreenInterrupted();", owner_src)
 
     def test_f05_existing_ap_ready_race_wakeup(self):
@@ -688,7 +897,15 @@ class CpLifecycleHistory(unittest.TestCase):
             ap_src = (ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java").read_text(
                 encoding="utf-8"
             )
-            self.assertGreaterEqual(ap_src.count("int after=ExistingApClient.state();"), 3)
+            for role, entry in ((2, "ppTurnOn"), (4, "dipoOwn")):
+                self.assertIn(f"boolean {entry}(){{return requestAp({role});}}", ap_src)
+            for name in ("requestAp", "iap2Send"):
+                body = ap_src.split("boolean " + name + "(", 1)[1].split("\n    }", 1)[0]
+                self.assertLess(body.index("ExistingApClient.state()"), body.index("return waitForAp(b,"))
+            locked = ap_src.split("synchronized boolean waitForAp(", 1)[1].split("\n    }", 1)[0]
+            positions = [locked.index(word) for word in (
+                "wake.step(1,", "ExistingApClient.state()", "wake.valid(", "signalPending()")]
+            self.assertEqual(positions, sorted(positions))
 
     def test_f05_existing_ap_service_swap_generation_isolation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -810,7 +1027,14 @@ import static com.ev6.cpwl.OwnerRegressionSuite.*;
 public final class U1CallStateTest {
     static final class TrackingIap2 implements com.tcc.iap2.IIap2Service {
         int callState, callUpdates, nowPlaying;
-        public boolean Iap2SvcTelephonyStartCallState() { callState++; return true; }
+        int lose;
+        public boolean Iap2SvcTelephonyStartCallState() {
+            callState++;
+            if (lose == 1) Bridge.sUsb = true;
+            if (lose == 2) DanpungProjectionOwner.current = null;
+            if (lose == 3) Bridge.sIap2 = new TrackingIap2();
+            return true;
+        }
         public boolean Iap2SvcTelephonyStartUpdates() { callUpdates++; return true; }
         public boolean Iap2SvcNowPlayingStart() { nowPlaying++; return true; }
     }
@@ -846,6 +1070,57 @@ public final class U1CallStateTest {
         }
     }
     public static void main(String[] args) {
+        // The first Binder call can replace the service or retire its owner.
+        String stale = "";
+        for (int lose = 1; lose <= 3; ++lose) {
+            reset(false);
+            TrackingIap2 old = new TrackingIap2();
+            old.lose = lose;
+            Bridge.sIap2 = old;
+            Bridge.sSession = true;
+            Bridge.sAddr = A;
+            publishSession(A, IDA);
+            advance(500L);
+            check(old.callState == 1, "did not enter Binder " + lose);
+            if (old.callUpdates != 0) stale += " " + lose;
+            if (lose == 3) {
+                TrackingIap2 replacement = (TrackingIap2) Bridge.sIap2;
+                advance(1000L);
+                check(replacement.callState == 1 && replacement.callUpdates == 1,
+                        "new Binder must receive both subscriptions exactly once");
+                check(old.callUpdates == 0, "retry used replaced Binder");
+            }
+        }
+        check(stale.isEmpty(), "retired phone subscribed to updates after state" + stale);
+        // Both branches of publish must subscribe once after confirmation.
+        // Include remote acceptance with a lost reply and the retry after a
+        // refusal. A repeated tap must never post duplicate subscriptions.
+        for (boolean accepted : new boolean[]{false, true}) {
+            reset(true);
+            TrackingIap2 listener = new TrackingIap2();
+            Bridge.sIap2 = listener;
+            Bridge.sSession = true;
+            Bridge.sAddr = A;
+            startUnactivated(A, IDA);
+            pp.failNextStatus3 = true;
+            pp.acceptBeforeFailStatus3 = accepted;
+            dipo.active = true;
+            DanpungProjectionOwner.status(cp, 1);
+            drain();
+            advance(500L);
+            check(!owner().status3Confirmed() && pp.status3Calls == 1, "missing uncertain publish");
+            check(listener.callState == 0 && listener.callUpdates == 0 && listener.nowPlaying == 0,
+                    "unconfirmed publication armed phone services");
+            DanpungProjectionOwner.actions.connectPP(1, A, IDA, 1);
+            drain();
+            check(owner().status3Confirmed() && pp.status3Calls == (accepted ? 1 : 2)
+                    && pp.readyCalls == 1 && countEvent("A/0=3") == 1, "confirmation branch " + accepted);
+            DanpungProjectionOwner.actions.connectPP(1, A, IDA, 1);
+            drain();
+            advance(500L);
+            check(listener.callState == 1 && listener.callUpdates == 1 && listener.nowPlaying == 1,
+                    "subscription after reconciliation " + accepted);
+        }
         // 1. Wireless comp=4 -> comp=5 callIdentified(0) re-arms CallState, CallUpdates, and NowPlaying.
         reset(false);
         TrackingIap2 iap2 = new TrackingIap2();
@@ -939,7 +1214,26 @@ public final class U1CallStateTest {
                 "Legacy mid-loop e/q.s(I)V call must be removed from e/d.a",
             )
             owner_cls = "Lcom/ev6/cpwl/DanpungProjectionOwner;"
-            self.assertIn(("rearmClientPhoneServices", "()V"), dex.classes[owner_cls].methods)
+            # The generation-bound CP rearm replaced the no-argument helper.
+            # Verify both entry paths and the actual resubscription worker.
+            watch = owner_cls[:-1] + "$PhoneWatch;"
+
+            def references(owner, name, proto):
+                method = dex.classes[owner].methods[(name, proto)]
+                self.assertGreater(method.code_off, 0)
+                return [ref for _, _, ref in dv._iter_method_ops(dex, method.code_off)[1]]
+
+            arm = (owner_cls, "armPhoneServices", "(J)V")
+            self.assertIn(arm, references(owner_cls, "callIdentified", "(I)V"))
+            _verify_phone_rearm(self, dex, dv, arm)
+            armed = references(*arm)
+            self.assertIn(("Lkr/danpung/usbexisting/WirelessPolicy;", "decide", "(IIIIIJJ)I"), armed)
+            self.assertEqual(armed.count((watch, "post", "(III)V")), 2)
+            self.assertIn(("Landroid/os/Handler;", "postDelayed", "(Ljava/lang/Runnable;J)Z"),
+                          references(watch, "post", "(III)V"))
+            run = references(watch, "run", "()V")
+            self.assertIn((owner_cls, "subscribe", "(Ljava/lang/Object;Ljava/lang/String;)I"), run)
+            self.assertGreaterEqual(run.count((watch, "result", "(IILjava/lang/Object;)I")), 2)
 
         if archive and Path(archive).is_file():
             with zipfile.ZipFile(archive) as outer:
@@ -1059,7 +1353,10 @@ public final class U2MediaSkipTest {
                     "-d", str(work),
                     str(sp),
                     str(ROOT / "tests/lanes/stubs/android/os/FileObserver.java"),
+                    str(ROOT / "src/kr-lanes/NativeFiles.java"),
+                    str(ROOT / "src/kr-lanes/DLanesBridge.java"),
                     str(ROOT / "src/kr-lanes/DanpungLog.java"),
+                    str(ROOT / "src/kr-lanes/DanpungSnapshot.java"),
                     str(ROOT / "src/kr-lanes/DanpungMediaPopup.java"),
                     str(src),
                 ],
@@ -1124,10 +1421,14 @@ public final class CallCrossIsolationTest {
         final ArrayList<String> log = new ArrayList<String>();
         String target = "";
 
+        Runnable afterSelect;
         public void a(String number, String id) {
             target = id;
             numbers.put(id, number);
             log.add("a:" + id + ":" + number);
+            Runnable next = afterSelect;
+            afterSelect = null;
+            if (next != null) next.run();
         }
         public void m(String name) {
             names.put(target, name);
@@ -1213,7 +1514,30 @@ public final class CallCrossIsolationTest {
         DanpungProjectionOwner.onCpCallStateNoti(h4, "010-1111", "A", 6, 1, "A", 0x04);
         check(h4.log.isEmpty(), "resetCallStateCache clears live call cache across session end");
 
-        System.out.println("p1_1_call_cross_isolation=ok cases=7");
+        // Ending A may immediately select B in the stock handler. Do not write A's direction to B.
+        CrossHandler paired = new CrossHandler();
+        DanpungProjectionOwner.onCpCallStateNoti(paired, "1", "held", 5, 0, "B", 31);
+        DanpungProjectionOwner.onCpCallStateNoti(paired, "2", "live", 4, 1, "A", 31);
+        paired.log.clear();
+        DanpungProjectionOwner.onCpCallStateNoti(paired, null, null, 6, 1, "A", 28);
+        boolean endOk = !paired.log.contains("d:B:1");
+        // The stock selector can synchronously publish a different call or clear the session.
+        final CrossHandler nested = new CrossHandler();
+        nested.afterSelect = new Runnable() {
+            public void run() {
+                DanpungProjectionOwner.onCpCallStateNoti(nested, "2", "second", 5, 0, "B", 31);
+            }
+        };
+        DanpungProjectionOwner.onCpCallStateNoti(nested, "1", "first", 4, 1, "A", 31);
+        boolean nestedOk = "first".equals(nested.names.get("A")) && "second".equals(nested.names.get("B"))
+                && Integer.valueOf(4).equals(nested.calls.get("A")) && Integer.valueOf(5).equals(nested.calls.get("B"));
+        CrossHandler closed = new CrossHandler();
+        closed.afterSelect = new Runnable() {
+            public void run() { DanpungProjectionOwner.resetCallStateCache(); }
+        };
+        DanpungProjectionOwner.onCpCallStateNoti(closed, "1", "late", 4, 1, "A", 31);
+        check(endOk && nestedOk && closed.log.size()==1, "end="+paired.log+" nested="+nested.log+" reset="+closed.log);
+        System.out.println("p1_1_call_cross_isolation=ok cases=10");
     }
 }
 """
@@ -1233,7 +1557,7 @@ public final class CallCrossIsolationTest {
                 text=True,
                 timeout=30,
             ).strip()
-            self.assertIn("p1_1_call_cross_isolation=ok cases=7", out)
+            self.assertIn("p1_1_call_cross_isolation=ok cases=10", out)
 
         archive = os.getenv("DANPUNG_CP_TEST_ARCHIVE")
         chain_env = os.getenv("DANPUNG_HISTORY_CHAIN_OUT")
@@ -1343,7 +1667,10 @@ public final class P21MediaPopupGuardTest {
                     "-d", str(work),
                     str(sp),
                     str(ROOT / "tests/lanes/stubs/android/os/FileObserver.java"),
+                    str(ROOT / "src/kr-lanes/NativeFiles.java"),
+                    str(ROOT / "src/kr-lanes/DLanesBridge.java"),
                     str(ROOT / "src/kr-lanes/DanpungLog.java"),
+                    str(ROOT / "src/kr-lanes/DanpungSnapshot.java"),
                     str(ROOT / "src/kr-lanes/DanpungMediaPopup.java"),
                     str(src),
                 ],
@@ -1368,9 +1695,19 @@ public final class P21MediaPopupGuardTest {
             mp_cls = "Lkr/danpung/DanpungMediaPopup;"
             self.assertIn(mp_cls, dex.classes)
             self.assertIn(("mediaState", "[I"), dex.classes[mp_cls].fields)
-            self.assertIn(("step", "(IIJJ)I"), dex.classes[mp_cls].methods)
+            import dalvik_verify as dv
             policy = "Lkr/danpung/usbexisting/WirelessPolicy;"
-            self.assertIn(("nativeEvaluate", "(IIII[IJJ)J"), dex.classes[policy].methods)
+            # Check both the title handler and the exact delegate in the restored DEX.
+            def calls(cls, name, proto):
+                body = dex.classes[cls].methods[(name, proto)]
+                return [ref for _, _, ref in dv._iter_method_ops(dex, body.code_off)[1]]
+
+            step = "(IIIIJJ)I"
+            signature = "(IIII[IJJ)J"
+            self.assertIn((mp_cls, "step", step), calls(mp_cls, "onTitle", "(ILjava/lang/String;IIIJJ)I"))
+            self.assertIn((policy, "evaluate", signature), calls(mp_cls, "step", step))
+            self.assertIn((policy, "nativeEvaluate", signature), calls(policy, "evaluate", signature))
+            self.assertTrue(dex.classes[policy].methods[("nativeEvaluate", signature)].access_flags & 0x100)
 
         if archive and Path(archive).is_file():
             with zipfile.ZipFile(archive) as outer:
@@ -1417,7 +1754,7 @@ public final class P21MediaPopupGuardTest {
             import dalvik_verify as dv
             dex = verified_image(dex_bytes)
             ac_cls = "Lcom/ev6/cpwl/DanpungProjectionOwner$AutoCarPlay;"
-            m = dex.classes[ac_cls].methods.get(("runEnter", "(Ljava/lang/Object;J)V"))
+            m = dex.classes[ac_cls].methods.get(("runEnter", "(Ljava/lang/Object;JZ)V"))
             self.assertIsNotNone(m)
             calls = dv._iter_method_ops(dex, m.code_off)[1]
             owner_gen_calls = [pc for pc, _, r in calls if r == ("Lcom/ev6/cpwl/DanpungProjectionOwner$AutoCarPlay;", "ownerGeneration", "()J")]
@@ -1444,7 +1781,8 @@ public final class P21MediaPopupGuardTest {
 
         if not verified_candidate:
             owner_src = (ROOT / "src/kr-projection-owner/DanpungProjectionOwner.java").read_text(encoding="utf-8")
-            self.assertIn("if(wireless&&(ownerGen<0||ownerGeneration()!=ownerGen))return;", owner_src)
+            self.assertIn("decide(763,1,frameTicket,facts,0,ownerGeneration(),ownerGen)", owner_src)
+            self.assertIn("decide(763,3,frameTicket,facts,mode,ownerGeneration(),ownerGen)", owner_src)
 
     def test_f05_existing_ap_iap2_full_queue_bounded_retry(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2573,6 +2911,12 @@ public final class AaVersionStaleSelectedPeerTest {
             with zipfile.ZipFile(archive) as outer:
                 inner_bytes = outer.read("packages/danpung.zip")
             with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
+                libs = [n for n in inner.namelist() if n.startswith("files/lib/") and n.endswith("/libDWireless.so")]
+                pins = json.loads((ROOT / "packaging/binary-pins.json").read_bytes())
+                if len(libs) != 1 or hashlib.sha256(inner.read(libs[0])).hexdigest() != pins["d-native/libDWireless.so"]:
+                    failures.append("CP16 wireless native policy differs from the tested build")
+                elif b"aaver v=1|seq ev compat state why" not in inner.read(libs[0]):
+                    failures.append("CP16 missing deployed version trace schema")
                 for label, dex_bytes in native_outputs(archive, inner, "HKMC_GPM"):
                     verify_gpm_r4_dex(dex_bytes, label)
                 verified_candidate = True
@@ -2599,9 +2943,10 @@ public final class AaVersionStaleSelectedPeerTest {
             ap_src = (ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java").read_text(
                 encoding="utf-8"
             )
-            if "aaver v=1" not in ap_src or "aaverLogEnabled()" not in ap_src:
-                failures.append("DanpungExistingAp.java missing aaver v=1 or its log switch")
-            for req in ("connectionForVersion", "isConfirmedIdleForStaleBypass"):
+            renderer = (ROOT / "src/d-native/crates/d-wireless/src/owner_log.rs").read_text(encoding="utf-8")
+            if "aaver v=1|seq ev compat state why" not in renderer or "aaverLogEnabled()" not in ap_src:
+                failures.append("missing Rust aaver v=1 schema or its log switch")
+            for req in ("connectionForVersion", "projection(explorer,true)", "WirelessPolicy.line(36,"):
                 if req not in ap_src:
                     failures.append(f"DanpungExistingAp.java missing {req}")
 
@@ -2970,8 +3315,9 @@ public final class AaVersionReselectionAndDelayedCleanupTest {
             if ap_cls not in dex.classes:
                 failures.append(f"{label}: missing DanpungExistingAp")
                 return
+            _verify_gpm_stale_bypass_in_dex(dex_bytes, label, failures)
             ap_names = {m[0] for m in dex.classes[ap_cls].methods}
-            for req in ("isConfirmedIdleForStaleBypass", "canCleanupFailedVersionLocked"):
+            for req in ("canCleanupFailedVersionLocked",):
                 if req not in ap_names:
                     failures.append(f"{label}: DanpungExistingAp missing {req}")
 
@@ -2997,7 +3343,7 @@ public final class AaVersionReselectionAndDelayedCleanupTest {
             ap_src = (ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java").read_text(
                 encoding="utf-8"
             )
-            for req in ("isConfirmedIdleForStaleBypass", "canCleanupFailedVersionLocked"):
+            for req in ("projection(explorer,true)", "canCleanupFailedVersionLocked", "versionLink("):
                 if req not in ap_src:
                     failures.append(f"DanpungExistingAp.java missing {req}")
 
@@ -3154,9 +3500,7 @@ public final class DipoNegativeAndNullManagerFailClosedTest {
                     checkExpect(errs, test, ex, 0, 0);
                     break;
                 case 6:
-                    if (ex.disconnects != 0 || (ex.sends == 0 && ex.other != 0) || ex.sends > 1) {
-                        errs.add("test6 unexpected sends=" + ex.sends + " cleanup=" + ex.disconnects + " wrong=" + ex.other);
-                    }
+                    checkExpect(errs, test, ex, 0, 0);
                     break;
                 case 7:
                     checkExpect(errs, test, ex, 0, 1);
@@ -3168,9 +3512,7 @@ public final class DipoNegativeAndNullManagerFailClosedTest {
                     checkExpect(errs, test, ex, 1, 0);
                     break;
                 case 10:
-                    if (ex.sends != 1 || ex.disconnects > 1) {
-                        errs.add("test10 unexpected sends=" + ex.sends + " cleanup=" + ex.disconnects + " wrong=" + ex.other);
-                    }
+                    checkExpect(errs, test, ex, 1, 0);
                     break;
                 default:
                     errs.add("unexpected test " + test);
@@ -3300,15 +3642,14 @@ public final class DipoNegativeAndNullManagerFailClosedTest {
             ap_src = (ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/DanpungExistingAp.java").read_text(
                 encoding="utf-8"
             )
-            m_idle = re.search(r"isConfirmedIdleForStaleBypass\s*\([^)]*\)\s*\{.*?(?=\n\s*private\s+static|\n\s*public\s+static)", ap_src, re.S)
-            if not m_idle:
-                failures.append("DanpungExistingAp.java missing isConfirmedIdleForStaleBypass")
-            else:
-                body = m_idle.group(0)
-                if re.search(r"\bstat\s*>\s*0\b", body) or not re.search(r"\bstat\s*(?:!=|==)\s*0\b", body):
-                    failures.append("DanpungExistingAp.isConfirmedIdleForStaleBypass must reject stat != 0 (not only stat > 0)")
-                if "NoSuchFieldException" in body:
-                    failures.append("DanpungExistingAp.isConfirmedIdleForStaleBypass must fail closed when mDipoManager is missing/null")
+            sample = ap_src.split("private static boolean projection(", 1)[-1].split("\n    }", 1)[0]
+            for req in ("status=-1", "getCurrentDiPOStat", "decide(860,gpm,status,idle?1:0"):
+                if req not in sample:
+                    failures.append("DiPO idle sample lacks " + req)
+            if "projection(explorer,true)" not in ap_src:
+                failures.append("missing GPM idle proof")
+            # Null managers, exceptions and negative statuses also run through
+            # the same Rust selector as the positive control in the JVM above.
 
         if failures:
             self.fail(" | ".join(failures))

@@ -4,7 +4,15 @@
 
 국내 V039와 V040에서 순정 `libCarPlayCoreUtils.so`의 `SocketGetInterfaceInfo`는 `wlan0`과 `tether`를 Wi-Fi로 분류합니다. [상류 어댑터 연동 규약](https://github.com/xwtk/projection.carplay-aa/blob/af206c3c08ccc7fbf3aa7fa3b58a3c396d1026d2/README.md#L15-L53)에 맞춰 외부 어댑터가 이미 만든 `tether`라는 정확한 이름을 허용합니다. 단풍은 네트워크 장치의 이름을 바꾸거나 외부 패키지의 설정을 작성하지 않습니다.
 
-제공자가 실제 USB 무선 하드웨어, 인터페이스 번호, AP 모드와 운영 중인 hostapd의 소유·보안·설정을 검증합니다. 순정 내장 AP가 우선이며 이름만 같은 일반 테더링 장치에는 권한을 주지 않습니다. Rust 소비자가 임대 시각과 세대, 채널·주파수, BSSID 및 IPv4 호스트를 검사합니다. [DCore](../../src/d-native/crates/d-core/src/usbwifi/access.rs)는 확인한 AP와 로컬 주소에 한해 임시 접근을 관리합니다. IPv4는 해당 서브넷, IPv6는 링크 로컬 범위를 유지합니다. 어댑터가 임의 이름으로 동작할 때 순정 CarPlay의 무선 전송 분류까지 보장하지는 않습니다.
+단풍은 순정 내장 무선랜을 우선한다. 외부 화이트리스트에 든 이름도 단독으로 AP의 증거가 되지 않는다. 아래 두 경우 모두 물리 USB 무선 장치, 인터페이스 번호와 주소, AP 상태, 채널·주파수, BSSID·SSID 및 IPv4 호스트를 확인한다. [DCore](../../src/d-native/crates/d-core/src/usbwifi/access.rs)는 확인된 AP와 로컬 주소에 한해 임시 접근을 관리한다. IPv4는 해당 서브넷, IPv6는 링크 로컬 범위를 유지한다.
+
+### 외장 무선랜 어댑터용 `external-ap`
+
+- 기존 경로에서는 실행 중인 hostapd의 소유자·설정·보안과 실제 무선 인터페이스를 대조한다. AA와 CarPlay에서 외부 어댑터가 구성한 `tether`를 사용할 수 있다. 휴대전화 USB 테더링, `rndis0`·`ncm0`, `tether0`은 이 범위에 들어가지 않는다.
+- 어댑터가 자체 AP와 DHCP를 운영한다면 [상류 어댑터 형식](https://github.com/xwtk/projection.carplay-aa/blob/af206c3c08ccc7fbf3aa7fa3b58a3c396d1026d2/README.md#L26-L59)도 읽는다. `wlan0`이 없는 차에서 `/data/nemesis/epp/external-ap`가 있으면, 단풍은 `connection=tether`·`hotspot`·`password`를 리터럴로 읽고 양끝의 같은 따옴표 한 쌍만 벗긴다. 어댑터의 루트 서비스가 AP 준비 후 0600 파일을 원자적으로 게시하고 중지·탈거·부팅·제거 때 회수해야 한다. 동글이나 앱을 사용자가 직접 개명할 필요는 없다.
+- 일반 탐색으로 같은 AP가 확인되면 두 출처가 일치해야 한다. 별도 서비스가 AP를 운영해 hostapd 설정이 보이지 않으면 어댑터의 루트 서비스가 WPA2와 키를 책임진다. 이 경우 `nl80211`로 조회한 실제 AP 모드·인덱스·무선망 이름·하드웨어 주소·채널이 일치해야 한다. 커널의 인터페이스 조회로 WPA2 핸드셰이크나 DHCP 성공까지 검증할 수는 없다. 운영 중인 hostapd에서 잘못된 보안·모호한 설정이 확인되면 이 경로로 우회하지 않는다.
+- [Rust 판정](../../src/d-native/crates/d-wireless/src/provider/tether.rs)은 소유자·파일 종류·권한·링크 수·부팅 시점, 실시간 정보와의 일치 여부, 두 번의 파일 판독 사이 교체 여부를 확인한다. 암호는 제공자 JVM에서만 비교하며 임대 경로 외에 순정 AP 설정·시스템 속성·진단 기록에 복사하지 않는다. 설치 시 인계 디렉터리가 없으면 0700으로 준비한다. 기존 디렉터리의 권한과 어댑터의 파일은 변경하지 않는다. 단풍이 만든 디렉터리는 제거 시 비어 있으면 회수한다.
+- 관리 앱의 무선 진단과 `conn.txt`의 `wifiproj`에는 사용 중인 외장 인터페이스를 `wlan0`·`tether`·`other` 중 하나로만 기록한다. `other`에서 CP 소리가 휴대전화로 나면 어댑터가 순정에서 Wi-Fi로 인식하는 이름을 지원하는지 확인한다. 이 값은 실제 CarPlay 오디오 경로나 iPhone과의 연결 성공을 뜻하지 않는다. [어댑터 검증](../../tests/wifi/android/UsbProviderCompatibilityTest.java) · [임대와 진단 시험](../../src/d-native/crates/d-core/src/usbwifi/watch/tests.rs)
 
 ## NEMESIS 1.17.4의 앱 저장소 이전
 

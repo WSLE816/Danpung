@@ -188,7 +188,7 @@ AP 상태가 `ready (0)`이고 `EMFILE`·`WaitDetectTimeout`이 없어도, 유�
 
 ### 5.1 KitKat `LocalSocket` FD 누수 정리 재현 (`connection_fd_check.py`)
 
-실제 제품 소스 [`ProviderMain.java`](../../src/dp-usbwifi/kr/danpung/grt/ProviderMain.java)의 `AcceptedSocket`..`closeRawFd()` 및 `closeAccepted()` 구간을 그대로 추출해 호스트 JDK에서 컴파일하고, 실제 OS 파일 디스크립터와 KitKat 누수 모사 소켓(`DETACH`·`THROW`·`NORMAL`)을 256회 반복 검증한다. 정상 닫기 시 `IoUtils` 호출 0회, `DETACH`/`THROW` 시 1회로 FD 무효화, 1차 API 무동작 시 `Libcore.os.close` 폴백, 두 API 모두 무동작인 대조군에서의 잔류 및 이중 닫기 방지(`closeRawFd`)까지 대조한다(공조 경로는 `0.9.7-r3`에서 Java `LocalSocket`을 제거하고 [`DanpungAaClimateClient.java`](../../src/kr-lanes/DanpungAaClimateClient.java) ↔ `DCore` `DCL1` 단일 레일로 이관했다). [FD 재현 예제](examples/connection_fd_check.py)
+[`ProviderMain.closeAccepted`](../../src/dp-usbwifi/kr/danpung/grt/ProviderMain.java)와 공용 [`WirelessPolicy.finishSocketClose`](../../src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java)를 호스트 JDK로 컴파일한다. [FD 재현 예제](examples/connection_fd_check.py)는 실제 파일 디스크립터와 소켓 대역으로 정상 닫기, 참조 소실, 예외, 첫 번째 API가 응답하지 않을 때의 대체 닫기를 비교한다. 두 KitKat API가 모두 무동작인 경우와 이미 닫힌 FD도 대조하고, 참조 소실을 256회 반복한다.
 
 ```sh
 python -B docs/technical/examples/connection_fd_check.py
@@ -206,7 +206,7 @@ python -B docs/technical/examples/connection_replay.py --android-jar "/path/to/a
 
 ### 5.3 DiPO `0x11` 대체 정지 및 가짜 `status=4` 미발행 검사 (`connection_stop_check.py`)
 
-공개 `DanpungProjectionOwner.smali`에서 명시적 해제(`disconnect`)와 비요청 차단(`abortUnsolicitedAa`)의 `0x11` 분기, `stopDipoFallback()` 성공 시 `3,000 ms` 시한 작업(`op=13`) 예약, 실패 시 `stopClearLocked()`, 그리고 요청·시한 경로 어디에도 `nativeFinalized`나 `finalized()` 합성이 없고 실제 `finalized()`에서만 상태 기록 후 대기를 해제하는 구조를 Python 표준 라이브러리만으로 대조한다. [정지 분기 검사기](examples/connection_stop_check.py)
+[정지 분기 검사기](examples/connection_stop_check.py)는 현재 소스와 지문이 일치하는 DiPO 빌드가 필요하다. `tools/build.py --stubs-dir`로 생성하거나 `DANPUNG_HISTORY_CHAIN_OUT`에 조립 폴더를 지정한다. 먼저 생성한 smali에서 명시적 해제와 자동 연결 거절이 순정 응답을 `stopStep`에 전달하는지 확인한다. 대체 정지의 소유자 재확인, 실패 시 대기 해제, 종료 통지와 시한 처리의 분리도 검사한다. 이어서 호스트 JDK와 [Rust 정책](../../src/d-native/crates/d-wireless/src/cp_stop.rs)을 JNI로 실행해 두 경로에 반환값 −1~255를 넣는다. `0x11`에 한해 대체 정지 계획을 선택하며 유효한 명시적 요청의 시한은 작업 13, 3초다.
 
 ```sh
 python -B docs/technical/examples/connection_stop_check.py

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.cpc;
 
+import kr.danpung.dnative.NativeFiles;
 import java.io.File;
-import java.io.DataInputStream;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
 import java.util.Arrays;
@@ -46,8 +45,6 @@ public final class CarPlayPolicy {
     static final int FLAG_SYNC_MAIN_MAP = 0x8000;
     static final int EVENT_POLICY = 0, EVENT_LANE3_OPENED = 1, EVENT_PHONE_PREF = 2;
     static final int PREF_NONE = -1;
-    static final long NIGHT_READ_MS = 1000L;
-    private static final int[] DAY_NIGHT = {1, 0};
 
     /** 호스트 시험의 주입 지점: 네이티브 정책 수신자. */
     interface Sink {
@@ -74,6 +71,12 @@ public final class CarPlayPolicy {
     static volatile Night night = VEHICLE;
     private static byte[] lastFrame;
     private static volatile long policyRevision;
+    private static long laneGeneration;
+    // Installation and retirement are serialized by the lane's listener.
+    // No sensor, Context or socket is retained by the policy publisher.
+    static void syncOwner(long gen) {
+        synchronized (LOCK) { laneGeneration = gen; }
+    }
     private static int lastMode = S0;
     private static long lastNightMs = -1L;
     private static int carNight = -1;
@@ -86,8 +89,17 @@ public final class CarPlayPolicy {
     /** 정책 결정: 바인딩·공조 설정·S1 가드가 S0 여부를, 테마 설정·S2 가드가 S1/S2를 정한다. */
     static int mode(boolean carplayBound, boolean climateOn, boolean themeOn, boolean cpstdGuarded,
                     boolean cpthemeGuarded) {
-        if (!carplayBound || !climateOn || cpstdGuarded) return S0;
-        return themeOn && !cpthemeGuarded ? S2 : S1;
+        int packed = session(carplayBound, climateOn, themeOn, cpstdGuarded, cpthemeGuarded,
+                false, 0, 0, 0);
+        return packed < 0 ? S0 : packed >>> 16;
+    }
+
+    private static int session(boolean bound, boolean climate, boolean theme, boolean stdGuard,
+                               boolean themeGuard, boolean split, int display, int profile, int appearance) {
+        int bits = (bound ? 1 : 0) | (climate ? FLAG_CLIMATE : 0) | (theme ? FLAG_THEME : 0)
+                | (stdGuard ? FLAG_CPSTD_GUARDED : 0) | (themeGuard ? FLAG_CPTHEME_GUARDED : 0)
+                | (split ? FLAG_SPLIT_SCREEN : 0);
+        return DCarPlayBridge.vehicle(58, bits, display, profile, null, appearance, 0);
     }
 
     /**
@@ -96,18 +108,6 @@ public final class CarPlayPolicy {
      */
     static boolean vehicleTelemetryOn() {
         return true;
-    }
-
-    static boolean validFlags(int flags) {
-        return (flags & ~0xffff) == 0
-                && ((flags >>> 6) & 7) <= 4
-                && ((flags >>> 9) & 3) <= 2
-                && ((flags >>> 12) & 7) <= 4;
-    }
-
-    private static boolean validPref(int pref) {
-        return pref == PREF_NONE || pref == 0 || pref == 1 || pref == 2 || pref == UiSyncPrefs.OTHER
-                || pref == UiSyncPrefs.MALFORMED;
     }
 
     /** null when a field is outside its documented domain or filesDir is longer than 480 UTF-8 bytes. */
@@ -132,12 +132,6 @@ public final class CarPlayPolicy {
     static byte[] encode(int mode, int appearanceSetting, int benchOverrideCode, int mapDiag, int carNight,
                          int capsMask, int screenWidthPx, int flags, int ax1MmW, int ax1MmH, int uiSyncEvent,
                          int phoneUiPref, String filesDir) {
-        if (mode < S0 || mode > S2 || appearanceSetting < 0 || appearanceSetting > 2
-                || benchOverrideCode < 0 || benchOverrideCode > 3 || mapDiag < 0 || mapDiag > MAP_DIAG_MAX
-                || carNight < -1 || carNight > 1
-                || capsMask < -1 || !validFlags(flags) || uiSyncEvent < EVENT_POLICY
-                || uiSyncEvent > EVENT_PHONE_PREF || !validPref(phoneUiPref)
-                || ax1MmW < 0 || ax1MmW > 65535 || ax1MmH < 0 || ax1MmH > 65535) return null;
         byte[] dir;
         try {
             dir = (filesDir == null ? "" : filesDir).getBytes("UTF-8");
@@ -145,35 +139,12 @@ public final class CarPlayPolicy {
             return null;
         }
         if (dir.length > MAX_DIR) return null;
-        int width = screenWidthPx < 0 ? 0 : screenWidthPx > 65535 ? 65535 : screenWidthPx;
-        byte[] f = new byte[HEADER + dir.length];
-        le32(f, 0, MAGIC);
-        f[4] = (byte) VERSION;
-        f[5] = (byte) mode;
-        f[6] = (byte) (appearanceSetting | (benchOverrideCode << BENCH_WIRE_SHIFT) | (mapDiag << MAP_DIAG_SHIFT));
-        f[7] = (byte) carNight;
-        le32(f, 8, capsMask);
-        le16(f, 12, width);
-        le16(f, 14, flags);
-        le16(f, 16, ax1MmW);
-        le16(f, 18, ax1MmH);
-        f[20] = (byte) uiSyncEvent;
-        f[21] = (byte) phoneUiPref;
-        le16(f, 22, dir.length);
-        System.arraycopy(dir, 0, f, HEADER, dir.length);
-        return f;
-    }
-
-    static void le16(byte[] b, int at, int v) {
-        b[at] = (byte) v;
-        b[at + 1] = (byte) (v >>> 8);
-    }
-
-    static void le32(byte[] b, int at, int v) {
-        b[at] = (byte) v;
-        b[at + 1] = (byte) (v >>> 8);
-        b[at + 2] = (byte) (v >>> 16);
-        b[at + 3] = (byte) (v >>> 24);
+        byte[] frame = new byte[HEADER + dir.length];
+        int[] fields = {mode, appearanceSetting, benchOverrideCode, mapDiag, carNight, capsMask,
+                screenWidthPx, flags, ax1MmW, ax1MmH, uiSyncEvent, phoneUiPref};
+        if (DCarPlayBridge.climateFrame(MAGIC, fields, frame, 0) != HEADER) return null;
+        System.arraycopy(dir, 0, frame, HEADER, dir.length);
+        return frame;
     }
 
     /** 마지막으로 계산한 모드. 정책 전송 전에는 S0이다. */
@@ -190,12 +161,13 @@ public final class CarPlayPolicy {
             if (lastFrame != null) Arrays.fill(lastFrame, (byte) 0);
             lastFrame = null;
             lastNightMs = -1L;
+            carNight = -1;
         }
     }
 
     /** 설정·가드·바인딩·공조 준비 상태를 다시 읽고 정책이 바뀌었을 때만 보낸다. */
     static void refresh() {
-        send(EVENT_POLICY, PREF_NONE);
+        send(EVENT_POLICY, PREF_NONE, 0);
     }
 
     /** DiPO's worker calls this before scheduling a changed night signal. The
@@ -208,46 +180,59 @@ public final class CarPlayPolicy {
     }
 
     /** ThemeChannels가 7135(lane 3) 연결을 수립했다: 네이티브가 외관을 다시 맞춘다. */
-    static void lane3Opened() {
-        send(EVENT_LANE3_OPENED, PREF_NONE);
+    static void lane3Opened(long generation) {
+        send(EVENT_LANE3_OPENED, PREF_NONE, generation);
     }
 
     /** UiSync 0x13: 폰의 외관 선호(0/1/2, 9 기타 정수, 99 비정수). */
-    static void phonePreference(int pref) {
-        send(EVENT_PHONE_PREF, validPref(pref) ? pref : UiSyncPrefs.MALFORMED);
+    static void phonePreference(int pref, long generation) {
+        send(EVENT_PHONE_PREF, DCarPlayBridge.vehicle(60, pref, 0, 0, null, 0, 0), generation);
     }
 
-    private static void send(int event, int pref) {
+    private static int publication(int phase, int event, long generation, long revision, byte[] frame) {
+        int flags = (policyRevision == revision ? 1 : 0) | (frame != null && Arrays.equals(frame,lastFrame) ? 2 : 0);
+        return DCarPlayBridge.vehicle(145,phase,event,flags,null,generation,laneGeneration);
+    }
+
+    // A bind can end during a platform read. Never invalidate a newer publisher.
+    private static boolean available(long observed) {
+        if (DanpungClimate.carplayRail()) return true;
+        synchronized (LOCK) {
+            if (policyRevision==observed) {
+                forget();
+                lastMode=S0;
+                CpAppearance.sessionMode(S0);
+            }
+        }
+        return false;
+    }
+
+    private static void send(int event, int pref, long generation) {
         try {
             for (;;) {
                 // Keep file and bridge probes out of LOCK. A concurrent publisher (including a dedup hit)
                 // invalidates an unfinished read. Re-sample it while preserving the original event.
                 long observed = policyRevision;
-                boolean bound = DanpungClimate.carplayRail();
+                if (!available(observed)) return;
                 File climateFlag = DanpungClimate.activeClimateFlag, themeFlag = DanpungClimate.activeThemeFlag;
                 boolean climateOn = DanpungClimate.climateRequested(climateFlag);
                 boolean themeOn = DanpungClimate.themeRequested(themeFlag);
                 boolean stdGuarded = DanpungClimate.isStdGuarded();
                 boolean themeGuarded = DanpungClimate.isThemeGuarded();
-                int m = mode(bound, climateOn, themeOn, stdGuarded, themeGuarded);
                 int appearance = CpAppearance.policyOf(DanpungClimate.prop(CpAppearance.PROP));
                 int benchCode = CpAppearance.benchOverrideCode(DanpungClimate.prop(CpAppearance.OVERRIDE_PROP));
                 // The native receiver latches the profile at the session boundary, including S0.
                 int mapDiag = CpAppearance.mapDiagCode(DanpungClimate.prop(CpAppearance.MAP_DIAG_PROP), benchCode);
                 boolean signal = CpAppearance.usesNightSignal(mapDiag);
-                int test = CpAppearance.testNight(signal && bound);
+                int test = CpAppearance.testNight(signal);
                 if (test >= 0) appearance = CpAppearance.phasePolicy(mapDiag, test);
-                int caps = m == S0 ? -1 : selectedCaps(climateFlag, DanpungClimate.readyCapsMask());
                 Sink out = sink;
-                int fl = bound ? out.displayFlags() : 0;
-                if ("split".equals(DanpungClimate.viewport())) fl |= FLAG_SPLIT_SCREEN;
-                if (climateOn) fl |= FLAG_CLIMATE;
-                if (themeOn) fl |= FLAG_THEME;
-                if (stdGuarded) fl |= FLAG_CPSTD_GUARDED;
-                if (themeGuarded) fl |= FLAG_CPTHEME_GUARDED;
-                // In profile 6 only an explicit manual selection or test phase controls center appearance.
-                if (mapDiag == CpAppearance.MAP_DIAG_CENTER ? appearance != CpAppearance.POLICY_AUTO
-                        : !signal && syncsMainMap(appearance, m)) fl |= FLAG_SYNC_MAIN_MAP;
+                int packed = session(true, climateOn, themeOn, stdGuarded, themeGuarded,
+                        "split".equals(DanpungClimate.viewport()), out.displayFlags(), mapDiag, appearance);
+                if (packed < 0) return;
+                int m = packed >>> 16;
+                int fl = packed & 0xffff;
+                int caps = m == S0 ? -1 : selectedCaps(climateFlag, DanpungClimate.readyCapsMask());
                 File dir = DanpungClimate.dir;
                 String path = dir == null ? "" : dir.getPath();
                 long now = VehicleState.monoMs();
@@ -255,26 +240,20 @@ public final class CarPlayPolicy {
                 int raw;
                 synchronized (LOCK) {
                     if (observed != policyRevision) continue;
-                    sample = bound && (lastNightMs < 0L || now < lastNightMs || now - lastNightMs >= NIGHT_READ_MS);
+                    sample = DCarPlayBridge.vehicle(62, 0, 0, 0, null, now, lastNightMs) == 1;
                     raw = carNight;
                 }
                 // Do not hold LOCK across VideoSetup, cluster or theme service calls.
-                if (sample) {
-                    int n = night.read();
-                    raw = n == 0 || n == 1 ? n : -1;
-                }
-                int projected = test >= 0 ? test : bound ? CpAppearance.autoNight(raw, appearance, m, signal) : raw;
+                if (sample) raw=DCarPlayBridge.vehicle(150,night.read(),0,0,null,0,0);
+                int projected = test >= 0 ? test : CpAppearance.autoNight(raw, appearance, m, signal);
+                if (!available(observed)) return;
                 synchronized (LOCK) {
-                    if (observed != policyRevision) continue;
-                    policyRevision++;
-                    lastMode = m;
-                    CpAppearance.sessionMode(bound ? m : S0, bound ? mapDiag : CpAppearance.MAP_DIAG_D);
-                    if (!bound) {
-                        // ctx == NULL: the native side is stock S0 already. A later binding gets the policy anew.
-                        if (lastFrame != null) Arrays.fill(lastFrame, (byte) 0);
-                        lastFrame = null;
-                        return;
-                    }
+                    int admission=publication(0,event,generation,observed,null);
+                    if (admission<=0) return;
+                    if (admission==2) continue;
+                    long sending=++policyRevision;
+                    lastMode=m;
+                    CpAppearance.sessionMode(m,mapDiag);
                     if (sample) {
                         lastNightMs = now;
                         carNight = raw;
@@ -282,9 +261,8 @@ public final class CarPlayPolicy {
                     int panel = DanpungClimate.screenWidthPx;
                     byte[] frame = encode(m, appearance, benchCode, mapDiag, projected, caps,
                             panel > 0 ? panel : DanpungClimate.projectionWidthPx, fl,
-                            0, 0, event, event == EVENT_PHONE_PREF ? pref : PREF_NONE, path);
-                    if (frame == null) return;
-                    if (event == EVENT_POLICY && lastFrame != null && Arrays.equals(frame, lastFrame)) return;
+                            0, 0, event, pref, path);
+                    if (frame == null || publication(1,event,generation,sending,frame)!=1) return;
                     // Every successful event also replaces the native DCP2 policy. Cache that policy with
                     // only the one-shot event fields normalized, leaving the transmitted bytes intact.
                     byte[] policy = frame;
@@ -293,18 +271,29 @@ public final class CarPlayPolicy {
                         policy[20] = EVENT_POLICY;
                         policy[21] = PREF_NONE;
                     }
+                    // A nested refresh must not deduplicate against the policy
+                    // that preceded the frame now entering the receiver.
+                    if (lastFrame != null) Arrays.fill(lastFrame, (byte) 0);
+                    lastFrame = null;
                     if (out.sync(frame) < 0) return;
                     syncs++;
-                    if (lastFrame != null) Arrays.fill(lastFrame, (byte) 0);
+                    if (publication(2,event,generation,sending,null)!=1) return;
                     lastFrame = policy;
                     break;
                 }
             }
             // A new policy (forced light/dark, car night): wake the 7135 sender instead of waiting for the phone.
-            if (!CpAppearance.usesNightSignal()) DCarPlayBridge.uiSyncKick();
+            kickUiSync();
         } catch (Throwable unavailable) {
             // 정책 동기화 실패는 CarPlay를 막지 않는다. 네이티브는 마지막 정책(없으면 S0)을 유지한다.
         }
+    }
+
+    /** Ownership of the UI sender is shared by policy publication and OEM night changes. */
+    public static void kickUiSync() {
+        try {
+            if (!CpAppearance.usesNightSignal()) DCarPlayBridge.uiSyncKick();
+        } catch (Throwable unavailable) { /* The OEM night notification has already completed. */ }
     }
 
     // Cache only the immutable path. A replacement can have the same size
@@ -323,14 +312,8 @@ public final class CarPlayPolicy {
             long size = file.length();
             if (size < 5 || size > 12 || !file.isFile()
                     || !file.getCanonicalPath().equals(file.getAbsolutePath())) return null;
-            byte[] row = new byte[(int)size];
-            DataInputStream in = new DataInputStream(new FileInputStream(file));
-            try {
-                in.readFully(row);
-                return in.read() == -1 ? row : null;
-            } finally {
-                in.close();
-            }
+            byte[] row=NativeFiles.recordBytes(file,(int)size);
+            return row.length==size ? row : null;
         } catch (IOException unavailable) {
             return null;
         } catch (SecurityException unavailable) {
@@ -365,52 +348,18 @@ public final class CarPlayPolicy {
         synchronized (LOCK) {
             keyMaskPinned = false;
             pinnedKeyMask = -1;
+            forget();
         }
     }
 
     /** VideoSetup Binder에서 직접 읽는다(서비스가 없으면 -1). DanpungTheme 작업자와 같은 판정. */
     static int vehicleNight() {
-        try {
-            String name = (String) Class.forName("com.hkmc.Service").getField("VIDEOSETUP_SERVICE").get(null);
-            Object binder = Class.forName("android.os.ServiceManager").getMethod("getService", String.class)
-                    .invoke(null, name);
-            if (binder == null) return -1;
-            Class<?> api = Class.forName("com.hkmc.setup.IVideoSetupService");
-            Object service = Class.forName("com.hkmc.setup.IVideoSetupService$Stub")
-                    .getMethod("asInterface", Class.forName("android.os.IBinder")).invoke(null, binder);
-            int dim = ((Integer) api.getMethod("getDim").invoke(service)).intValue();
-            if (dim == 1 || dim == 2) return dim - 1;
-            if (dim != 0 && dim != 3) return -1;
-            // VideoSetup reports true for its day state. This is not the headlight switch.
-            return DAY_NIGHT[Boolean.TRUE.equals(api.getMethod("getIlluminateStatus").invoke(service)) ? 1 : 0];
-        } catch (Exception unavailable) {
-            return -1;
-        } catch (LinkageError unavailable) {
-            return -1;
-        }
+        return kr.danpung.usbexisting.WirelessPolicy.videoSetup(null)[0];
     }
 
     /** FLAG_SYNC_MAIN_MAP: pinned light/dark in any mode, and auto/light/dark in S1/S2 (with SETTING_USER=1). */
     static boolean syncsMainMap(int appearance, int mode) {
-        if (appearance == CpAppearance.POLICY_LIGHT || appearance == CpAppearance.POLICY_DARK) return true;
-        if (appearance == CpAppearance.POLICY_AUTO && CpAppearance.managesAuto(mode)) return true;
-        return false;
-    }
-
-    static void resetForTest() {
-        CpAppearance.sessionMode(S0);
-        synchronized (LOCK) {
-            policyRevision++;
-            lastFrame = null;
-            lastMode = S0;
-            lastNightMs = -1L;
-            carNight = -1;
-            pinnedKeyMask = -1;
-            keyMaskPinned = false;
-            syncs = 0;
-        }
-        sink = NATIVE;
-        night = VEHICLE;
+        return DCarPlayBridge.vehicle(59, appearance, mode, 0, null, 0, 0) == 1;
     }
 
     /** UiSync(kr-cptheme)와 같은 phone_ui_pref 값. 이 패키지의 공조 쪽에서 테마 클래스를 참조하지 않는다. */

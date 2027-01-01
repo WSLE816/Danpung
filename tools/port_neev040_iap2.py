@@ -45,7 +45,9 @@ LEGACY_HELPERS_COUNT = 34
 LEGACY_HELPERS_SHA256 = "9309e5b0984a27424e63f985fba56dbfeb3ef57ca4a0bee5b40038eb86054f7f"
 WIRELESS_SO = "libDWireless.so"
 WIRELESS_JNI = ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeDecide", "(IIIIIJJ)I")
-WIRELESS_ROWS = [WIRELESS_JNI, ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeEvaluate", "(IIII[IJJ)J")]
+WIRELESS_ROWS = [WIRELESS_JNI, ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeEvaluate", "(IIII[IJJ)J"),
+                               ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativeFields", "(IIII[C)[B"),
+                               ("Lkr/danpung/usbexisting/WirelessPolicy;", "nativePacket", "(IIII[B)[B")]
 
 
 def compiled_lanes_helpers(receipt):
@@ -77,11 +79,24 @@ def iap2_helpers(compilation, closure_receipt, donor_sha256, lanes_elf, carplay_
     owners = {"libDCarPlay.so": ["Lkr/danpung/dnative/DIap2Bridge;"]}
     extra = set()
     if wireless_elf:
-        from toolchain.chain.dalvik_verify import read_dpjni_table
-        check(omitted == WAKE_OMITTED and read_dpjni_table(wireless_elf) == WIRELESS_ROWS
+        from toolchain.chain.dalvik_verify import read_dpjni_table, _DELETE_ROW, _BINDER_ROW
+        table = read_dpjni_table(wireless_elf)
+        check(omitted in (WAKE_OMITTED, PENDING_WAKE_OMITTED)
+              and table in (WIRELESS_ROWS, [*WIRELESS_ROWS, _DELETE_ROW], [*WIRELESS_ROWS, _DELETE_ROW, _BINDER_ROW])
               and jni.get("matched_registrations", {}).get(WIRELESS_SO) == [list(entry) for entry in WIRELESS_ROWS],
               "V039 iAP2 무선 정책 JNI 서명")
         hashes[WIRELESS_SO] = sha(wireless_elf)
+        if _BINDER_ROW in table:
+            # This process never imports the Binder endpoint. Its proof must
+            # come from the independent JAR against this very same ARM DSO.
+            binder = stages["dalvik-verify"].get("climate_binder", {})
+            built = stages.get("components", {})
+            digest = built.get("built_sha256", {}).get("dp-manager/DClimateBinder.jar", "")
+            check(binder.get("pass") is True and built.get("pass") is True
+                  and re.fullmatch("[0-9a-f]{64}", digest) and binder.get("jar_sha256") == digest
+                  and binder.get("elf_sha256") == {WIRELESS_SO: hashes[WIRELESS_SO]}
+                  and binder.get("matched_registrations") == {WIRELESS_SO: [list(_BINDER_ROW)]},
+                  "독립 DCB1 등록 확인")
         owners[WIRELESS_SO] = [WIRELESS_JNI[0]]
         extra.add(Path(WIRELESS_JNI[0][1:-1] + ".smali"))
     check(jni["pass"] is True and jni["elf_tables"] == sorted(hashes)
@@ -94,7 +109,19 @@ def iap2_helpers(compilation, closure_receipt, donor_sha256, lanes_elf, carplay_
     # Keep the legacy helper inventory pinned. Only this exact nested class
     # can be added by the paired Java compilation and verified DEX closure.
     observer = "kr/danpung/DanpungLog$FenceWatch.smali"
-    if observer in files:
+    metric = "kr/danpung/DanpungIapMetric.smali"
+    if metric in files:
+        # The accessory process has no lane writer. Prove both its exclusion
+        # and the independent metric class against the same V039 compilation.
+        writer = "kr/danpung/DanpungLog.smali"
+        check(wireless_elf and omitted == PENDING_WAKE_OMITTED
+              and all(isinstance(files.get(n), str) and re.fullmatch("[0-9a-f]{64}", files[n])
+                      for n in (writer, observer, metric))
+              and all("L" + n.removesuffix(".smali") + ";" in pruned for n in (writer, observer))
+              and "Lkr/danpung/DanpungIapMetric;" not in pruned,
+              "V039 iAP2 계측 및 파일 작성자 제외 확인")
+        extra.add(Path(metric))
+    elif observer in files:
         defs = ("kr/danpung/DanpungLog.smali", observer)
         check(wireless_elf and all(isinstance(files.get(name), str)
                                    and re.fullmatch("[0-9a-f]{64}", files[name])
@@ -103,13 +130,23 @@ def iap2_helpers(compilation, closure_receipt, donor_sha256, lanes_elf, carplay_
               "V039 로그 작성자 컴파일·폐포 확인")
         extra.add(Path(observer))
     shared = "kr/danpung/dnative/NativeFiles.smali"
+    health = "kr/danpung/dnative/NativeFiles$Health.smali"
+    store = "kr/danpung/dnative/NativeFiles$Store.smali"
+    nested = {path for path in files if path.startswith("kr/danpung/dnative/NativeFiles$")}
+    kept = {"DIap2Bridge", "DIap2Bridge$1", "DIap2Bridge$Platform"}
+    if nested:
+        # The health-only and the newer shared writer layout each require
+        # a complete manifest, verified digests and positive closure below.
+        check(nested in ({health}, {health, store}) and shared in files, "V039 공용 감시자·저장 도우미 목록")
+        expected.remove("DLanesBridge$1")
+        kept.remove("DIap2Bridge$1")
     if shared in files:
-        check(wireless_elf and isinstance(files[shared], str) and re.fullmatch("[0-9a-f]{64}", files[shared])
-              and "L" + shared.removesuffix(".smali") + ";" not in pruned,
-              "V039 iAP2 공용 파일 연산의 컴파일·폐포 확인")
-        extra.add(Path(shared))
-    check({p.stem for p in excluded} == expected
-          and {p.stem for p in helpers - excluded} == {"DIap2Bridge", "DIap2Bridge$1", "DIap2Bridge$Platform"}
+        for helper in {shared} | nested:
+            check(wireless_elf and isinstance(files[helper], str) and re.fullmatch("[0-9a-f]{64}", files[helper])
+                  and "L" + helper.removesuffix(".smali") + ";" not in pruned,
+                  "V039 iAP2 공용 파일 연산의 컴파일·폐포 확인")
+            extra.add(Path(helper))
+    check({p.stem for p in excluded} == expected and {p.stem for p in helpers - excluded} == kept
           and {"L" + p.with_suffix("").as_posix() + ";" for p in excluded} <= set(pruned),
           "V039 차선 JNI 제외 목록")
     return (helpers - excluded) | extra
@@ -137,6 +174,22 @@ WAKE_OMITTED = frozenset(Path(_AP_PREFIX + "$" + suffix + ".smali") for suffix i
 )) | {Path("kr/danpung/DanpungPhoneFrame.smali")}
 
 
+# 1.0.5에서 PendingWake가 공통 post를 소유한다. 구형 Listener의 24개와
+# 개수가 같아도 제외 클래스와 실제 DEX에 남은 경로는 서로 교환할 수 없다.
+PENDING_WAKE_OMITTED = frozenset(Path(_AP_PREFIX + "$" + suffix + ".smali") for suffix in (
+    "1", "AaWork", "DipoWake", "GpmWake", "GpmWake$1", "PendingAa", "PpWake", "SendFrame", "VersionRetry",
+)) | {Path("kr/danpung/DanpungPhoneFrame.smali")}
+IAP_METRIC = Path("kr/danpung/DanpungIapMetric.smali")
+# Shared Android descriptor closer removes the two adapters and two
+# anonymous classes. This is a separate inventory, never a wildcard.
+SHARED_CLOSE_COUNT = 19
+SHARED_CLOSE_SHA256 = "e96cf92a551a23a0af05f97b5e5a093b23eb395d3390f1baf7c6dc66efb5d5e7"
+IAP_METRIC_COUNT = 23
+IAP_METRIC_SHA256 = "ec6f33bf2d6388094343c31dae05d8ecc5e40d520c442ba398d306982d596a93"
+PENDING_WAKE_COUNT = 24
+PENDING_WAKE_SHA256 = "503797da20fc066ee7ff5e564ff50ca8c92efe9a22909e1be7ff01de3510ef58"
+
+
 def proven_omissions(receipt, donor_sha256):
     if not receipt:
         return frozenset()
@@ -152,13 +205,14 @@ def proven_omissions(receipt, donor_sha256):
           and closure["pruned_methods"], "V039 메서드 폐포 검증")
     removed = set(closure["pruned_classes"])
     if any(t.startswith("L" + _AP_PREFIX + "$") and "Wake" in t for t in removed):
-        expected = {"L" + p.with_suffix("").as_posix() + ";" for p in WAKE_OMITTED}
         actual = {t for t in removed if t.startswith("L" + _AP_PREFIX + "$") or t == "Lkr/danpung/DanpungPhoneFrame;"}
-        check(actual == expected, "V039 iAP2 대기 콜백 제외 목록")
+        omitted = frozenset(Path(t[1:-1] + ".smali") for t in actual if t.endswith(";"))
+        check(len(omitted) == len(actual) and omitted in (WAKE_OMITTED, PENDING_WAKE_OMITTED)
+              and actual == {"L" + p.with_suffix("").as_posix() + ";" for p in omitted}, "V039 iAP2 대기 콜백 제외 목록")
         pruned_attach = {m for m in closure["pruned_methods"] if m.startswith("L" + _AP_PREFIX + ";->attach")}
         check(pruned_attach == {"L" + _AP_PREFIX + ";->attach" + role + "(Ljava/lang/Object;)V"
                                 for role in ("Gpm", "Pp", "Dipo")}, "V039 iAP2 서비스 역할")
-        return WAKE_OMITTED
+        return omitted
     check({"L" + p.with_suffix("").as_posix() + ";" for p in OMITTED_HELPERS} <= removed,
           "V039 제외 도우미 경로")
     return OMITTED_HELPERS
@@ -169,9 +223,21 @@ def check_helpers(additions, lanes_helpers, omitted=frozenset(), verified_added=
     check(len(paths) == len(additions) and lanes_helpers <= paths, "V039 DLanes 도우미 목록")
     if verified_added is not None:
         check(len(paths) == verified_added, "V039 Dalvik 신규 클래스 수")
-    check(omitted in (frozenset(), OMITTED_HELPERS, WAKE_OMITTED) and not paths & omitted, "V039 도우미 제외 집합")
+    check(omitted in (frozenset(), OMITTED_HELPERS, WAKE_OMITTED, PENDING_WAKE_OMITTED) and not paths & omitted, "V039 도우미 제외 집합")
     expected = paths - lanes_helpers
-    if omitted == WAKE_OMITTED:
+    if omitted == PENDING_WAKE_OMITTED:
+        observer = Path("kr/danpung/DanpungLog$FenceWatch.smali")
+        metric = IAP_METRIC in lanes_helpers
+        required = {Path(WIRELESS_JNI[0][1:-1] + ".smali"), IAP_METRIC if metric else observer,
+                    Path("kr/danpung/dnative/NativeFiles.smali")}
+        count, digest = ((IAP_METRIC_COUNT, IAP_METRIC_SHA256) if metric
+                         else (PENDING_WAKE_COUNT, PENDING_WAKE_SHA256))
+        if metric and verified_added == len(lanes_helpers) + SHARED_CLOSE_COUNT:
+            count, digest = SHARED_CLOSE_COUNT, SHARED_CLOSE_SHA256
+        check(verified_added == len(lanes_helpers) + count and required <= lanes_helpers
+              and (not metric or not paths & {observer, Path("kr/danpung/DanpungLog.smali")}),
+              "V039 공용 대기 콜백 무선 정책 및 공용 파일 연산 확인")
+    elif omitted == WAKE_OMITTED:
         count, digest = WAKE_HELPERS_COUNT, WAKE_HELPERS_SHA256
         if verified_added == len(lanes_helpers) + STATE_WAKE_COUNT:
             check({Path(WIRELESS_JNI[0][1:-1] + ".smali"), Path("kr/danpung/DanpungLog$FenceWatch.smali")}

@@ -1,5 +1,7 @@
 package kr.danpung.dnative;
 
+import kr.danpung.test.RuntimeFixture;
+
 import java.io.File;
 import java.io.IOException;
 import java.io.BufferedReader;
@@ -62,7 +64,7 @@ public final class HostDLanesFuseTest {
             }
             restart();
         }
-        void restart() { DLanesBridge.resetForTest(this); }
+        void restart() { RuntimeFixture.bridge(DLanesBridge.class, this); }
         void advance(long ms) { clock += ms; mono += ms; }
         void clearCounts() { libChecks = 0; vfsChecks = 0; }
         File marker(String suffix) { return new File(dir, "d_lanes." + suffix); }
@@ -271,7 +273,7 @@ public final class HostDLanesFuseTest {
         f.fail = true;
         f.state("absent");
         expect(!f.marker("loading").exists(), "load Throwable clears loading");
-        expect(DLanesBridge.aaStepHint(7, 1, 0) == 0, "load Throwable");
+        expect(DLanesProbe.aaStepHint(7, 1, 0) == 0, "load Throwable");
         f = new Fixture(PKG);
         f.abi = 1;
         f.state("absent");
@@ -287,16 +289,16 @@ public final class HostDLanesFuseTest {
 
         f = new Fixture(PKG);
         // 모의 ABI 조회만 성공한다. JNI가 없으면 새 힌트를 발행할 수 없다.
-        expect(DLanesBridge.aaStepHint(7, 1, 0) == 0, "native Throwable");
+        expect(DLanesProbe.aaStepHint(7, 1, 0) == 0, "native Throwable");
         f.state("absent");
         f = new Fixture(PKG);
         byte[] src = new byte[81], out = new byte[81];
         src[0] = (byte) 0xf1;
         src[1] = 1;
-        expect(!DLanesBridge.encodeLane(src, 0, 1, 0x111, 0) && src[19] == 0, "encode Throwable");
+        expect(!DLanesProbe.encodeLane(src, 0, 1, 0x111, 0) && src[19] == 0, "encode Throwable");
         f.state("absent");
         f = new Fixture(PKG);
-        expect(DLanesBridge.recolourFrame(src, 1, 0, true, out) == -1 && out[3] == 0, "colour Throwable");
+        expect(DLanesProbe.recolourFrame(src, 1, 0, true, out) == -1 && out[3] == 0, "colour Throwable");
         f.state("absent");
     }
 
@@ -368,14 +370,14 @@ public final class HostDLanesFuseTest {
         expect(f.dir.list().length == 0 && f.loads == 0 && f.libChecks == 1, "absent writes nothing");
         f.clearCounts();
         f.mono += 999L;
-        expect(DLanesBridge.aaStepHint(7, 1, 0) == 0, "absent hot path");
+        expect(DLanesProbe.aaStepHint(7, 1, 0) == 0, "absent hot path");
         expect(f.vfsChecks == 0 && f.libChecks == 0 && f.loads == 0, "absent hot path 0 VFS < 1000 ms");
         f.libPresent = true;
         // 1000 ms 이전 핫패스는 여전히 0 VFS 스로틀 유지.
-        expect(!DLanesBridge.hotEnabledForTest() && f.vfsChecks == 0 && f.libChecks == 0, "absent throttled");
+        expect(!RuntimeFixture.lanesHot() && f.vfsChecks == 0 && f.libChecks == 0, "absent throttled");
         // 1000 ms 경과 시 핫패스가 자동 재초기화하여 on 복구.
         f.mono += 1L;
-        expect(DLanesBridge.hotEnabledForTest() && f.loads == 1, "post-mount hot recovery");
+        expect(RuntimeFixture.lanesHot() && f.loads == 1, "post-mount hot recovery");
         f.state("on");
 
         // 즉시 복구: state()와 sessionStart()는 1000 ms를 기다리지 않고 마운트 직후 on으로 복구한다.
@@ -405,12 +407,12 @@ public final class HostDLanesFuseTest {
         put(f.marker("sess_guard"), "corrupt-record\n");
         for (int dt = 0; dt < 1000; dt += 111) {
             f.mono = 100L + dt;
-            expect(DLanesBridge.hotEnabledForTest(), "hot on within 1000 ms");
+            expect(RuntimeFixture.lanesHot(), "hot on within 1000 ms");
         }
         expect(f.vfsChecks == 0 && f.libChecks == 0, "0 VFS within 1000 ms hot path");
         expect(offFlag.delete(), "remove off before 1000 ms tick");
         f.mono = 1100L;
-        expect(DLanesBridge.hotEnabledForTest(), "hot >= 1000 ms ignores starts/sess_guard");
+        expect(RuntimeFixture.lanesHot(), "hot >= 1000 ms ignores starts/sess_guard");
         expect(f.vfsChecks == 3 && f.libChecks == 0, "hot >= 1000 ms checks only 3 *.off* flags");
 
         // 킬스위치 활성화 -> 1000 ms 후 off 전환 -> 제거 후 1000 ms 스로틀 뒤 on 복구.
@@ -419,13 +421,13 @@ public final class HostDLanesFuseTest {
         put(offFlag, "");
         f.clearCounts();
         f.mono = 2100L;
-        expect(!DLanesBridge.hotEnabledForTest(), "hot observes off at 1000 ms");
+        expect(!RuntimeFixture.lanesHot(), "hot observes off at 1000 ms");
         expect(offFlag.delete(), "clear off flag");
         f.clearCounts();
         f.mono = 3099L;
-        expect(!DLanesBridge.hotEnabledForTest() && f.vfsChecks == 0, "off hot throttled 0 VFS");
+        expect(!RuntimeFixture.lanesHot() && f.vfsChecks == 0, "off hot throttled 0 VFS");
         f.mono = 3100L;
-        expect(DLanesBridge.hotEnabledForTest() && f.loads == 1, "off -> on hot recovery without reload");
+        expect(RuntimeFixture.lanesHot() && f.loads == 1, "off -> on hot recovery without reload");
 
         // 3. d-reset 복구: loaded == true + fused -> 마커 삭제 후 on 복구(재적재 없음).
         put(f.marker("starts"), "boot-a 100 3\n");
@@ -433,9 +435,9 @@ public final class HostDLanesFuseTest {
         expect(f.marker("starts").delete(), "d-reset deletes starts");
         f.clearCounts();
         f.mono += 999L;
-        expect(!DLanesBridge.hotEnabledForTest() && f.vfsChecks == 0, "fused hot throttled 0 VFS");
+        expect(!RuntimeFixture.lanesHot() && f.vfsChecks == 0, "fused hot throttled 0 VFS");
         f.mono += 1L;
-        expect(DLanesBridge.hotEnabledForTest() && f.loads == 1, "loaded fused -> on hot recovery");
+        expect(RuntimeFixture.lanesHot() && f.loads == 1, "loaded fused -> on hot recovery");
 
         // d-reset 즉시 복구 (state()): loaded == false + fused -> 마커 삭제 후 즉시 initialize() -> on.
         f = new Fixture(PKG);
@@ -452,7 +454,7 @@ public final class HostDLanesFuseTest {
         f.failReplace = true;
         DLanesBridge.sessionStart();
         f.state("on");
-        expect(DLanesBridge.hotEnabledForTest(), "on preserved after sessionStart replace IOException");
+        expect(RuntimeFixture.lanesHot(), "on preserved after sessionStart replace IOException");
         f.failReplace = false;
 
         // diskFused() 판독 중 일시적 손상/IOException이 나도 loaded == true이면 on 유지.

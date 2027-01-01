@@ -2,11 +2,14 @@
 //! Receive the same bounded BEGIN/CHUNK/COMMIT/END envelope emitted by
 //! nav.rs. A commit becomes eligible to suppress legacy callbacks only
 //! after both the wire check and the semantic parser have succeeded.
-use core::mem::MaybeUninit;
+use core::{ffi::c_void, mem::MaybeUninit};
 use d_common::{crc32, Sha256Blocks};
-use d_kitkat_rt::{jni::ByteArray, record, words::Record};
+use d_kitkat_rt::{
+    jni::{ByteArray, JniEnv, JniLocalFrameGuard},
+    record,
+    words::Record,
+};
 const BEGIN: i32 = 0x70;
-const CHUNK: i32 = 0x71;
 const COMMIT: i32 = 0x72;
 const END: i32 = 0x73;
 const ARM: i32 = 0x75;
@@ -21,8 +24,8 @@ const STATE: i32 = 0x8006;
 const POSITION: i32 = 0x8007;
 const MAX_BYTES: i32 = 16384;
 const MAX_HEX: usize = 512;
-const WINDOW: i64 = 2000;
-const FRESH: i64 = 15_000;
+pub(super) const WINDOW: i64 = 2000;
+pub(super) const FRESH: i64 = 15_000;
 const HELD: i64 = 600_000;
 
 const IDLE: i32 = 0;
@@ -47,18 +50,15 @@ fn digit(v: u8) -> Option<u8> {
         _ => None,
     }
 }
-fn decode(bytes: &mut [u8]) -> Option<usize> {
-    let n = bytes.len();
-    if n == 0 || n > MAX_HEX || n & 1 != 0 {
+fn decode(text: &[u16], dst: &mut [u8]) -> Option<usize> {
+    let (pairs, odd) = text.as_chunks::<2>();
+    if pairs.is_empty() || !odd.is_empty() || text.len() > MAX_HEX {
         return None;
     }
-    for i in 0..n / 2 {
-        let k = i.wrapping_mul(2);
-        let hi = digit(*bytes.get(k)?)?;
-        let lo = digit(*bytes.get(k.wrapping_add(1))?)?;
-        *bytes.get_mut(i)? = (hi << 4) | lo;
+    for (&[hi, lo], byte) in pairs.iter().zip(dst.get_mut(..pairs.len())?) {
+        *byte = digit(u8::try_from(hi).ok()?)? << 4 | digit(u8::try_from(lo).ok()?)?;
     }
-    Some(n / 2)
+    Some(pairs.len())
 }
 
 // A receiver may temporarily substitute a confirmed step for a road
@@ -111,6 +111,31 @@ impl Route {
             self.state_at = now
         }
     }
+    // The semantic parser chose primary and lane independently of step zero.
+    // Only an eligible step zero owns the current distance and ETA. A position
+    // carrying a duration without a distance remains useful for this step.
+    fn view(&self, now: i64, args: &mut [i32; 5]) -> i32 {
+        let status = self.snapshot(now);
+        let [count, primary, lane, meters, present] = *args;
+        let current = status != 0 && (1..=64).contains(&count);
+        let measured = current && status == 3 && present == 1;
+        let index = |i| {
+            if current && (0..count).contains(&i) {
+                i
+            } else {
+                -1
+            }
+        };
+        *args = [
+            index(0),
+            index(primary),
+            index(lane),
+            if measured { meters } else { -1 },
+            i32::from(measured),
+        ];
+        status
+    }
+
     fn snapshot(&self, now: i64) -> i32 {
         if !(0..=FRESH).contains(&now.saturating_sub(self.last_at)) {
             return 0;
@@ -178,16 +203,17 @@ impl Envelope {
     fn matches(&self, kind: i32, crc: i32, now: i64) -> bool {
         self.phase == RECEIVING && kind == self.kind && crc == self.crc && self.fresh(now)
     }
-    fn chunk(&mut self, offset: i32, bytes: &mut [u8]) -> Option<usize> {
-        if offset != self.used || offset < 0 {
+    fn chunk(&mut self, offset: i32, text: &[u16], dst: &mut [u8]) -> Option<usize> {
+        if offset != self.used || offset < 0 || !(1..=MAX_BYTES).contains(&self.length) {
             return None;
         }
-        let size = decode(bytes)?;
-        self.used = self.used.checked_add(size as i32)?;
-        if self.used > self.length {
+        let n = decode(text, dst)?;
+        let end = offset.checked_add(n as i32)?;
+        if end > self.length {
             return None;
         }
-        Some(size)
+        self.used = end;
+        Some(n)
     }
     fn commit(&mut self, length: i32, body: &[u8], now: i64) -> Option<i32> {
         if self.used != length
@@ -258,15 +284,56 @@ impl Envelope {
     }
 }
 
-// The message is owned by the Java receiver. Decode a private copy of
-// its chunk before writing any bytes back. The complete body is checked
-// again immediately before parsing, even with a zero-length payload.
-fn chunk(s: &mut Envelope, b: &ByteArray<'_>, offset: i32) -> Option<usize> {
-    let mut buf = [MaybeUninit::uninit(); MAX_HEX];
-    let text = b.read_all(&mut buf).ok()?;
-    let n = s.chunk(offset, text)?;
-    b.write(0, text.get(..n)?).ok()?;
-    Some(n)
+// One complete, bounded CHUNK from the receiver's monitor. No Java
+// string, body or array reference survives the call. Decode into a local
+// block and check the whole interval before touching the receiver's body.
+// The independent COMMIT checksum and semantic parser remain mandatory.
+pub(super) unsafe extern "system" fn native_route_chunk(
+    env: JniEnv,
+    _: *mut c_void,
+    state: *mut c_void,
+    body: *mut c_void,
+    text: *mut c_void,
+    now: i64,
+) -> i32 {
+    let read = || {
+        // SAFETY: state is the live int[] of this JNI call.
+        let (frame, state) = unsafe { JniLocalFrameGuard::with_words(&env, state) }.ok()?;
+        if state.length() != 36 || now < 0 {
+            return None;
+        }
+        let mut storage = [MaybeUninit::uninit(); 36];
+        let words = state.read_all(&mut storage).ok()?;
+        let (args, memory) = words.split_first_chunk_mut::<5>()?;
+        let (wire, history) = memory.split_at_mut_checked(10)?;
+        let mut s = Envelope::get(&mut wire.iter())?;
+        let [kind, offset, crc, chars, _] = *args;
+        if !s.matches(kind, crc, now) || !(1..=MAX_HEX as i32).contains(&chars) {
+            return None;
+        }
+        Route::get(&mut history.iter())?;
+        // SAFETY: body is the byte[] of this same JNI call.
+        let dest = unsafe { ByteArray::open(&env, body) }.ok()?;
+        if dest.length() != s.length {
+            return None;
+        }
+        let mut units = [0u16; MAX_HEX];
+        // SAFETY: the registered third parameter is a live String or null.
+        let text = unsafe { frame.string_units(text, &mut units) }.ok()?;
+        if text.len() != chars as usize {
+            return None;
+        }
+        let mut decoded = [0; MAX_HEX / 2];
+        let n = s.chunk(offset, text, &mut decoded)?;
+        s.put(&mut wire.iter_mut())?;
+        args[0] = offset;
+        args[1] = n as i32;
+        // If either JNI write fails, the caller discards the entire stream.
+        dest.write(offset, decoded.get(..n)?).ok()?;
+        state.write(0, words).ok()?;
+        Some(1)
+    };
+    read().unwrap_or(-1)
 }
 
 #[inline(never)]
@@ -299,6 +366,29 @@ fn digest(b: &ByteArray<'_>, v: &mut [i32]) -> Option<i32> {
     Some(1)
 }
 
+// COMMIT acknowledges bytes independently of semantic validity. Return
+// both the next 64-bit sequence and the bounded number used by log readers.
+fn receipt(sequence: i64, args: &mut [i32; 5]) {
+    let next = sequence.wrapping_add(1).max(1);
+    let ticket = if sequence > 0 {
+        // KitKat's DSO has no 64-bit division runtime. Each base-32
+        // digit fits in u32 even at the maximum remainder.
+        let value = sequence.wrapping_sub(1) as u64;
+        let mut rem = 0u32;
+        for shift in (0u32..13).rev() {
+            let digit = value.wrapping_shr(shift.wrapping_mul(5)) as u32 & 31;
+            rem = ((rem << 5) | digit) % 99_999_999;
+        }
+        rem.wrapping_add(1) as i32
+    } else {
+        0
+    };
+    args[0] = next as i32;
+    args[1] = (next >> 32) as i32;
+    args[2] = ticket;
+}
+
+#[inline(never)]
 pub(super) fn dispatch(
     op: i32,
     v: &mut [i32],
@@ -312,23 +402,24 @@ pub(super) fn dispatch(
     let (args, mem) = v.split_first_chunk_mut::<5>()?;
     let (wire, history) = mem.split_at_mut_checked(10)?;
     let mut s = Envelope::get(&mut wire.iter())?;
+    let (history, reply) = history.split_at_mut_checked(16)?;
     let mut route = Route::get(&mut history.iter())?;
+    // Never alias the transport kind/length/CRC: END may follow a snapshot
+    // or the diagnostics callback with those same input words.
     if op == SNAPSHOT {
-        return Some(route.snapshot(now));
+        let fields = reply.first_chunk_mut::<5>()?;
+        let status = route.view(now, fields);
+        // Eligibility is independent of a secondary step or its lane image.
+        // The first bit still authorizes a position ETA, even without metres.
+        if fields[0] == 0 && super::guidance::known(i32::try_from(aux).ok()?) {
+            fields[4] |= 2;
+        }
+        return Some(status);
     }
     let [kind, length, crc, chars, flags] = *args;
     let result = match op {
         BEGIN if chars == 0 => s.begin(kind, length, crc, now)?,
         END => s.end(kind, length, crc)?,
-        CHUNK if s.matches(kind, crc, now) => {
-            let bytes = body?;
-            if bytes.length() != chars {
-                return None;
-            }
-            args[0] = s.used;
-            args[1] = chunk(&mut s, bytes, length)? as i32;
-            1
-        }
         COMMIT if chars == 0 && s.matches(kind, crc, now) => {
             let bytes = body?;
             if bytes.length() != length {
@@ -356,6 +447,9 @@ pub(super) fn dispatch(
         }
         _ => s.control(op, now, flags)?,
     };
+    if op == COMMIT && aux > 0 {
+        receipt(aux, reply.first_chunk_mut::<5>()?);
+    }
     s.put(&mut wire.iter_mut())?;
     route.put(&mut history.iter_mut())?;
     Some(result)
@@ -365,15 +459,65 @@ pub(super) fn dispatch(
 mod tests {
     use super::*;
     #[test]
+    fn snapshot_preserves_distinct_roles_and_receipt_limits() {
+        let mut route = Route::default();
+        route.apply(NEW_EPOCH, 1, 1);
+        let mut v = [3, 2, 1, 42, 1];
+        assert_eq!(route.view(1, &mut v), 1);
+        assert_eq!(v, [0, 2, 1, -1, 0]);
+        route.apply(FIX, 10, 0);
+        for (now, status, eligible) in [
+            (9, 0, false),
+            (10, 3, true),
+            (15_010, 3, true),
+            (15_011, 0, false),
+        ] {
+            v = [3, 2, 1, -1, 1];
+            assert_eq!(route.view(now, &mut v), status);
+            assert_eq!(
+                v,
+                if eligible {
+                    [0, 2, 1, -1, 1]
+                } else {
+                    [-1, -1, -1, -1, 0]
+                }
+            );
+        }
+        v = [0, 0, 0, 20, 1];
+        assert_eq!(route.view(10, &mut v), 3);
+        assert_eq!(v, [-1, -1, -1, -1, 0]);
+        v = [1, 1, -3, 0, 1];
+        assert_eq!(route.view(10, &mut v), 3);
+        assert_eq!(v, [0, -1, -1, 0, 1]);
+        let mut state = 0x6531_24a0_4315_9ef2u64;
+        for _ in 0..10_000 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let seq = ((state >> 1) as i64).max(1);
+            receipt(seq, &mut v);
+            assert_eq!(v[2], ((seq - 1) % 99_999_999 + 1) as i32);
+        }
+        for seq in [1, 99_999_999, 100_000_000, 1i64 << 39, i64::MAX] {
+            receipt(seq, &mut v);
+            assert_eq!(
+                i64::get(&mut v.iter()),
+                Some(if seq == i64::MAX { 1 } else { seq + 1 })
+            );
+            assert_eq!(v[2], ((seq - 1) % 99_999_999 + 1) as i32);
+        }
+    }
+    #[test]
     fn hex_accepts_either_case_but_never_truncates() {
-        let mut input = *b"aB00E1";
-        assert_eq!(decode(&mut input), Some(3));
-        assert_eq!(input[0], 0xab);
-        assert_eq!(input[2], 0xe1);
-        assert_eq!(decode(&mut [b'0'; 513]), None);
-        assert_eq!(decode(&mut [b'g', b'0']), None);
-        assert_eq!(decode(&mut [b'1'; 3]), None);
-        assert_eq!(decode(&mut []), None);
+        let mut dst = [0; MAX_HEX / 2];
+        assert_eq!(decode(&b"aB00E1".map(u16::from), &mut dst), Some(3));
+        assert_eq!(&dst[..3], &[0xab, 0, 0xe1]);
+        assert_eq!(decode(&[48; 512], &mut dst), Some(256));
+        assert_eq!(decode(&[48; 513], &mut dst), None);
+        assert_eq!(decode(&[48; 514], &mut dst), None);
+        assert_eq!(decode(&[103, 48], &mut dst), None);
+        assert_eq!(decode(&[48, 0x130], &mut dst), None);
+        assert_eq!(decode(&[49; 3], &mut dst), None);
+        assert_eq!(decode(&[], &mut dst), None);
+        assert_eq!(decode(&[48; 4], &mut [0; 1]), None);
     }
     #[test]
     fn hold_during_a_live_packet_keeps_the_matching_end() {
@@ -383,8 +527,9 @@ mod tests {
         assert_eq!(s.control(HOLD, 3000, 0), Some(1));
         assert!(s.matches(STATE, c, 3000));
         assert!(!s.matches(STATE, c, 3001));
-        let mut digits = *b"4142";
-        assert_eq!(s.chunk(0, &mut digits), Some(2));
+        let mut dst = [0; 2];
+        assert_eq!(s.chunk(0, &b"4142".map(u16::from), &mut dst), Some(2));
+        assert_eq!(dst, *b"AB");
         assert_eq!(s.commit(2, b"AC", 3000), None);
         assert_eq!(s.commit(2, b"AB", 3000), Some(1));
         assert_eq!(s.control(ARM, 3000, EXISTS), Some(0));
@@ -433,6 +578,6 @@ mod tests {
         s.control(HOLD, 3000, 0);
         assert_eq!(s.begin(STATE, 1, 1, 3000), None);
         assert_eq!(s.begin(STATE, 1, 1, 3001), Some(1));
-        assert_eq!(s.chunk(1, &mut [48, 48]), None);
+        assert_eq!(s.chunk(1, &[48, 48], &mut [0; 1]), None);
     }
 }

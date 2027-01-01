@@ -1,6 +1,26 @@
 # 국내형 Gen5W의 USB Wi-Fi와 무선 프로젝션
 
-이 문서는 **1.0.3-r4**에 적용합니다. 단풍은 차량에서 이미 구동 중인 Wi-Fi를 확인하고 무선 Android Auto(AA)와 CarPlay(CP)에 연결합니다. 드라이버 설치, 핫스팟 생성, 주파수 선택은 차량 또는 Wi-Fi 지원 패키지가 담당합니다. NEMESIS와 순정 방화벽 시작 파일은 그대로 유지합니다.
+기본 절차는 **1.0.3-r4** 기준입니다. 개발판의 정비 안내는 1.0.5-r5에서 추가했고 1.0.5-r6에서 설치 상태별 절차를 구분했습니다. 단풍은 차량에서 이미 구동 중인 Wi-Fi를 확인하고 무선 Android Auto(AA)와 CarPlay(CP)에 연결합니다. 드라이버 설치, 핫스팟 생성, 주파수 선택은 차량 또는 Wi-Fi 지원 패키지가 담당합니다. NEMESIS와 순정 방화벽 시작 파일은 그대로 유지합니다.
+
+## 개발판의 JMK Wi-Fi 첫 설치와 HMG-API 제거
+
+단풍은 `jmk-ambient-sound`, `jmk-wifi`, `jmk-map-menu`, `usbwifi.hotspot`을 각각 허용합니다. Wi-Fi 제공자는 하나만 선택하세요. [JMK Wi-Fi 3.0.3](https://github.com/JMK-labs/jmk-gen5w/tree/165fb8cb03cd22c1ed69ea8861d80b3d2f884e84/update)은 `usbwifi.hotspot`과 함께 설치할 수 없습니다.
+
+JMK Wi-Fi를 처음 설치할 때는 JMK 런처와 Wi-Fi를 단풍보다 먼저 설치하세요. 이미 무선 연결이 되면 이 절차를 위해 드라이버를 다시 설치할 필요가 없습니다.
+
+이미 단풍이 설치되어 있으면 JMK Wi-Fi 3.0.3이 `libhardware_legacy.so`의 순정 상태를 확인하지 못해 `preinstall failed rc=1`로 멈출 수 있습니다. [HMG-API 1.1.0 복원](https://github.com/Open-HMG/HMG-API/blob/v1.1.0/core/runtime/java/hmgapi/engine/Engine.java#L2138-L2166)에서 `.hmgapi-new` 생성 시 `EROFS`가 보이면 권한 XML을 복원하지 못한 상태입니다. 두 경우 모두 [NEMESIS 1.17.4](https://github.com/xwtk/hmg_nemesis/blob/v1.17.4/NEMESIS%20Source/native/livepatch.c#L326-L389)와 [1.18.0](https://github.com/xwtk/hmg_nemesis/blob/v1.18.0/NEMESIS%20Source/native/livepatch.c#L343-L409)의 읽기 전용 디렉터리 적용 방식과 관련이 있습니다. `rc=1`만으로 원인을 단정할 수는 없습니다.
+
+[설치 제보 #8의 후속 안내](https://github.com/WSLE816/Danpung/issues/8#issuecomment-8190781654)처럼 단풍에서 추가한 라이브러리 4개와 권한 XML 4개는 두 폴더를 통해 노출됩니다. LivePatch가 활성화되면 `/system/lib`와 `/system/etc/permissions`에 읽기 전용 디렉터리가 보일 수 있습니다. 이 상태에서는 원본 파일을 찾거나 임시 파일을 만드는 다른 패키지의 작업이 실패할 수 있습니다.
+
+- **단풍을 이미 제거한 경우**　JMK Wi-Fi가 정상이라면 그대로 두세요. HMG-API 제거가 남았다면 다른 LivePatch의 영향도 확인하고 [HMG-API 공식 제거 절차](https://github.com/Open-HMG/HMG-API/tree/v1.1.0)와 재부팅을 마친 뒤 단풍을 다시 설치하세요. 제거가 실패했다면 원본 백업과 복구 기록을 보존하세요.
+- **단풍 사용 중**　정비할 때마다 단풍을 제거할 필요는 없습니다. 아래 순서를 따르세요.
+
+1. P단으로 정차 후 로그와 설정을 USB로 보관합니다. 진행 중인 설치나 제거가 끝날 때까지 기다립니다.
+2. 단풍 **진단 → 안전 모드 전환 (순정 부팅)**으로 재부팅합니다. 모든 LivePatch 패키지에 영향을 줍니다. 1.0.5-r5부터 **진단 → LivePatch**의 **패치 해제 확인** 표시를 살핍니다. 미확인 상태면 작업을 멈추고 진단 로그를 보관합니다.
+3. 필요한 작업만 공식 설치기 또는 제거기로 한 건씩 진행합니다. HMG-API 복원이 중단된 경우 기존 복구 기록과 백업을 남겨 둔 채 공식 제거 절차부터 마칩니다. 실패했다면 다른 설치를 이어서 실행하지 않고 최초 실패 문구를 보관합니다.
+4. 작업이 끝나면 **진단 → 안전 모드 해제 (단풍 복귀)**를 선택하고 재부팅한 뒤 **진단 → 무결성**과 무선 연결을 확인합니다. 설치·제거 과정에서 재부팅이 있었다면 다음 작업 전 적용 상태를 다시 확인합니다.
+
+여기서 해제 확인은 NEMESIS가 보고한 패치 상태입니다. 타사 패키지의 설치 결과는 해당 설치기에서 확인하세요. `/system`을 강제로 변경하거나 파일을 직접 지우지 마세요.
 
 ## 먼저 관리 앱에서 확인할 사항
 

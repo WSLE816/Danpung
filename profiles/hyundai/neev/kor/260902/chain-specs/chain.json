@@ -65,8 +65,8 @@
   },
   "owner": {
     "base_dex_sha256": "dd3fddc1bc2fc1c7c684cb40a4e6f55f67c3c132da97ce4d707ec01411c10ba0",
-    "expected_dex_sha256": "8f465560ab171699f3af52397d8e18e355f41e6f587959ef461f16d2d8792540",
-    "expected_delta_sha256": "be6d083aeb5dc7a2f1c991658bceb612d75e26ea172c14b3367edb765142ad0f"
+    "expected_dex_sha256": "8b773265c478a05f9edff020f254a8d254d8a14afb1816b5c3e8cd8f2e35ec21",
+    "expected_delta_sha256": "912b9af02b1a57cded8eea9e4e753717f9fec0ef041ffb8297394d141fed4fd4"
   },
   "delete": {
     "base_dex_sha256": "c0164495b09e7d3d7af0ec7963500dc14de7f4f4635977a2e2713a72144647ff",

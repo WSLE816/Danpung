@@ -107,7 +107,7 @@ sequenceDiagram
 
     NAVI->>NAVI: e.a.sendClusterData / NativeCall.sendClusterParser (0x17ef)
     NAVI->>NAVI: projectionRoute()==true & src()==SRC_PHONE
-    Note over NAVI,CLU: naviDataGate · naviParserGate가 순정 0x17ef 차단, DanpungJunction.stockKeep()이 0x17e4 차단
+    Note over NAVI,CLU: naviDataGate · naviParserGate가 순정 0x17ef 차단, DanpungStockJunction.keep()이 0x17e4 차단
 ```
 
 ### 2.3 차선 소유권(`sys.danpung.{aa,cp}`), `HKMC_Navi_ExSL` 게이트, `DanpungResend`

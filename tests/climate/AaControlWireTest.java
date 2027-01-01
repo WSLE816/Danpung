@@ -8,8 +8,9 @@ import java.util.Random;
 import kr.danpung.dnative.DAaBridge;
 
 import static kr.danpung.DanpungCcProto.*;
+import static kr.danpung.AaCodecProbe.*;
 
-/** Byte-accurate r3 vectors. No phone, system services or host-specific car settings are used. */
+/** Byte-accurate vectors with explicit rail affinities. No phone, system services or host-specific car settings are used. */
 public final class AaControlWireTest {
     private final MessageDigest digest;
     private int cases;
@@ -173,6 +174,9 @@ public final class AaControlWireTest {
         int[] output = new int[LISTEN_HEADER + MAX_LISTENERS * LISTEN_WORDS];
         Arrays.fill(output, -101);
         byte[] result = subscribe(request, spec, output);
+        int[] trace = new int[LISTEN_TRACE];
+        if (!Arrays.equals(result, subscribe(request, spec, trace)))
+            throw new AssertionError("diagnostic listener replay changed ACK");
         int[] plan = new int[LISTEN_BUFFER];
         if (!Arrays.equals(result, subscribe(request, spec, plan)))
             throw new AssertionError("delivery plan changed the ACK");
@@ -180,6 +184,8 @@ public final class AaControlWireTest {
         int count = listeners(request, spans, MAX_LISTENERS);
         if (output[0] != count || (count < 0) != (result == null)) throw new AssertionError("count");
         if (count < 0) return;
+        if (trace[0] != count || trace[1] != output[1] || trace[2] != request.length - 2)
+            throw new AssertionError("listener trace header");
         int[] status = new int[count], fields = new int[7];
         int accepted = 0, seen = 0, next = LISTEN_PLAN + 1;
         for (int i = 0; i < count; i++) {
@@ -197,6 +203,10 @@ public final class AaControlWireTest {
             }
             if (mask != 0) accepted++;
             else status[i] = LISTENER_FAILED;
+            int base = 3 + 4 * i;
+            if (trace[base] != output[row] || trace[base+1] != output[row+1]
+                    || trace[base+2] != output[row+2] || trace[base+3] != status[i])
+                throw new AssertionError("listener trace row " + i);
             for (int slot = 0; slot < LISTENER_SLOTS; slot++) {
                 if ((mask & ~seen & (1 << slot)) == 0) continue;
                 int from = fields[2] == 0 && areaBits(slot) != 0 ? -1 : fields[5];
@@ -223,7 +233,7 @@ public final class AaControlWireTest {
                     for (int k = VALUE_INT; k <= VALUE_BOOL; k++) {
                         int raw = k == VALUE_FLOAT ? Float.floatToIntBits(23.5f) : k == VALUE_BOOL ? 1 : -2;
                         byte[] m = packet(SET_REQUEST, input, value(k, raw), new byte[]{5, 11});
-                        if (!setRequest(m, old) || !DAaBridge.controlSet(m, spec, 17, 255, full))
+                        if (!setRequest(m, old) || !DAaBridge.nativeControlSet(m, spec, 17, 255, full))
                             throw new AssertionError("rejected request");
                         boolean valid = property(m, old[0], old[1], decoded);
                         if (valid) { old[0] = decoded[5]; old[1] = decoded[6]; }
@@ -239,8 +249,8 @@ public final class AaControlWireTest {
             }
         }
         int[] spec = presetSpec(3);
-        if (DAaBridge.controlSet(packet(LISTEN_REQUEST, property(PAIR_FAN)), spec, 0, 0, full)
-                || DAaBridge.controlSet(new byte[]{(byte)128, 1, 10, -1}, spec, 0, 0, full))
+        if (DAaBridge.nativeControlSet(packet(LISTEN_REQUEST, property(PAIR_FAN)), spec, 0, 0, full)
+                || DAaBridge.nativeControlSet(new byte[]{(byte)128, 1, 10, -1}, spec, 0, 0, full))
             throw new AssertionError("wrong channel operation or bad length");
         byte[] fan = packet(SET_REQUEST, property(PAIR_FAN), value(VALUE_INT, 5));
         int[] queue = new int[QUEUED_WORDS];
@@ -253,7 +263,7 @@ public final class AaControlWireTest {
             queue[S_ACTIVE] = 1;
             queue[S_SLOTS + 3] = PAIR_FAN;
             if (pending >= 0) queue[S_SLOTS + pending] = PAIR_FAN;
-            if (!DAaBridge.controlSet(fan, spec, 0, 0, queue) || queue[S_SHOWN] != 5
+            if (!DAaBridge.nativeControlSet(fan, spec, 0, 0, queue) || queue[S_SHOWN] != 5
                     || queue[S_REASON] != (pending < 0 ? 4 : 0) || queue[S_DEST] != pending
                     || queue[S_REPLACE] != (pending < 0 ? 0 : 1))
                 throw new AssertionError("wrapped SET queue " + pending);
@@ -262,7 +272,7 @@ public final class AaControlWireTest {
                 Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY}) {
             int[] request = new int[QUEUED_WORDS];
             byte[] temp = packet(SET_REQUEST, property(0), value(VALUE_FLOAT, Float.floatToRawIntBits(f)));
-            if (!DAaBridge.controlSet(temp, spec, 0, 0, request)
+            if (!DAaBridge.nativeControlSet(temp, spec, 0, 0, request)
                     || request[S_SHOWN] != Math.max(-9999, Math.min(9999, Math.round(f * 2f))))
                 throw new AssertionError("ev=8 half degree " + f);
         }
@@ -293,13 +303,40 @@ public final class AaControlWireTest {
             throw new AssertionError("partial response");
     }
 
+    private static void channelRouting() {
+        int[] note = new int[4];
+        for (int kind = 0; kind <= 65535; kind++) {
+            byte[] frame = {(byte)(kind >>> 8), (byte)kind};
+            int mode = DAaBridge.projection(203, note, frame, 0, 0);
+            int want = kind == LISTEN_REQUEST ? 1 : kind == SET_REQUEST ? 2 : 0;
+            if (mode != want || DAaBridge.projection(203, note, frame, 1, 0) != kind)
+                throw new AssertionError("channel routing " + kind);
+            if (mode == 0 && !Arrays.equals(note, kind == ACTION ?
+                    new int[]{10,0,0,0} : new int[]{12,kind,2,2}))
+                throw new AssertionError("unrecognized action or command " + kind);
+        }
+        int[] sets = new int[6];
+        for (int i=0; i<16; i++) {
+            int at = i & 3;
+            if (DAaBridge.projection(204,sets,null,at,21)!=1
+                    || DAaBridge.projection(204,sets,null,at,21)!=2
+                    || DAaBridge.projection(204,sets,null,at,0)>=0
+                    || DAaBridge.projection(88,sets,null,0,0)!=(1<<21)
+                    || DAaBridge.projection(204,sets,null,at,-1)!=0
+                    || DAaBridge.projection(88,sets,null,0,0)!=0)
+                throw new AssertionError("head or pending mask " + i);
+        }
+        System.out.println("Channel 13 headers=65536 SET ring=16");
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 1) System.load(args[0]);
         AaControlWireTest t = new AaControlWireTest();
         t.layouts();
-        t.compare("layouts", "12683 3bbc00eebbae5b5c4bb12e4142a71b4df394d6d0af2fbd16a1899678e391cd25");
+        t.compare("layouts", "12683 1bf50d6da9cbb35c70018e55ebde4819a0f55a8a54789a422e762270a3d4dcdc");
         commands();
         subscriptions();
+        channelRouting();
         t.inputs();
         t.compare("requests", "21709 bb514b392ff709849002b8660766c2b2f93a5a2daafc2abce6e6fc600d877c3d");
     }

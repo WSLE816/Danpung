@@ -195,6 +195,14 @@ public final class StopReasonTest {
         wired();
         notAsked();
         recordingOff();
+        FakeAutoOps logger = new FakeAutoOps() {
+            public void log(String row) { System.out.println("AUTO " + row); }
+        };
+        for (int[] item : new int[][] {
+            {0,1,3}, {1,0,0}, {4,3,0}, {4,4,1}, {4,5,1}, {4,0,1}, {4,0,2}, {4,0,0}, {5,0,0},
+            {2,3,0}, {3,4,0}, {12,3,0}, {16,3,1}, {16,2,0}, {18,3,0}, {19,3,0},
+            {20,0,0}, {20,1,0}, {20,3,115}
+        }) DanpungProjectionOwner.AutoCarPlay.report(logger, 1, item[0], item[1], item[2]);
         for (String line : kept) System.out.println("ROW " + line);
     }
 }

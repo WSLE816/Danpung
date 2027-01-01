@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! DCP2 정책 프레임과 세션별 DPL4 승인 상태. 외부 I/O 없이 처리한다.
 
+pub(super) mod producer;
 use d_kitkat_rt::abi_generated::{D_CP_LATCH_MAGIC, D_CP_SESSION_VERSION};
 use dcp_geometry::{AirPlayDisplaySettings as Display, Basis, GeometryError, Millimeters, Pixels};
 
@@ -154,6 +155,10 @@ fn valid_flags(flags: u16) -> bool {
     ((flags >> 6) & 7) <= 4 && ((flags >> 9) & 3) <= 2 && ((flags >> 12) & 7) <= 4
 }
 
+pub(super) fn phone_pref(v: i32) -> i32 {
+    if matches!(v, -1..=2 | 9) { v } else { 99 }
+}
+
 fn mul_div_round(a: i32, b: i32, d: i32) -> Result<i32, GeometryError> {
     if a <= 0 || b <= 0 || d <= 0 {
         return Err(GeometryError::NonPositiveDimension);
@@ -261,7 +266,7 @@ impl Policy {
             || (policy.caps_mask > 0x1fff_ffff && policy.caps_mask & 0x18 == 0)
             || !valid_flags(policy.flags)
             || policy.ui_sync_event > 2
-            || !matches!(policy.phone_ui_pref, -1 | 0 | 1 | 2 | 9 | 99)
+            || phone_pref(i32::from(policy.phone_ui_pref)) != i32::from(policy.phone_ui_pref)
         {
             return Err(PolicyError::Field);
         }

@@ -10,8 +10,9 @@ import java.util.Arrays;
 import java.util.Random;
 
 import static kr.danpung.DanpungCcProto.*;
+import static kr.danpung.AaCodecProbe.*;
 
-/** Frozen r3 parser outputs, including both rails, removed legacy controls and token conflicts. */
+/** Parser outputs with explicit passenger affinity, including both rails, removed legacy controls and token conflicts. */
 public final class AaControlLayoutTest {
     private static final String[] TOKENS = {"TEMP_DRV", "TEMP_PASS", "FAN_SPEED", "FAN_DIR", "AC",
             "AUTO", "RECIRC", "DUAL", "FRONT_DEF", "REAR_DEF", "SMART_SEAT_DRV", "SMART_SEAT_PASS",
@@ -81,7 +82,7 @@ public final class AaControlLayoutTest {
         for (byte b : digest.digest()) result.append(Integer.toHexString((b & 255) | 256).substring(1));
         String s = accepted + " " + rejected + " " + result;
         System.out.println("AA rails " + s);
-        if (!s.equals("1926 3565 9601ff7f4873c355f084a7048a14babeccd2e2d1eee6f52ac06f836cea00b98c")) throw new AssertionError(s);
+        if (!s.equals("1926 3565 dd297337ca43966590ee70dbe9367e12b5853a555c08c7acf11a0a47069db7bb")) throw new AssertionError(s);
     }
 
     private static void profileRows() throws Exception {
@@ -129,13 +130,15 @@ public final class AaControlLayoutTest {
     }
 
     private static boolean selectSmartWheel(int[] spec, int[] seed) {
-        int[] session = kr.danpung.dnative.DAaBridge.controlSession(spec, seed, 18);
+        int[] session = AaCodecProbe.session(spec, seed, 18);
         if (session == null) throw new AssertionError("discovery");
         return (spec[SPEC_FLAGS] & FLAG_USE_MAX_AC) != 0;
     }
 
     private static void endpoint() {
         for (int id = 1; id <= 7; id++) {
+            if (AaCodecProbe.session(presetSpec(id), null, 18) == null)
+                throw new AssertionError("live session endpoint " + id);
             byte[] entry = entry(id);
             StringBuilder expected = new StringBuilder("dpcc1:");
             for (byte b : entry) expected.append(Integer.toHexString(256 | (b & 255)).substring(1));

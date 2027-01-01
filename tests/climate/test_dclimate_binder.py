@@ -10,7 +10,8 @@ import tempfile
 import unittest
 import zipfile
 
-from toolchain.chain.dalvik_verify import DexImage
+from toolchain.chain.dalvik_verify import DexImage, _iter_method_ops
+from tools.build import ensure_wireless_host
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,13 +23,13 @@ MEMBER = "dp-manager/DClimateBinder.jar"
 class BinderArtifactTest(unittest.TestCase):
     def test_hello_bitmap_has_same_order_and_signatures_as_dcore(self):
         rust = (ROOT / "src/d-native/crates/d-climate-wire/src/oem.rs").read_text(encoding="utf-8")
-        java = (MODULE / "kr/danpung/dclimate/DClimateProtocol.java").read_text(encoding="utf-8")
         contract = re.findall(r'= (0x\w+), (?:true|false), \d+, "(\w+)", "([^"]+)";', rust)
-        bindings = re.findall(r'new Method\((0x\w+), "(\w+)", "([^"]+)"\)', java)
+        bindings = [tuple(line.split("\t")) for line in
+                    (ROOT / "tests/climate/dcb/oem_v2.tsv").read_text(encoding="ascii").splitlines()]
         self.assertEqual(len(contract), 46)
         self.assertEqual(bindings, contract)
 
-    def test_packaged_dex_has_no_app_or_jni_dependency(self):
+    def test_packaged_dex_is_isolated_except_for_the_dcb1_binding(self):
         mapping = json.loads((ROOT / "packaging/files.json").read_text(encoding="utf-8"))
         with zipfile.ZipFile(ROOT / mapping[MEMBER]) as jar:
             self.assertEqual(jar.namelist(), ["classes.dex"])
@@ -37,15 +38,29 @@ class BinderArtifactTest(unittest.TestCase):
         self.assertTrue(all(cls.startswith(package) for cls in dex.classes))
         main = dex.classes[package + "DClimateBinderMain;"].methods[("main", "([Ljava/lang/String;)V")]
         self.assertEqual(main.access_flags & 9, 9)
-        self.assertFalse(any(m.access_flags & 0x100 for cls in dex.classes.values() for m in cls.methods.values()))
         self.assertFalse(any(t for t in dex.types if "Lkr/danpung/" in t and package not in t))
-        self.assertFalse(any(owner == "Ljava/lang/System;" and name in ("load", "loadLibrary")
-                             for owner, name, _ in dex.method_ids))
+        bridge = package + "DClimateProtocol;"
+        methods = {(name, method, sig) for name, cls in dex.classes.items()
+                   for (method, sig), entry in cls.methods.items() if entry.access_flags & 0x100}
+        self.assertEqual(methods, {(bridge, "nativeExchange", "(II[I[BJJ)J")})
+        self.assertIn(b"/system/lib/libDWireless.so", dex.data)
+        sites = set()
+        for name, cls in dex.classes.items():
+            for (method, _), entry in cls.methods.items():
+                if not entry.code_off:
+                    continue
+                for _, _, call in _iter_method_ops(dex, entry.code_off)[1]:
+                    if call[0] == "Ljava/lang/System;" and call[1] in {"load", "loadLibrary"}:
+                        sites.add((name, method, call[1]))
+                    if call[1] == "nativeExchange":
+                        self.assertEqual(name, bridge)
+        self.assertEqual(sites, {(bridge, "bind", "load"), (bridge, "bind", "loadLibrary")})
 
 
 class BinderJvmTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        ensure_wireless_host()
         android_home = os.environ.get("ANDROID_HOME")
         cached = Path.home() / ".cache/danpung/android/android.jar"
         sdk = Path(android_home) / "platforms/android-18/android.jar" if android_home else cached
@@ -65,6 +80,45 @@ class BinderJvmTest(unittest.TestCase):
             encoding="utf-8")
         subprocess.run([*opts, ROOT / "tests/climate/stubs/android/os/SystemClock.java", logger], check=True)
         cls.java = ["java", "-classpath", os.pathsep.join(map(str, (cls.classes, cls.android)))]
+
+    def test_runtime_oem_methods_match_frozen_wire_order(self):
+        # Check values consumed by Binder, including an absent service and
+        # a malformed id. A source-only table comparison can miss JNI shifts.
+        fixture = self.classes / "BindingTable.java"
+        fixture.write_text("""package kr.danpung.dclimate;
+public final class BindingTable {
+  public static void main(String[] args) {
+    int at=0;
+    for (DClimateProtocol.Method row : DClimateProtocol.METHODS) {
+      if (DClimateProtocol.methodIndex(row.id)!=at++ || row.service!=row.id>>>8)
+        throw new AssertionError("method ordinal");
+      System.out.printf("0x%04x\\t%s\\t%s%n",row.id,row.name,row.signature);
+    }
+    for(int id : new int[]{-1, 0, 0x100, 0x10101, 0xffff})
+      if (DClimateProtocol.methodIndex(id)!=-1) throw new AssertionError("invalid id");
+  }
+}""", encoding="ascii")
+        subprocess.run(["javac", "-d", self.classes, "-classpath", self.classes, fixture], check=True)
+        result = subprocess.check_output([*self.java, "kr.danpung.dclimate.BindingTable"], timeout=15)
+        self.assertEqual(result.decode("ascii").splitlines(),
+                         (ROOT / "tests/climate/dcb/oem_v2.tsv").read_text(encoding="ascii").splitlines())
+
+    def test_missing_library_or_stale_contract_emits_no_hello(self):
+        with tempfile.TemporaryDirectory() as directory:
+            empty = Path(directory)
+            source = MODULE / "kr/danpung/dclimate/DClimateProtocol.java"
+            text = source.read_text(encoding="utf-8")
+            changed = re.sub(r"BUILD_HASH = 0x[0-9a-f]{16}L", "BUILD_HASH = 0x0L", text)
+            self.assertNotEqual(changed, text)
+            bad = empty / source.name
+            bad.write_text(changed, encoding="utf-8")
+            subprocess.run(["javac", "-d", empty, bad], check=True)
+            stale = os.pathsep.join(map(str, (empty, self.classes, self.android)))
+            for args in ([*self.java, "-Djava.library.path=" + directory], ["java","-classpath",stale]):
+                result = subprocess.run([*args, "-Dtest.noisy.stdout=true", MAIN], input=b"", capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(b"climbridge v=1 side=binder stage=closed rc=-1", result.stderr)
+                self.assertEqual(result.stdout, b"")
 
     def test_oem_guards_stream_framing_and_listener_lifecycle(self):
         subprocess.run([*self.java, "kr.danpung.dclimate.DClimateBinderFixture"], check=True, timeout=30)

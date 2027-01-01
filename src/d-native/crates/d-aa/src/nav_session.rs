@@ -199,6 +199,7 @@ impl Session {
 
 // [0..8) raw arguments, [8..29) emitted numeric fields, [29..64)
 // opaque state and up to 64 per-step lane counts at the end.
+#[inline(never)]
 pub(super) fn dispatch(op: i32, v: &mut [i32], now: i64, gen: i64) -> Option<i32> {
     let (header, lanes) = v.split_at_mut_checked(64)?;
     let (args, rest) = header.split_first_chunk_mut::<8>()?;

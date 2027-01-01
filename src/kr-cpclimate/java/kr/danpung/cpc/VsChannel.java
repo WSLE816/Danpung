@@ -7,7 +7,6 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -19,7 +18,6 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import kr.danpung.dnative.DCarPlayBridge;
 
@@ -46,13 +44,11 @@ final class VsChannel extends Thread {
     static final String VS_FILE = "danpung-cpc.vs";
     static final String VS_PREV_FILE = "danpung-cpc.vs.prev";
     static final String VS_TMP_FILE = ".danpung-cpc.vs.tmp";
-    private static final int DIAG_MAX = 99999999;
 
     /** Session generation bumped on session end / teardown to isolate VehicleState across CarPlay sessions. */
     static volatile int sessionGen;
     /** the real car (DCoreClimateClient), attached to each session's VehicleState; null in tests without one */
     static volatile VehicleState.Car car;
-    static final int MAX_LOGGED = 200;
 
     /** Test/runtime override for expected active AirPlay peer IP. */
     static volatile InetAddress pinnedAirPlayPeer;
@@ -62,11 +58,6 @@ final class VsChannel extends Thread {
     private static int sessionPeerGen;
 
     private static final Object VS_FILE_LOCK = new Object();
-    private static final AtomicInteger CP_DISP_SEQ = new AtomicInteger();
-    private static volatile Method cpDispStage4Method;
-    private static volatile boolean cpDispStage4Probed;
-    private static volatile Method androidLogIMethod;
-    private static volatile boolean androidLogProbed;
 
     /** where the log goes: CpClimate's ModContext on the car, stdout in tests */
     interface Log {
@@ -80,107 +71,77 @@ final class VsChannel extends Thread {
     final VsChannel[] lanes;
     private final Runnable onListening;
     private final Object cipherLock = new Object();
-    private long connGen;
+    private final long[] connection = new long[1];
     private boolean cipherActive;
     volatile Socket current;
     private Writer writer;
     volatile ServerSocket server;
     private volatile boolean stopped;
 
-    boolean hasConnGen(long expected) {
-        return connGen == expected;
-    }
-
     void invalidateCipher() {
         synchronized (cipherLock) {
-            connGen++;
-            if (cipherActive) {
-                cipherActive = false;
-                DCarPlayBridge.streamCipherInit(lane, null);
-            }
+            connection[0]++;
+            if (cipherActive) DCarPlayBridge.streamCipherInit(lane, null);
+            cipherActive = false;
         }
     }
 
-    /** the open connection's sending half; one at a time, as the native cipher slot counts its frames */
-    static final class Writer {
+    /** Both VehicleState and UI Sync use one generation-checked transport. */
+    static class Writer {
         final OutputStream os;
         final int slot;
         final Socket sock;
         final VehicleState session;
-        private final Object hostCipher;
-        private final VsChannel ownerChannel;
         private final Object cipherGuard;
         private final long[] genCell;
         private final long expectedGen;
         private byte[] sealBuf = new byte[MAX_FRAME_BYTES];
 
         Writer(Socket sock, OutputStream os, int slot) {
-            this(sock, os, slot, null, null, null, null, 0L);
+            this(sock, os, slot, null, null, null, 0L);
         }
 
         Writer(Socket sock, OutputStream os, int slot, Object cipherGuard, long[] genCell, long expectedGen) {
-            this(sock, os, slot, null, null, cipherGuard, genCell, expectedGen);
+            this(sock, os, slot, null, cipherGuard, genCell, expectedGen);
         }
 
         Writer(Socket sock, OutputStream os, int slot, VehicleState session) {
-            this(sock, os, slot, session, null, null, null, 0L);
+            this(sock, os, slot, session, null, null, 0L);
         }
 
         Writer(Socket sock, OutputStream os, int slot, VehicleState session,
-               VsChannel ownerChannel, Object cipherGuard, long[] genCell, long expectedGen) {
+               Object cipherGuard, long[] genCell, long expectedGen) {
             this.sock = sock;
             this.os = os;
             this.slot = slot;
             this.session = session;
-            this.hostCipher = null;
-            this.ownerChannel = ownerChannel;
-            this.cipherGuard = cipherGuard;
+            this.cipherGuard = cipherGuard == null ? this : cipherGuard;
             this.genCell = genCell;
             this.expectedGen = expectedGen;
         }
 
-        Writer(Socket sock, OutputStream os, Object hostCipher, VehicleState session) {
-            this.sock = sock;
-            this.os = os;
-            this.slot = -1;
-            this.session = session;
-            this.hostCipher = hostCipher;
-            this.ownerChannel = null;
-            this.cipherGuard = null;
-            this.genCell = null;
-            this.expectedGen = 0L;
+        boolean receive(byte[] frame, int length, Inbox box) throws IOException {
+            int bytes = length - FRAME_OVERHEAD;
+            box.reserve(bytes);
+            synchronized (cipherGuard) {
+                if (genCell == null || genCell[0] != expectedGen) return false;
+                if (DCarPlayBridge.streamOpen(slot, frame, 0, length, box.bytes, box.used) != bytes)
+                    throw new IOException("stream authentication failed");
+            }
+            box.used += bytes;
+            return true;
         }
 
         synchronized void send(byte[] p) throws IOException {
-            if (hostCipher != null) {
-                try {
-                    java.lang.reflect.Method m = hostCipher.getClass().getDeclaredMethod("seal", byte[].class);
-                    m.setAccessible(true);
-                    os.write((byte[]) m.invoke(hostCipher, new Object[] { p }));
-                } catch (Exception e) {
-                    throw new IOException("hostCipher seal failed", e);
-                }
-                if (session != null) {
-                    session.noteTx();
-                }
-                return;
-            }
-            int frames = p.length == 0 ? 1 : (p.length + MAX_FRAME_PAYLOAD - 1) / MAX_FRAME_PAYLOAD;
-            int needed = p.length + frames * FRAME_OVERHEAD;
+            int needed = DCarPlayBridge.vehicle(119, p.length, 0, 0, null, 0, 0);
+            if (needed <= 0) throw new IOException("invalid stream package");
             if (sealBuf.length < needed) {
                 sealBuf = new byte[needed];
             }
             int sealedBytes;
-            if (cipherGuard != null) {
-                synchronized (cipherGuard) {
-                    boolean alive = ownerChannel != null ? ownerChannel.hasConnGen(expectedGen)
-                            : (genCell == null || genCell[0] == expectedGen);
-                    if (!alive) {
-                        throw new IOException("stale stream generation");
-                    }
-                    sealedBytes = DCarPlayBridge.streamSeal(slot, p, 0, p.length, sealBuf, 0);
-                }
-            } else {
+            synchronized (cipherGuard) {
+                if (genCell != null && genCell[0] != expectedGen)
+                    throw new IOException("stale stream generation");
                 sealedBytes = DCarPlayBridge.streamSeal(slot, p, 0, p.length, sealBuf, 0);
             }
             if (sealedBytes <= 0) {
@@ -289,28 +250,31 @@ final class VsChannel extends Thread {
     }
 
     VehicleState openSession(Socket sock, int packedLayout, int demoGeneration, int nativeSession) {
-        int mask = packedLayout & CpClimateCatalog.ALL, steps = packedLayout >>> 22;
         long now = VehicleState.monoMs();
-        int bit = 1 << lane;
         VehicleState target;
         boolean rotateSummary;
         synchronized (state) {
             if (sock != null && (current != sock || sock.isClosed())) return null;
             VehicleState cur = state[0];
-            if (cur != null && cur.sessionGen == sessionGen && (cur.boundLanes & bit) == 0
-                    && cur.demoGeneration == demoGeneration && cur.nativeSession == nativeSession) {
-                if (cur.climateMask != mask || cur.climateSteps != steps) return null;
-                cur.boundLanes |= bit;
+            int[] layout = {
+                    demoGeneration, nativeSession, cur == null ? 0 : 1, cur == null ? 0 : cur.sessionGen,
+                    cur == null ? 0 : cur.boundLanes, cur == null ? 0 : cur.demoGeneration,
+                    cur == null ? 0 : cur.nativeSession, cur == null ? 0 : cur.climateMask,
+                    cur == null ? 0 : cur.climateSteps };
+            int action = DCarPlayBridge.vehicle(120, lane, packedLayout, sessionGen, layout, 0, 0);
+            if (action != 1 && action != 2) return null;
+            if (action == 2) {
+                cur.boundLanes = layout[1];
                 out.log("VS" + lane + " joins the session's vehicle state");
                 target = cur;
                 rotateSummary = false;
             } else {
-                int nextGen = ++sessionGen;
+                sessionGen = layout[0];
                 clearSessionPeer();
-                VehicleState vs = new VehicleState(out, true, DanpungClimate.themeOn() && !DanpungClimate.controlsOn(), mask, steps, demoGeneration, nativeSession);
+                VehicleState vs = new VehicleState(out, true, DanpungClimate.themeOn() && !DanpungClimate.controlsOn(), layout[2], layout[3], demoGeneration, nativeSession);
                 vs.car = car;
-                vs.sessionGen = nextGen;
-                vs.boundLanes = bit;
+                vs.sessionGen = layout[0];
+                vs.boundLanes = layout[1];
                 vs.startedAt = now;
                 vs.seatSnapshot = SeatSnapshot.begin(dir, vs);
                 if (vs.car instanceof DCoreClimateClient) ((DCoreClimateClient) vs.car).seed(vs);
@@ -321,7 +285,7 @@ final class VsChannel extends Thread {
             }
         }
         if (rotateSummary) DanpungClimate.panelChanged();
-        writeVsSummary(dir, target, rotateSummary);
+        writeVsSummaryChecked(dir, target, rotateSummary, state, 0);
         return target;
     }
 
@@ -329,57 +293,27 @@ final class VsChannel extends Thread {
     static void endSession(VehicleState[] state, VsChannel[] lanes) {
         CarPlayPolicy.sessionEnded();
         clearSessionPeer();
-        Socket[] toClose = lanes == null ? null : new Socket[lanes.length];
-        VehicleState ending = null;
-        int endedGen = 0;
-        File endingDir = null;
-        if (lanes != null) {
-            for (int i = 0; i < lanes.length; i++) {
-                if (lanes[i] != null && lanes[i].dir != null) {
-                    endingDir = lanes[i].dir;
-                    break;
-                }
-            }
-        }
-        if (state != null) {
-            synchronized (state) {
-                ending = state[0];
-                endedGen = ++sessionGen;
-                state[0] = null;
-                if (lanes != null) {
-                    for (int i = 0; i < lanes.length; i++) {
-                        if (lanes[i] != null) {
-                            toClose[i] = lanes[i].current;
-                            lanes[i].current = null;
-                        }
-                    }
-                }
-            }
-        } else {
-            endedGen = ++sessionGen;
-            if (lanes != null) {
-                for (int i = 0; i < lanes.length; i++) {
-                    if (lanes[i] != null) {
-                        toClose[i] = lanes[i].current;
-                        lanes[i].current = null;
-                    }
-                }
+        Socket[] sockets = lanes == null ? null : new Socket[lanes.length];
+        VehicleState ending;
+        File directory = null;
+        int generation;
+        synchronized (state == null ? VsChannel.class : state) {
+            ending = state == null ? null : state[0];
+            generation = sessionGen = DCarPlayBridge.vehicle(142,sessionGen,0,0,null,0,0);
+            if (state != null) state[0] = null;
+            if (lanes != null) for (int i=0; i<lanes.length; i++) {
+                VsChannel channel = lanes[i];
+                if (channel == null) continue;
+                if (directory == null) directory = channel.dir;
+                sockets[i] = channel.current;
+                channel.current = null;
             }
         }
         DanpungClimate.panelChanged();
-        if (ending != null && endingDir != null) {
-            writeVsSummaryIfEndedGen(endingDir, ending, endedGen);
-        }
-        if (lanes != null) {
-            for (int i = 0; i < lanes.length; i++) {
-                if (lanes[i] != null) {
-                    lanes[i].invalidateCipher();
-                }
-            }
-        }
-        if (toClose != null) {
-            for (Socket s : toClose) if (s != null) close(s);
-        }
+        if (generation > 0 && ending != null && directory != null)
+            writeVsSummaryChecked(directory,ending,false,null,generation);
+        if (lanes != null) for (VsChannel ch : lanes) if (ch != null) ch.invalidateCipher();
+        if (sockets != null) for (Socket s : sockets) if (s != null) close(s);
     }
 
     /** Stops the listening ServerSocket and any active peer socket during service teardown. */
@@ -391,18 +325,17 @@ final class VsChannel extends Thread {
                 server = null;
             }
         }
-        Socket s;
-        if (state != null) {
-            synchronized (state) {
-                s = current;
-                current = null;
-            }
-        } else {
-            s = current;
-            current = null;
-        }
+        Socket socket = detach(null);
         invalidateCipher();
-        if (s != null) close(s);
+        if (socket != null) close(socket);
+    }
+
+    private Socket detach(Socket expected) {
+        synchronized (state != null ? state : this) {
+            Socket found = current;
+            if (expected == null || expected == found) current = null;
+            return found;
+        }
     }
 
     @Override
@@ -465,13 +398,7 @@ final class VsChannel extends Thread {
 
     void serve(Socket sock) {
         if (!DanpungClimate.controlsOn() && !DanpungClimate.themeOn()) {
-            if (state != null) {
-                synchronized (state) {
-                    if (current == sock) current = null;
-                }
-            } else if (current == sock) {
-                current = null;
-            }
+            detach(sock);
             close(sock);
             return;
         }
@@ -481,157 +408,97 @@ final class VsChannel extends Thread {
         VehicleState sessionVs = null;
         long myGen = 0L;
         try {
-            byte[] keys = readKeys();
-            if (keys == null) {
-                out.log("VS" + lane + " no keys from the SETUP: closed");
-                return;
-            }
             byte[] key64 = new byte[DCarPlayBridge.KEY_BYTES];
-            int mask;
-            int demoGeneration = keys.length >= 80 ? be32(keys, 76) : 0;
-            int nativeSession = keys.length == 84 ? be32(keys, 80) : 0;
+            int[] session = new int[3];
             int initRc;
             try {
-                System.arraycopy(keys, 8, key64, 0, DCarPlayBridge.KEY_BYTES);
-                mask = (keys[72] & 255) | ((keys[73] & 255) << 8) | ((keys[74] & 255) << 16) | ((keys[75] & 255) << 24);
-                if (hostKeyFiles) {
-                    DCarPlayBridge.tryInstallHostStreamEngine();
+                if (!readKeys(key64,session)) {
+                    out.log("VS" + lane + " no keys from the SETUP: closed");
+                    return;
                 }
                 synchronized (cipherLock) {
-                    if (state != null) {
-                        synchronized (state) {
-                            if (current != sock || sock.isClosed()) return;
-                        }
-                    } else if (sock.isClosed()) {
-                        return;
+                    synchronized (state == null ? cipherLock : state) {
+                        if ((state != null && current != sock) || sock.isClosed()) return;
                     }
-                    myGen = ++connGen;
+                    myGen = ++connection[0];
                     initRc = DCarPlayBridge.streamCipherInit(lane, key64);
                     cipherActive = initRc >= 0;
                 }
             } finally {
-                Arrays.fill(keys, (byte) 0);
                 Arrays.fill(key64, (byte) 0);
             }
             if (initRc < 0) {
                 out.log("VS" + lane + " cipher init failed: closed");
                 return;
             }
-            if (!validLayout(mask)) return;
             InputStream in = sock.getInputStream();
             OutputStream os = sock.getOutputStream();
-            sessionVs = openSession(sock, mask, demoGeneration, nativeSession);
+            sessionVs = openSession(sock, session[0], session[1], session[2]);
             if (sessionVs == null) return;
-            Writer w = new Writer(sock, os, lane, sessionVs, this, cipherLock, null, myGen);
+            Writer w = new Writer(sock, os, lane, sessionVs, cipherLock, connection, myGen);
             synchronized (this) {
                 if (current != sock || sock.isClosed()) return;
                 writer = w;
             }
             byte[] frameBuf = new byte[MAX_FRAME_BYTES];
-            byte[] plainBuf = new byte[32 * 1024];
-            int plainHave = 0;
+            Inbox box = new Inbox();
             boolean peerPinned = false;
-            while (readFrameHeader(in, frameBuf)) {
-                int len = (frameBuf[0] & 0xff) | ((frameBuf[1] & 0xff) << 8);
-                if (len > MAX_FRAME_PAYLOAD) {
-                    out.log("VS" + lane + " frame length " + len + " exceeds 16384: closed");
-                    return;
-                }
-                int sealedLen = 2 + len + 16;
-                if (!readFullyExact(in, frameBuf, 2, len + 16)) {
-                    out.log("VS" + lane + " truncated encrypted frame: closed");
-                    return;
-                }
-                if (plainHave > MAX_PACKAGE || plainHave + len > MAX_PLAIN_BUF) {
-                    out.log("VS" + lane + " package buffer limit exceeded: closed");
-                    return;
-                }
-                if (plainHave + len > plainBuf.length) {
-                    int nextCap = plainBuf.length;
-                    while (nextCap < plainHave + len && nextCap < MAX_PLAIN_BUF) {
-                        nextCap = nextCap <= MAX_PLAIN_BUF / 2 ? nextCap * 2 : MAX_PLAIN_BUF;
-                    }
-                    plainBuf = Arrays.copyOf(plainBuf, nextCap);
-                }
-                int opened;
-                synchronized (cipherLock) {
-                    if (connGen != myGen) return;
-                    opened = DCarPlayBridge.streamOpen(lane, frameBuf, 0, sealedLen, plainBuf, plainHave);
-                }
-                if (opened != len) {
-                    out.log("VS" + lane + " a frame didn't authenticate: closed");
-                    return;
-                }
+            int sealedLen;
+            while ((sealedLen = readFrame(in, frameBuf)) >= 0) {
+                if (!w.receive(frameBuf, sealedLen, box)) return;
                 if (!peerPinned) {
                     pinSessionPeer(sessionVs.sessionGen, sock.getInetAddress());
                     peerPinned = true;
                 }
-                plainHave += opened;
-                int at = 0;
-                while (plainHave - at >= HEADER) {
-                    int size = be32(plainBuf, at);
-                    if (size < HEADER || size > MAX_PACKAGE) {
-                        out.log("VS" + lane + " implausible package size " + size + ": closed");
-                        return;
-                    }
-                    if (plainHave - at < size) break;
-                    int kind = be32(plainBuf, at + 4), type = be32(plainBuf, at + 16);
-                    long token = (long) be32(plainBuf, at + 20) << 32 | (be32(plainBuf, at + 24) & 0xffffffffL);
-                    byte[] body = Arrays.copyOfRange(plainBuf, at + HEADER, at + size);
-                    sessionVs.noteRx();
-                    if (kind == SYNC) w.send(pack(REPLY, 0, token, new byte[0]));
-                    if (logged++ < MAX_LOGGED) out.log("VS" + lane + " kind=" + kind + " type=" + type + " bytes=" + body.length);
+                while (box.next()) {
+                    int kind=box.header[0], type=box.header[1];
+                    int report = sessionVs.noteRx(type, logged++);
+                    box.acknowledge(w);
+                    if ((report & 2) != 0) out.log("VS" + lane + " kind=" + kind + " type=" + type + " bytes=" + box.length());
                     VehicleState active;
                     synchronized (state) {
                         active = state[0];
                     }
                     if (active != sessionVs) return;
-                    if (kind != REPLY) {
-                        deliver(sessionVs, sessionVs.handle(lane, body));
+                    if ((box.header[4] & 2) != 0) {
+                        deliver(sessionVs, sessionVs.handle(lane, box.bytes, box.start, box.length()));
                         if (sessionVs.demo != null) sessionVs.demo.dispatch(this);
                     }
-                    if (shouldCheckpointSummary(sessionVs, type)) {
+                    if ((report & 1) != 0) {
                         writeLiveSessionSummary(sessionVs, myGen);
                     }
-                    at += size;
-                }
-                if (at > 0) {
-                    int rem = plainHave - at;
-                    if (rem > 0) {
-                        System.arraycopy(plainBuf, at, plainBuf, 0, rem);
-                    }
-                    plainHave = rem;
                 }
             }
             out.log("VS" + lane + " connection closed by the phone after " + logged + " message(s)");
         } catch (Throwable t) {
             out.log("VS" + lane + " connection ended: " + t.getClass().getSimpleName());
         } finally {
-            boolean removed;
-            synchronized (this) {
-                removed = writer != null && writer.sock == sock;
-                if (removed) writer = null;
+            release(sock, sessionVs, myGen);
+        }
+    }
+
+    private void release(Socket sock, VehicleState session, long generation) {
+        boolean removed;
+        synchronized (this) {
+            removed = writer != null && writer.sock == sock;
+            if (removed) writer = null;
+        }
+        try {
+            if (session != null) {
+                if (removed) session.mediaClosed(lane);
+                writeLiveSessionSummary(session, generation);
             }
-            if (sessionVs != null) {
-                if (removed) sessionVs.mediaClosed(lane);
-                writeLiveSessionSummary(sessionVs, myGen);
-            }
-            if (myGen != 0L) {
+        } finally {
+            if (generation != 0L) {
                 synchronized (cipherLock) {
-                    if (connGen == myGen) {
-                        connGen++;
+                    if (connection[0] == generation) {
+                        connection[0]++;
                         cipherActive = false;
                         DCarPlayBridge.streamCipherInit(lane, null);
                     }
                 }
             }
-            if (state != null) {
-                synchronized (state) {
-                    if (current == sock) current = null;
-                }
-            } else if (current == sock) {
-                current = null;
-            }
+            detach(sock);
             close(sock);
         }
     }
@@ -639,43 +506,29 @@ final class VsChannel extends Thread {
     private void writeLiveSessionSummary(VehicleState sessionVs, long myGen) {
         if (dir == null || sessionVs == null || myGen == 0L) return;
         synchronized (cipherLock) {
-            if (connGen != myGen) return;
-            if (state != null) {
-                synchronized (state) {
-                    if (state[0] != sessionVs || sessionVs.sessionGen != sessionGen) return;
-                }
-            } else if (sessionVs.sessionGen != sessionGen) {
-                return;
+            if (connection[0] != myGen) return;
+            synchronized (state == null ? cipherLock : state) {
+                if (sessionVs.sessionGen != sessionGen || (state != null && state[0] != sessionVs)) return;
             }
         }
         writeVsSummaryChecked(dir, sessionVs, false, state, 0);
     }
 
-    private static boolean readFrameHeader(InputStream in, byte[] buf) throws IOException {
-        int first = in.read(buf, 0, 2);
-        if (first < 0) return false;
-        if (first == 2) return true;
-        int second = in.read(buf, 1, 1);
-        if (second < 0) throw new IOException("truncated frame header");
-        return true;
-    }
-
-    private static boolean readFullyExact(InputStream in, byte[] buf, int off, int len) throws IOException {
-        int got = 0;
-        while (got < len) {
-            int n = in.read(buf, off + got, len - got);
-            if (n < 0) return false;
-            got += n;
+    // Both sockets share the same frame contract. EOF is clean only between records.
+    static int readFrame(InputStream in, byte[] frame) throws IOException {
+        if (frame.length < 2) throw new IOException("frame buffer");
+        int at = 0, end = 2;
+        while (at < end) {
+            int count = in.read(frame, at, end - at);
+            if (count < 0 && at == 0) return -1;
+            if (count <= 0) throw new IOException("short stream frame");
+            at += count;
+            if (at == 2 && end == 2) {
+                end = DCarPlayBridge.vehicle(118, frame[0] & 255, frame[1] & 255, frame.length, null, 0, 0);
+                if (end < FRAME_OVERHEAD) throw new IOException("invalid frame length (limit 0x4000)");
+            }
         }
-        return true;
-    }
-
-    private static boolean shouldCheckpointSummary(VehicleState vs, int type) {
-        int rx;
-        synchronized (vs) {
-            rx = vs.rxMsgs;
-        }
-        return rx <= 64 || (rx & 31) == 0 || type == COMMAND;
+        return end;
     }
 
     /**
@@ -688,149 +541,31 @@ final class VsChannel extends Thread {
         writeVsSummaryChecked(directory, vs, rotatePrev, null, -1);
     }
 
-    private static void writeVsSummaryIfEndedGen(File directory, VehicleState vs, int expectedSessionGen) {
-        writeVsSummaryChecked(directory, vs, false, null, expectedSessionGen);
-    }
-
     private static void writeVsSummaryChecked(File directory, VehicleState vs, boolean rotatePrev,
                                               VehicleState[] liveStateRef, int expectedEndedGen) {
         if (directory == null || vs == null) return;
-        int gen, bound, rx, tx, reg, rd, wr, ctrl;
-        String demo;
+        int[] fields;
         synchronized (vs) {
-            gen = clampDiag(vs.sessionGen);
-            bound = vs.boundLanes & 3;
-            rx = clampDiag(vs.rxMsgs);
-            tx = clampDiag(vs.txMsgs);
-            reg = clampDiag(vs.regCount);
-            rd = clampDiag(vs.readCount);
-            wr = clampDiag(vs.writeCount);
-            ctrl = clampDiag(vs.ctrlCount);
-            demo = vs.demo == null ? "" : vs.demo.summary();
+            fields = new int[8];
+            fields[0] = vs.sessionGen;
+            fields[1] = vs.boundLanes;
+            System.arraycopy(vs.traffic,0,fields,2,6);
+            if (vs.demo!=null) {
+                fields=Arrays.copyOf(fields,11);
+                System.arraycopy(vs.demo.summary(),0,fields,8,3);
+            }
         }
-        String line = (demo.length() == 0 ? "1 " : "2 ") + gen + " " + bound + " " + rx + " " + tx + " "
-                + reg + " " + rd + " " + wr + " " + ctrl + demo + "\n";
-        if (line.length() > 120) return;
+        byte[] line = new byte[120];
+        int n=DCarPlayBridge.vehicleFrame(6,line,0,line.length,fields,0);
+        if (n<=0) return;
         synchronized (VS_FILE_LOCK) {
-            if (expectedEndedGen > 0) {
-                if (sessionGen != expectedEndedGen) return;
-            } else if (liveStateRef != null) {
-                synchronized (liveStateRef) {
-                    if (liveStateRef[0] != vs || vs.sessionGen != sessionGen) return;
-                }
-            } else if (!rotatePrev && vs.sessionGen < sessionGen) {
-                return;
+            int mode = expectedEndedGen>0 ? 3 : rotatePrev ? 1 : 0;
+            if (liveStateRef!=null) {
+                synchronized (liveStateRef) { mode=liveStateRef[0]==vs ? 2 : -1; }
             }
-            try {
-                if (!directory.isDirectory() || !regularOrAbsent(directory, true)) return;
-                File parent = directory.getCanonicalFile();
-                File target = new File(parent, VS_FILE);
-                File prev = new File(parent, VS_PREV_FILE);
-                File tmp = new File(parent, VS_TMP_FILE);
-                if (!regularOrAbsent(target, false) || !regularOrAbsent(tmp, false)) return;
-                if (rotatePrev && target.isFile()) {
-                    if (regularOrAbsent(prev, false)) {
-                        if (!target.renameTo(prev) && File.separatorChar == '\\') {
-                            prev.delete();
-                            target.renameTo(prev);
-                        }
-                    }
-                }
-                if (tmp.exists() && !tmp.delete()) return;
-                byte[] ascii = line.getBytes("US-ASCII");
-                FileOutputStream out = new FileOutputStream(tmp);
-                try {
-                    tmp.setReadable(false, false);
-                    tmp.setWritable(false, false);
-                    tmp.setExecutable(false, false);
-                    tmp.setReadable(true, true);
-                    tmp.setWritable(true, true);
-                    out.write(ascii);
-                } finally {
-                    out.close();
-                }
-                if (!tmp.renameTo(target)) {
-                    if (File.separatorChar == '\\' && target.isFile() && target.delete()) {
-                        tmp.renameTo(target);
-                    }
-                    if (tmp.exists()) tmp.delete();
-                }
-            } catch (Throwable ignored) {
-                // diagnostic summary never disrupts VehicleState handling
-            }
+            if (DCarPlayBridge.vehicle(101,mode,fields[0],sessionGen,null,expectedEndedGen,0)!=1) return;
+            if (SeatSnapshot.publish(directory,VS_FILE,VS_TMP_FILE,vs.recordedGen!=fields[0],line,n)) vs.recordedGen=fields[0];
         }
-    }
-
-    private static int clampDiag(int v) {
-        return v < 0 ? 0 : v > DIAG_MAX ? DIAG_MAX : v;
-    }
-
-    private static boolean regularOrAbsent(File path, boolean allowDir) {
-        try {
-            File abs = path.getAbsoluteFile();
-            File up = abs.getParentFile();
-            if (up == null) return false;
-            File canon = abs.getCanonicalFile();
-            if (!canon.equals(new File(up.getCanonicalFile(), abs.getName()))) return false;
-            if (!abs.exists()) return true;
-            return allowDir ? abs.isDirectory() : abs.isFile();
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    /** Emits cpdisp v=1 stage=4 structured pure-integer diagnostic log line. */
-    static void logCpDispStage4(int lane, int op, int iids, int ok, int miss, int bytes) {
-        try {
-            Method m = cpDispStage4Method;
-            if (m == null && !cpDispStage4Probed) {
-                cpDispStage4Probed = true;
-                try {
-                    Method found = Class.forName("kr.danpung.cpc.CpLayoutDiag").getDeclaredMethod(
-                            "cpDispStage4", Integer.TYPE, Integer.TYPE, Integer.TYPE,
-                            Integer.TYPE, Integer.TYPE, Integer.TYPE);
-                    found.setAccessible(true);
-                    cpDispStage4Method = found;
-                    m = found;
-                } catch (Throwable unavailable) {
-                }
-            }
-            if (m != null) {
-                m.invoke(null, Integer.valueOf(lane), Integer.valueOf(op), Integer.valueOf(iids),
-                        Integer.valueOf(ok), Integer.valueOf(miss), Integer.valueOf(bytes));
-                return;
-            }
-            int nextSeq;
-            for (;;) {
-                int cur = CP_DISP_SEQ.get();
-                nextSeq = cur <= 0 || cur >= DIAG_MAX ? 1 : cur + 1;
-                if (CP_DISP_SEQ.compareAndSet(cur, nextSeq)) break;
-            }
-            String text = "cpdisp v=1 seq=" + nextSeq
-                    + " stage=4 lane=" + clampSigned(lane)
-                    + " op=" + clampDiag(op)
-                    + " iids=" + clampDiag(iids)
-                    + " ok=" + clampDiag(ok)
-                    + " miss=" + clampDiag(miss)
-                    + " bytes=" + clampDiag(bytes);
-            Method logI = androidLogIMethod;
-            if (logI == null && !androidLogProbed) {
-                androidLogProbed = true;
-                try {
-                    logI = Class.forName("android.util.Log").getMethod("i", String.class, String.class);
-                    androidLogIMethod = logI;
-                } catch (Throwable unavailable) {
-                }
-            }
-            if (logI != null) {
-                logI.invoke(null, "DanpungTheme", text);
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static int clampSigned(int v) {
-        return v < -DIAG_MAX ? -DIAG_MAX : v > DIAG_MAX ? DIAG_MAX : v;
     }
 
     /** Configures TCP_NODELAY, SO_KEEPALIVE, and KitKat/Linux TCP keepalive liveness probes via reflection. */
@@ -879,145 +614,35 @@ final class VsChannel extends Thread {
     }
 
     static final class KeyReads {
-        int retries, unavailable;
+        final int[] counts = new int[2];
 
         synchronized void update(int retry, boolean missing) {
-            retries = Math.min(9999, retries + retry);
-            if (missing && unavailable < 9999) unavailable++;
+            DCarPlayBridge.vehicle(146,retry,missing ? 1 : 0,0,counts,0,0);
         }
     }
     static volatile KeyReads keys = new KeyReads();
-    /** Host JVM tests only: r1 key files when libDCarPlay.so has no in-memory key. Never set on the head unit. */
-    static volatile boolean hostKeyFiles;
 
-    private static boolean validLayout(int mask) {
-        return mask >= 0 && ((mask & CpClimateCatalog.TEMPERATURE_MASK) == 0
-                || (mask & CpClimateCatalog.TEMPERATURE_GROUPS) != 0);
-    }
-
-    /**
-     * The lane's 76-byte record in the r1 file layout: seed (unused), the key to read the phone with, the key to write
-     * with and the layout mask. libDCarPlay.so hands over the 64 key bytes once and wipes its slot; the copy here is
-     * wiped right after use. Native-only trailer (bytes 76..79) binds the optional demo to an admitted
-     * S2 session with a published catalogue. Bytes 80..83 identify that exact native
-     * connection even with the demo off. Legacy files never grant either feature.
-     */
-    byte[] readKeys() {
-        byte[] taken = new byte[DCarPlayBridge.KEY_BYTES];
+    // One 64-byte output, wiped by serve even on early return. Only layout
+    // and public generation counters are passed to the native grant policy.
+    boolean readKeys(byte[] key64,int[] session) {
+        byte[] tagged=new byte[DCarPlayBridge.KEY_BYTES+8];
         try {
-            int result;
-            int demoGeneration = 0, nativeSession = 0;
-            byte[] tagged = new byte[DCarPlayBridge.KEY_BYTES + 8];
-            try {
-                result = DCarPlayBridge.takeVsSession(lane, tagged);
-                if (result > 0 || result == Integer.MIN_VALUE) {
-                    System.arraycopy(tagged, 0, taken, 0, DCarPlayBridge.KEY_BYTES);
-                    if (CpDemoPage.requested()) demoGeneration = be32(tagged, DCarPlayBridge.KEY_BYTES);
-                    nativeSession = be32(tagged, DCarPlayBridge.KEY_BYTES + 4);
-                    if (nativeSession != 0 && demoGeneration != nativeSession) demoGeneration = 0;
-                }
-            } finally {
-                Arrays.fill(tagged, (byte) 0);
+            int taken=DCarPlayBridge.takeVsSession(lane,tagged);
+            session[1]=be32(tagged,DCarPlayBridge.KEY_BYTES);
+            session[2]=be32(tagged,DCarPlayBridge.KEY_BYTES+4);
+            int action=DCarPlayBridge.vehicle(137,0,taken,CpDemoPage.requested()?1:0,session,lane,0);
+            if(action==1)System.arraycopy(tagged,0,key64,0,DCarPlayBridge.KEY_BYTES);
+            if(action==2)action=DCarPlayBridge.vehicle(137,1,DCarPlayBridge.takeVsKey(lane,key64),0,session,lane,0);
+            if(action==3) {
+                int layout=DCarPlayBridge.takeStreamKey(lane,key64)==DCarPlayBridge.KEY_BYTES
+                        ?CarPlayPolicy.keyMask():-1;
+                action=DCarPlayBridge.vehicle(137,2,layout,0,session,lane,0);
             }
-            // Older DSOs reject the extended buffer before consuming the VS slot.
-            if (result == -1) result = DCarPlayBridge.takeVsKey(lane, taken);
-            int mask = -1;
-            // Native metadata is the unsigned 31-bit layout plus one.
-            // 0 means empty, -1 requests legacy handling. Only 0x80000000
-            // is a valid negative jint (every layout bit set).
-            if (result > 0 || result == Integer.MIN_VALUE) {
-                // Java subtraction wraps at MIN_VALUE, inverting the
-                // native increment without a DEX resource-like literal.
-                mask = result - 1;
-            } else if (result == -1 && DCarPlayBridge.takeStreamKey(lane, taken) == DCarPlayBridge.KEY_BYTES) {
-                // 이전 64바이트 전용 DSO는 레이아웃 선택자를 거부하고 키를 소비하지 않는다.
-                mask = CarPlayPolicy.keyMask();
-            }
-            if (validLayout(mask)) {
-                byte[] record = new byte[nativeSession != 0 ? 84 : demoGeneration != 0 ? 80 : 76];
-                if (nativeSession != 0) put32(record, 80, nativeSession);
-                if (demoGeneration != 0) put32(record, 76, demoGeneration);
-                System.arraycopy(taken, 0, record, 8, DCarPlayBridge.KEY_BYTES);
-                record[72] = (byte) mask;
-                record[73] = (byte) (mask >>> 8);
-                record[74] = (byte) (mask >>> 16);
-                record[75] = (byte) (mask >>> 24);
-                keys.update(0, false);
-                return record;
-            }
+            keys.update(0,action!=1);
+            return action==1;
         } finally {
-            Arrays.fill(taken, (byte) 0);
+            Arrays.fill(tagged,(byte)0);
         }
-        if (!hostKeyFiles) {
-            keys.update(0, true);
-            return null;
-        }
-        byte[] fromFile = readKeyFile();
-        if (fromFile != null) {
-            DCarPlayBridge.tryInstallHostStreamEngine();
-        }
-        return fromFile;
-    }
-
-    private byte[] readKeyFile() {
-        File f = new File(dir, "cpc-vs-" + lane + ".key");
-        KeyReads observed = keys;
-        try {
-            if (f.exists() && (!f.isFile() || !f.getCanonicalFile().equals(f.getAbsoluteFile()))) {
-                observed.update(0, true);
-                return null;
-            }
-        } catch (Exception e) {
-            observed.update(0, true);
-            return null;
-        }
-        int retry = 0;
-        while (true) {
-            byte[] result = keyFile(f);
-            if (result != null || retry == 3 || Thread.currentThread().isInterrupted()) {
-                observed.update(retry, result == null);
-                return result;
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                observed.update(retry, true);
-                return null;
-            }
-            retry++;
-        }
-    }
-
-    private static byte[] keyFile(File f) {
-        byte[] b = new byte[76];
-        try {
-            if (!f.isFile() || !f.getCanonicalFile().equals(f.getAbsoluteFile())) return null;
-            InputStream in = new FileInputStream(f);
-            try {
-                int got = 0;
-                while (got < b.length) {
-                    int n = in.read(b, got, b.length - got);
-                    if (n <= 0) {
-                        Arrays.fill(b, (byte) 0);
-                        return null;
-                    }
-                    got += n;
-                }
-                if (in.read() == -1) return b;
-                Arrays.fill(b, (byte) 0);
-                return null;
-            } finally {
-                in.close();
-            }
-        } catch (Exception e) {
-            Arrays.fill(b, (byte) 0);
-            return null;
-        }
-    }
-
-    static void setExpectedPeerForTest(InetAddress peer) {
-        pinnedAirPlayPeer = peer;
     }
 
     static void pinSessionPeer(int gen, InetAddress peer) {
@@ -1113,23 +738,64 @@ final class VsChannel extends Thread {
         return facts;
     }
 
+    /** Owned by one socket reader. A packet is exposed only after its whole
+     * header and body fit in the authenticated prefix of this connection. */
+    static final class Inbox {
+        byte[] bytes = new byte[32*1024];
+        final int[] header = new int[5];
+        int used;
+        private int at, start;
+
+        void reserve(int length) throws IOException {
+            if (at > 0) {
+                used -= at;
+                if (used > 0) System.arraycopy(bytes,at,bytes,0,used);
+                at = 0;
+            }
+            int capacity = DCarPlayBridge.vehicle(84,used,length,bytes.length,null,0,0);
+            if (capacity < 0) throw new IOException("package limit");
+            if (bytes.length != capacity) bytes = Arrays.copyOf(bytes,capacity);
+        }
+
+        boolean next() throws IOException {
+            if (used-at < HEADER) return false;
+            int size = DCarPlayBridge.vehicleFrame(1,bytes,at,used-at,header,0);
+            if (size < 0) throw new IOException("invalid package size");
+            if (size == 0) return false;
+            start = at+HEADER;
+            at += size;
+            return true;
+        }
+
+        int length() { return at-start; }
+        byte[] body() { return Arrays.copyOfRange(bytes,start,at); }
+
+        void acknowledge(Writer out) throws IOException {
+            if ((header[4] & 1) != 0)
+                out.send(pack(REPLY,0,((long)header[2]<<32) | (header[3]&0xffffffffL),new byte[0]));
+        }
+
+        int uiSync(byte[] out) {
+            return DCarPlayBridge.uiSyncStep(1,bytes,start,length(),out);
+        }
+    }
+
     static byte[] pack(int kind, int type, long token, byte[] body) {
-        byte[] p = new byte[HEADER + body.length];
-        put32(p, 0, p.length);
-        put32(p, 4, kind);
-        put32(p, 16, type);
-        put32(p, 20, (int) (token >>> 32));
-        put32(p, 24, (int) token);
-        System.arraycopy(body, 0, p, HEADER, body.length);
-        return p;
+        return pack(kind,type,token,body,0,body.length);
+    }
+
+    static byte[] pack(int kind,int type,long token,byte[] body,int from,int to) {
+        if(from<0||to<from||to>body.length||to-from>MAX_PACKAGE-HEADER)
+            throw new IllegalArgumentException("package limit");
+        byte[] packet=new byte[HEADER+(to-from)];
+        if (DCarPlayBridge.vehicleFrame(2,packet,0,packet.length,new int[]{kind,type},token)!=HEADER)
+            throw new IllegalStateException("vehicle header");
+        System.arraycopy(body,from,packet,HEADER,to-from);
+        return packet;
     }
 
     static int be32(byte[] b, int at) {
-        return (b[at] & 0xff) << 24 | (b[at + 1] & 0xff) << 16 | (b[at + 2] & 0xff) << 8 | (b[at + 3] & 0xff);
-    }
-
-    static void put32(byte[] b, int at, int v) {
-        b[at] = (byte) (v >>> 24); b[at + 1] = (byte) (v >>> 16); b[at + 2] = (byte) (v >>> 8); b[at + 3] = (byte) v;
+        return java.nio.ByteBuffer.wrap(b).getInt(at);
     }
 
     static void close(Socket s) {

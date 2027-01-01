@@ -4,7 +4,7 @@ package kr.danpung;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
-/** Exercise both DiPO readers, including unrelated field layouts in the same cache slot. */
+/** Exercise the shared DiPO reader, including unrelated field layouts in the same cache slot. */
 public final class HostCpLookupTest {
     private static class Base {
         private int Aa = 711;
@@ -59,7 +59,21 @@ public final class HostCpLookupTest {
         public String[] getItemStringArray() { return new String[]{text}; }
     }
 
+    private static final class Alternating {
+        int reads;
+        public Message getItemGroup() {
+            Cursor cursor=new Cursor();
+            cursor.ids=new int[]{(++reads & 1)==1?12:11};
+            return cursor;
+        }
+    }
     private static void readDistances() {
+        Alternating split=new Alternating();
+        if (CpRouteProbe.hasFreshDisplayPair(split,"9.0",2) || split.reads!=1)
+            throw new AssertionError("assembled display unit and digits from separate messages "+split.reads);
+        split.reads=0;
+        if (DanpungCpRoute.hasConsistentDisplay(split,9,"9.0",2) || split.reads!=1)
+            throw new AssertionError("assembled exact distance from separate messages");
         Cursor msg = new Cursor();
         DanpungCpTurn.DistanceItems pair = new DanpungCpTurn.DistanceItems(msg, false);
         if (msg.groups != 1 || msg.reads != 4 || msg.arrays != 2 || pair.step != 9 || pair.total != -1
@@ -91,6 +105,32 @@ public final class HostCpLookupTest {
         int reads = msg.reads;
         if (new DanpungCpTurn.DistanceItems(msg, true).step != -1 || msg.reads != reads)
             throw new AssertionError("out-of-bounds group");
+    }
+
+    // Java shifts mask the high bits of the distance. Unknown tags must
+    // never wrap to a permitted tag, and skipped IDs must not alias a slot.
+    private static final class TagCursor extends Message {
+        int id=10, type=6, index;
+        public int getItemId() { return index+1==count ? id : 32+10; }
+        public Object getObjItem(int i) { reads++; index=i; return this; }
+        public int getItemParamType() { return type; }
+    }
+
+    private static void unknownTags() {
+        TagCursor msg=new TagCursor();
+        msg.count=256;
+        for (int bad : new int[]{38,-26,10,11,1024+2,Integer.MIN_VALUE,Integer.MAX_VALUE}) {
+            msg.type=bad;
+            if (DanpungCpRoute.uniqueItemInt(msg,10,60)!=-2 || msg.arrays!=0)
+                throw new AssertionError("wrong union reader "+bad);
+        }
+        msg.type=2;
+        if (DanpungCpRoute.uniqueItemInt(msg,10,60)!=9 || msg.arrays!=1
+                || msg.reads!=256*8) throw new AssertionError("wrong cursor index");
+        msg.count=1;
+        msg.id=Integer.MAX_VALUE;
+        if (DanpungCpRoute.uniqueItemInt(msg,msg.id,60)!=9 || msg.arrays!=2)
+            throw new AssertionError("unknown scalar contract");
     }
 
     private static void readMessage(int seed) {
@@ -126,7 +166,8 @@ public final class HostCpLookupTest {
         }
     }
 
-    private static void exercise(Class<?> reader, int seed) throws Exception {
+    private static void exercise(int seed) throws Exception {
+        Class<?> reader = DanpungCpStandard.class;
         Method field = reader.getDeclaredMethod("field", Object.class, String.class);
         Method number = reader.getDeclaredMethod("integer", Object.class, String.class);
         field.setAccessible(true);
@@ -162,7 +203,8 @@ public final class HostCpLookupTest {
             workers[i] = new Thread(new Runnable() {
                 public void run() {
                     try {
-                        exercise((slot & 1) == 0 ? DanpungCpTurn.class : DanpungCpStandard.class, slot * 10000);
+                        exercise(slot * 10000);
+                        unknownTags();
                         readMessage(slot * 500);
                         readDistances();
                     } catch (Throwable failed) { failures[slot] = failed; }

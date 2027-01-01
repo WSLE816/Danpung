@@ -17,33 +17,41 @@ use d_kitkat_rt::jni::{JavaVm, JniEnv, JniLocalFrameGuard, JNI_VERSION_1_6};
 use d_projection_ipc::tbt::aa as native_primary_tbt;
 
 mod climate;
+mod cc_guard;
+mod audio;
+mod media;
+mod gal;
 mod control;
 mod envelope;
 mod guidance;
 use control::{
-    native_control_catalog, native_control_changes, native_control_description,
-    native_control_event, native_control_info, native_control_layout, native_control_level,
-    native_control_limit, native_control_listen, native_control_match, native_control_plan,
-    native_control_raw, native_control_refresh, native_control_reply, native_control_session,
-    native_control_set, native_control_snapshot, native_control_target, native_control_work,
-    native_read_control,
+    native_control_changes, native_control_description, native_control_event, native_control_info,
+    native_control_layout, native_control_listen, native_control_refresh, native_control_reply,
+    native_control_session, native_control_set, native_control_snapshot, native_control_work,
 };
 #[cfg(any(target_os = "android", test))]
 mod nav;
 mod nav_shadow;
 use nav_shadow::native_navigation;
 mod nav_session;
+mod nav_owner;
+mod nav_trace;
+mod records;
+mod schedule;
 mod nav_shape;
 mod panel;
 mod touch;
+mod snapshot;
 use nav_shape::native_nav_shape;
 mod projection;
+use envelope::native_route_chunk;
 use projection::native_projection;
 mod protobuf;
 #[cfg(target_os = "android")]
 mod receiver;
 mod route;
 mod route_filter;
+mod route_queue;
 #[cfg(any(target_os = "android", test))]
 mod tbt_tap;
 use route::{native_near_turn, native_route_delta};
@@ -65,7 +73,7 @@ fn hex_byte(value: u8) -> [u8; 2] {
 }
 
 #[cfg(target_os = "android")]
-const BUILD: u64 = u64::from_le_bytes(*b"DAA097r3");
+const BUILD: u64 = u64::from_le_bytes(*b"DAA105i9");
 static VM: AtomicPtr<*const *const c_void> = AtomicPtr::new(core::ptr::null_mut());
 
 extern "system" fn native_abi_version(_: JniEnv, _: *mut c_void) -> i32 {
@@ -120,33 +128,26 @@ d_kitkat_rt::jni_registry! {
         (native_climate_exchange, "nativeClimateExchange", "(III[I)Z"),
         (native_primary_tbt, "nativePrimaryTbt", "(IIIIIIIII)I"),
         (native_turn_correction, "nativeTurnCorrection", "(III)I"),
-        (native_read_control, "nativeReadControl", "(I[BII[II)I"),
         (native_control_description, "nativeControlDescription", "(I[IIII)[B"),
         (native_control_reply, "nativeControlReply", "(I[B[I[II)[B"),
         (native_control_event, "nativeControlEvent", "([BIIIII)[B"),
-        (native_control_match, "nativeControlMatch", "([IIIIIZ)I"),
         (native_control_listen, "nativeControlListen", "([B[I[I)[B"),
         (native_control_snapshot, "nativeControlSnapshot", "(I[IIII[I)I"),
-        (native_control_level, "nativeControlLevel", "(I[IIIIZ)I"),
-        (native_control_plan, "nativeControlPlan", "(II[III[I)I"),
-        (native_control_target, "nativeControlTarget", "(IIIII)I"),
-        (native_control_limit, "nativeControlLimit", "(III)I"),
-        (native_control_catalog, "nativeControlCatalog", "([I)Z"),
         (native_control_set, "nativeControlSet", "([B[III[I)Z"),
         (native_control_layout, "nativeControlLayout", "([BI)[I"),
         (native_control_info, "nativeControlInfo", "([I)[I"),
         (native_nav_shape, "nativeNavShape", "(I[B)[I"),
-        (native_control_session, "nativeControlSession", "([I[II)[I"),
+        (native_control_session, "nativeControlSession", "([I[II[I)[B"),
         (native_route_delta, "nativeRouteDelta", "(IIIIIIII)I"),
         (native_near_turn, "nativeNearTurn", "(IIIIII)I"),
         (native_control_changes, "nativeControlChanges", "([I[IIIII[I)I"),
-        (native_control_raw, "nativeControlRaw", "(II)I"),
         (native_route_filter, "nativeRouteFilter", "([I)I"),
         (native_control_work, "nativeControlWork", "(IIIIIJJ[II[I)I"),
         (native_control_refresh, "nativeControlRefresh", "(IIIIJ[I)I"),
         (native_route_lane, "nativeRouteLane", "([I)I"),
-        (native_navigation, "nativeNavigation", "(I[B)[I"),
+        (native_navigation, "nativeNavigationImage", "(I[B)[I"),
         (native_projection, "nativeProjection", "(I[I[BJJ)I"),
+        (native_route_chunk, "nativeRouteChunk", "([I[BLjava/lang/String;J)I"),
     ],
 }
 

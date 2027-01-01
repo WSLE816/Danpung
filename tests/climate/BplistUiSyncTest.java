@@ -535,6 +535,55 @@ public final class BplistUiSyncTest {
         check(idle.waitMs(5_001L) == 249L, "next deadline one period after the stall");
     }
 
+    static void sharedFraming() throws Exception {
+        byte[] first = VsChannel.pack(VsChannel.SYNC,VsChannel.COMMAND,0xf000000100000007L,new byte[]{9,8,7});
+        byte[] second = VsChannel.pack(VsChannel.REPLY,0,29,new byte[0]);
+        VsChannel.Inbox in = new VsChannel.Inbox();
+        for (int i=0;i<first.length;i++) {
+            in.reserve(1);
+            in.bytes[in.used++]=first[i];
+            check(in.next()==(i+1==first.length),"partial packet");
+        }
+        check(in.header[2]==0xf0000001 && in.header[3]==7 && in.header[4]==7
+                && Arrays.equals(in.body(),new byte[]{9,8,7}),"wire token and body");
+        for(int i=0;i<2;i++){
+            in.reserve(first.length+second.length);
+            System.arraycopy(second,0,in.bytes,in.used,second.length);
+            in.used+=second.length;
+            System.arraycopy(first,0,in.bytes,in.used,first.length);
+            in.used+=first.length;
+            check(in.next() && in.length()==0 && in.header[4]==0 && in.header[2]==0 && in.header[3]==29,"reply never invokes a command");
+            check(in.next() && in.length()==3 && in.header[4]==7 && !in.next(),"second coalesced frame");
+        }
+        in.reserve(32);
+        in.used=32;
+        in.bytes[0]=1;
+        boolean failed=false;
+        try { in.next(); } catch (java.io.IOException expected) { failed=true; }
+        check(failed,"oversized packet");
+    }
+
+    static void sessionCountsStayWithTheirSocket() throws Exception {
+        for (int i=0;i<2;i++) {
+            ThemeChannels channels=new ThemeChannels(null);
+            final ThemeChannels.Listener link=i==0?channels.cluster:channels.sync;
+            ThemeChannels.Count prior=link.count;
+            prior.messages=7;
+            link.current=new java.net.Socket() {
+                @Override public void close() throws java.io.IOException {
+                    // A new accept is allowed after detaching the previous socket.
+                    link.count.accepted++;
+                    link.count.ready=1;
+                    super.close();
+                }
+            };
+            channels.endSession();
+            check(link.count!=prior && prior.accepted==0 && link.count.accepted==1
+                    && link.count.ready==1 && link.count.messages==0,
+                    "listener handoff lost the next session's counters "+i);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         System.load(args[0]);
         wideIntegers();
@@ -542,9 +591,11 @@ public final class BplistUiSyncTest {
         sharedDataBudget();
         phonePreference();
         followSummary();
+        sharedFraming();
         rfc8439Vectors();
         bridgeStreamAndUiSyncStep();
         themeEndSessionRace();
+        sessionCountsStayWithTheirSocket();
         themeListenerShutdownRace();
         uiSyncPollClockKickStorm();
         System.out.println("Bplist 0x14 and depth 64, UiSync 0x13 preference, vsfollow v=1, DCarPlayBridge stream AEAD & uiSyncStep: "

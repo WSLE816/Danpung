@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.cpc;
 
+import kr.danpung.test.RuntimeFixture;
+
 import com.ev6.cpwl.DanpungProjectionOwner;
 import com.hkmc.media.MicomAudioManager;
 import java.io.File;
@@ -159,7 +161,7 @@ public final class HostVolumePopupTest {
 
     public static void main(String[] args) throws Exception {
         File on = File.createTempFile("popup", ".on");
-        CpVehicleTelemetry.resetForTest();
+        RuntimeFixture.resetTelemetry();
         DanpungClimate.rail = ClimateAuthority.DCORE;
         DanpungClimate.activeControl = DanpungClimate.activeBootId = new File("no-such-control");
         DanpungClimate.activeClimateFlag = DanpungClimate.activeThemeFlag = on;
@@ -167,10 +169,16 @@ public final class HostVolumePopupTest {
         DanpungClimate.projectionWidthPx = 1920;
         android.os.SystemProperties.set(DanpungClimate.PROP_ON, "1");
         android.os.SystemProperties.set(DanpungClimate.PROP_THEME, "1");
-        field(DanpungClimate.class, "sessionActive").setBoolean(null, true);
+        // Enter the real wireless lifecycle without starting Android services
+        // on the synthetic clock. A duplicate start must not be needed.
+        java.lang.reflect.Method transition = DanpungClimate.class.getDeclaredMethod(
+                "lifecycle", int.class, int.class, int.class, long.class);
+        transition.setAccessible(true);
+        check((Integer)transition.invoke(null, 6, 1, 7, 0L) == 1, "native wireless session start");
+        check((Integer)transition.invoke(null, 10, 0, 0, 0L) == 1, "native session active");
         DanpungClimate.up = DanpungClimate.readyMarked = true;
-        field(CpLayoutDiag.class, "live").setBoolean(null, true);
-        field(CpLayoutDiag.class, "transport").setInt(null, 1);
+        CpLayoutDiag.sessionStarted(1, null);
+        check(CpLayoutDiag.wirelessSession(), "wireless session granted by native lifecycle");
         PanelMailbox.generation = PHONE;
         try {
             theLoggedPopup();

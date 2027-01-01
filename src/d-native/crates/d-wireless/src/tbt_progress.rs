@@ -58,7 +58,9 @@ pub(crate) fn decide(op: i32, a: i32, b: i32, c: i32, d: i32, x: i64, y: i64) ->
             a > 0 && c <= a && b <= a && (0..=JOIN_MS).contains(&x) && remaining(a, b, d, c) > 0,
         ),
         // Age for replacing a changed detail, never wall-clock time.
-        92 => i32::from((0..=JOIN_MS).contains(&x)),
+        92 => i32::from(a == b && c & !63 == 0 && c & 1 != 0 && c & 6 != 0
+            && (c & 8 != 0 || c & 48 == 48)
+            && (0..=JOIN_MS).contains(&x.saturating_sub(y))),
         // Expire a rounded hold only on an unambiguous later sample.
         93 => i32::from((if x != 0 { y != 0 } else { coarse(c, d) }) && !passed(a, b, d)),
         _ => -1,
@@ -74,6 +76,16 @@ const UNANCHORED: i32 = 4;
 const ENTRY: i32 = 8;
 const OVERRUN: i32 = 16;
 const ROUNDED: i32 = 32;
+
+pub(super) fn bounds(s: &[i32; 16], component: i32, index: i32) -> i64 {
+    if s[0] & OVERRUN == 0 {
+        0
+    } else if index >= 0 && s[1] == component && s[2] == index && s[0] & ROUNDED != 0 {
+        3
+    } else {
+        1
+    }
+}
 
 fn forget_entry(state: &mut [i32; 16]) {
     state[0] &= !ENTRY;
@@ -223,6 +235,20 @@ pub(super) fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leg_age_cannot_override_any_scope_or_token_mismatch() {
+        for flags in 0..128 {
+            for age in [-1,0,5_000,5_001] {
+                let valid = flags < 64 && flags & 1 == 1 && (flags & 2 != 0 || flags & 4 != 0)
+                    && (flags & 8 != 0 || (flags & 16 != 0 && flags & 32 != 0));
+                let t = i64::from(u32::MAX);
+                assert_eq!(decide(92, 10, 10, flags, 0, t + age, t),
+                    i32::from(valid && (0..=5_000).contains(&age)));
+                assert_eq!(decide(92, 10, 11, flags, 0, t + age, t), 0);
+            }
+        }
+    }
 
     #[test]
     fn one_leg_sequence_controls_the_floor_and_rounded_hold() {

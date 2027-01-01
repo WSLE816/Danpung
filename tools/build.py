@@ -14,6 +14,9 @@ import tempfile
 from uuid import uuid4
 import zipfile
 
+if __name__ == "__main__" and sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 if __package__:
     from . import test_kit
     from .test_kit import javac, jdk
@@ -234,9 +237,10 @@ def lane_host_sources(*, stubs_only=False):
     ensure_wireless_host()
     android_only = {"DanpungAaClimateClient", "DanpungAutoProjection", "DanpungCarControl", "DanpungCcProto"}
     fixtures = ROOT / "tests/lanes"
-    if stubs_only:
-        fixtures = fixtures / "stubs"
     inputs = domain_sources(framework_stub=False)
+    if stubs_only:
+        inputs.append(fixtures / "standalone/com/ev6/cpwl/DanpungProjectionOwner.java")
+        fixtures = fixtures / "stubs"
     inputs.extend(p for p in (SRC / "kr-lanes").glob("*.java") if p.stem not in android_only)
     inputs.extend(fixtures.rglob("*.java"))
     return sorted(set(inputs))

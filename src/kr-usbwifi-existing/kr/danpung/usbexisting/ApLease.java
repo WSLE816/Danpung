@@ -15,28 +15,48 @@ public final class ApLease {
     public final long epoch, generation, issued, expires;
     public final String iface, ssid, psk, bssid, ipv4;
     public final int prefix, frequency, channel, security;
+    private final Object grant;
 
     ApLease(long epoch, long generation, long issued, long expires, String iface,
             String ssid, String psk, String bssid, String ipv4,
             int prefix, int frequency, int channel, int security) {
+        this(epoch,generation,issued,expires,iface,ssid,psk,bssid,ipv4,prefix,frequency,channel,security,null);
+    }
+
+    private ApLease(long epoch,long generation,long issued,long expires,String iface,String ssid,
+            String psk,String bssid,String ipv4,int prefix,int frequency,int channel,int security,Object grant) {
+        this.grant=grant;
         this.epoch=epoch; this.generation=generation; this.issued=issued; this.expires=expires;
         this.iface=iface; this.ssid=ssid; this.psk=psk; this.bssid=bssid; this.ipv4=ipv4;
         this.prefix=prefix; this.frequency=frequency; this.channel=channel; this.security=security;
     }
 
-    /** Read the Android discovery string once. Keep only numeric fields:
-     * epoch, generation, valid READY expiry (0 pending, -1 no offer), provider status.
-     * A status may be observable even when it cannot authorize credential IPC. */
-    static long[] discovery(String text, long now) {
+    // One observation owns its stamp comparison and the nonsecret property.
+    // Do not keep it across a provider call or share scratch space with callbacks.
+    static final int ANNOUNCED=1, FETCHABLE=2, CURRENT=4, REUSABLE=8;
+    static int[] observe(String text, long now, ApLease value) {
         if (text == null || text.length() > 91) return null;
-        int[] fields = new int[7 + text.length()];
-        copy(fields, 7, text);
-        if (WirelessPolicy.evaluate(30, 0, 0, 0, fields, now, 0) != 1) return null;
-        return new long[]{pair(fields, 0), pair(fields, 2), pair(fields, 4), fields[6]};
+        int[] fields = new int[4 + text.length()];
+        long issued = 0, end = 0;
+        if (value != null) {
+            fields[0] = (int)(value.epoch >>> 32);
+            fields[1] = (int)value.epoch;
+            fields[2] = (int)(value.generation >>> 32);
+            fields[3] = (int)value.generation;
+            issued = value.issued;
+            end = value.expires;
+        }
+        copy(fields, 4, text);
+        return WirelessPolicy.evaluate(928, (int)issued, (int)(issued >>> 32), 0, fields, now, end) == 1
+                ? fields : null;
     }
 
-    private static long pair(int[] src, int at) {
+    static long pair(int[] src, int at) {
         return ((long) src[at] << 32) | (src[at + 1] & 0xffffffffL);
+    }
+
+    static boolean has(int[] observation, int flag) {
+        return observation != null && (observation[0] & flag) != 0;
     }
 
     private static int copy(int[] dest, int at, String text) {
@@ -45,33 +65,36 @@ public final class ApLease {
     }
 
     public static long[] gate(String text, long now) {
-        long[] g = discovery(text, now);
-        return g != null && g[2] > 0 ? new long[]{g[0], g[1], g[2]} : null;
+        int[] g = observe(text, now, null);
+        return has(g, FETCHABLE) ? new long[]{pair(g,1),pair(g,3),pair(g,5)} : null;
     }
 
     public static boolean pending(String text) {
-        long[] g = discovery(text, -1L);
-        return g != null && g[2] == 0;
+        int[] g = observe(text, -1L, null);
+        return g != null && g[0] == ANNOUNCED;
     }
 
     public boolean current(String text, long now) {
-        return matches(discovery(text, now), now);
+        return has(observe(text,now,this), CURRENT);
     }
 
-    boolean matches(long[] g, long now) {
-        return g != null && g[2] > 0 && g[0] == epoch && g[1] == generation && now >= issued && now < expires;
+    // An identical endpoint can reappear after ACC off, withdrawal or a gap.
+    // Only an uninterrupted renewal inherits the existing object identity.
+    ApLease publish(ApLease previous) {
+        return new ApLease(epoch,generation,issued,expires,iface,ssid,psk,bssid,ipv4,prefix,frequency,channel,
+                security,previous==null?new Object():previous.grant);
     }
 
-    /** True when another lease shares the exact provider generation and wireless transport parameters. */
+    boolean sameGrant(ApLease other) {return grant!=null&&other!=null&&grant==other.grant;}
+
     boolean sameTransport(ApLease other) {
-        return other!=null && epoch==other.epoch && generation==other.generation
-                && iface.equals(other.iface) && ssid.equals(other.ssid) && psk.equals(other.psk)
-                && bssid.equalsIgnoreCase(other.bssid) && ipv4.equals(other.ipv4)
-                && prefix==other.prefix && frequency==other.frequency
-                && channel==other.channel && security==other.security;
+        return other != null && WirelessPolicy.decide(556, WirelessPolicy.bits(
+                epoch==other.epoch, generation==other.generation, iface.equals(other.iface),
+                ssid.equals(other.ssid), psk.equals(other.psk), bssid.equalsIgnoreCase(other.bssid),
+                ipv4.equals(other.ipv4), prefix==other.prefix, frequency==other.frequency,
+                channel==other.channel, security==other.security)) == 1;
     }
 
-    /** Parse exactly the bounded v1 response after checking the kernel server UID. */
     public static ApLease read(InputStream stream, int serverUid, long now) throws IOException {
         ApLease s=parse(stream,serverUid);
         if(s!=null&&!s.fresh(now))throw new IOException("provider lease rejected");
@@ -81,29 +104,32 @@ public final class ApLease {
     static ApLease parse(InputStream stream, int serverUid) throws IOException {
         if(serverUid!=0)throw new IOException("provider identity rejected");
         DataInputStream in=new DataInputStream(stream);
-        if(in.readInt()!=MAGIC || in.readInt()!=VERSION)throw new IOException("provider protocol rejected");
+        if(WirelessPolicy.decide(552,serverUid,in.readInt(),in.readInt())!=1)throw new IOException("provider protocol rejected");
         int status=in.readInt();
         long epoch=in.readLong(), gen=in.readLong(), issued=in.readLong(), expires=in.readLong();
-        if(status<0 || status>10)throw new IOException("provider status rejected");
-        if(status!=0)return null;
-        if(epoch<=0||gen<=0||WirelessPolicy.evaluate(32,0,0,0,null,issued,expires)!=1)
-            throw new IOException("provider lease rejected");
-        // One bounded modified-UTF decoder per response. Never share its buffer across leases.
-        byte[] wire=new byte[2+96];
-        DataInputStream decoder=new DataInputStream(new ByteArrayInputStream(wire));
-        ApLease s=new ApLease(epoch,gen,issued,expires,
-                utf(in,45,wire,decoder),utf(in,96,wire,decoder),utf(in,64,wire,decoder),
-                utf(in,17,wire,decoder),utf(in,15,wire,decoder),
-                in.readInt(),in.readInt(),in.readInt(),in.readInt());
-        if(!s.valid())throw new IOException("provider data rejected");
-        return s;
+        int[] size = {(int)(issued >>> 32),(int)issued,(int)(expires >>> 32),(int)expires,0};
+        long plan = WirelessPolicy.evaluate(907,status,0,0,size,epoch,gen);
+        if (plan == 0) return null;
+        if (plan != 1) throw new IOException("provider lease rejected");
+        byte[] wire = new byte[98];
+        try {
+            DataInputStream decoder = new DataInputStream(new ByteArrayInputStream(wire));
+            String[] fields = new String[size.length];
+            for (int i=0; i<size.length; i++) fields[i] = utf(in,size[i],wire,decoder);
+            ApLease s = new ApLease(epoch,gen,issued,expires, fields[0],fields[1],fields[2],fields[3],fields[4],
+                    in.readInt(),in.readInt(),in.readInt(),in.readInt());
+            if (!s.valid()) throw new IOException("provider data rejected");
+            return s;
+        } finally { java.util.Arrays.fill(wire,(byte)0); }
     }
 
-    boolean fresh(long now) { return now>=issued&&now<expires; }
+    boolean fresh(long now) {
+        return WirelessPolicy.decide(554,(int)now,(int)(now>>>32),0,0,issued,expires)==1;
+    }
 
     /** Always consume a full field before decoding. readUTF uses exactly the new length. */
     private static String utf(DataInputStream in,int maximum,byte[] wire,DataInputStream decoder)throws IOException {
-        int n=in.readUnsignedShort();if(n>maximum)throw new IOException("provider field rejected");
+        int n=in.readUnsignedShort();if(n>maximum || n>wire.length-2)throw new IOException("provider field rejected");
         wire[1]=(byte)n;
         in.readFully(wire,2,n);
         decoder.reset();
@@ -113,20 +139,12 @@ public final class ApLease {
     private boolean valid() {
         try {
             // Do not copy Wi-Fi credentials into the native policy record.
-            if(ssid==null||ssid.length()==0||ssid.getBytes("UTF-8").length>32||control(ssid))return false;
-            if(psk==null||psk.length()<8||psk.length()>63)return false;
-            for(int i=0;i<psk.length();i++)if(psk.charAt(i)<32||psk.charAt(i)>126)return false;
-            if(iface==null||bssid==null||ipv4==null||security!=2)return false;
+            if(!WirelessPolicy.networkName(ssid,security)||!WirelessPolicy.passphrase(psk))return false;
+            if(iface==null||bssid==null||ipv4==null)return false;
             int[] data=new int[iface.length()+bssid.length()+ipv4.length()];
             int offset=copy(data,0,iface);
             copy(data,copy(data,offset,bssid),ipv4);
             return WirelessPolicy.evaluate(31,iface.length(),bssid.length(),prefix,data,frequency,channel)==1;
         } catch(Throwable ignored) { return false; }
     }
-
-    private static boolean control(String s) {
-        for(int i=0;i<s.length();i++){char c=s.charAt(i);if(c<32||c==127)return true;}
-        return false;
-    }
-
 }

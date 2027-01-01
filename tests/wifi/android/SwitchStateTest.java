@@ -4,7 +4,6 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
-import kr.danpung.usbexisting.DanpungPendingSwitch.State;
 import kr.danpung.usbexisting.DanpungPendingSwitch.StateFeed;
 import static kr.danpung.usbexisting.WirelessSwitchRegressionTest.*;
 
@@ -12,6 +11,28 @@ import static kr.danpung.usbexisting.WirelessSwitchRegressionTest.*;
 public final class SwitchStateTest {
     private static void expect(boolean ok, String reason) {
         if (!ok) throw new AssertionError(reason);
+    }
+
+    // Parse the actual line that Log.i would receive. Reject private
+    // identifiers, missing fields, reordered fields or non-numeric values.
+    static final class State {
+        final int src, seq, lost, event, generation, target, phase, cp, cpStatus, aa, aaStatus, same;
+        final boolean confirmed, spp;
+        State(String line) {
+            String[] names="src seq lost sec ms ev sel gen target phase confirmed queued other spp cp cps aa aas same".split(" ");
+            String[] fields=line.split(" ");
+            expect(line.matches("ppstate v=1( [a-z]+=-?[0-9]+){19}"), "numeric wire format");
+            int[] row=new int[19];
+            for(int i=0;i<19;i++) {
+                String label=names[i]+"=";
+                expect(fields[i+2].startsWith(label),"wire field "+i);
+                row[i]=Integer.parseInt(fields[i+2].substring(label.length()));
+            }
+            src=row[0];seq=row[1];lost=row[2];event=row[5];generation=row[7];target=row[8];
+            phase=row[9];confirmed=row[10]==1;spp=row[13]==1;
+            cp=row[14];cpStatus=row[15];aa=row[16];aaStatus=row[17];same=row[18];
+            expect(row[3]>=0 && row[4]>=0 && row[4]<1000 && lost>=0,"time and lost");
+        }
     }
 
     static final class Reader extends StateFeed {
@@ -30,10 +51,18 @@ public final class SwitchStateTest {
             return true;
         }
 
-        @Override boolean deliver(State current, int lost) {
+        Runnable beforeWrite;
+        @Override boolean enabled() {
+            locked |= Thread.holdsLock(DanpungPendingSwitch.class);
+            Runnable hook=beforeWrite; beforeWrite=null;
+            if(hook!=null)hook.run();
+            return true;
+        }
+        @Override boolean deliver(String line) {
+            State current=new State(line);
             locked |= Thread.holdsLock(DanpungPendingSwitch.class);
             if (fail) throw new IllegalStateException("subscriber");
-            skipped = lost;
+            skipped = current.lost;
             seen.add(current);
             return true;
         }
@@ -397,6 +426,128 @@ public final class SwitchStateTest {
 
     /** Stock's request record outlives a switch that failed. It says something about a session only when that session
      * was already there at the pick: only then has stock asked for its END. */
+    private static void dropPermissionAfterPairing() {
+        StringBuilder stale=new StringBuilder();
+        for(final int change:new int[]{0,1,2,3,4,5}) {
+            final FakeSwitchEnv e=new FakeSwitchEnv();
+            SwitchFixture.useRuntime(e);
+            SwitchFixture.useProbe(e);
+            e.holdersMask=1;
+            e.records.put(CP1.address,new int[]{3,1});
+            e.records.put(AA1.address,new int[]{0,1});
+            DanpungPendingSwitch.status(e.callback,CP1,3);
+            e.current=EMPTY;
+            DanpungPendingSwitch.selectionStart(e.service);
+            DanpungPendingSwitch.selected(e.service,AA1,AA1.address);
+            e.onPaired=new Runnable() { public void run() {
+                if(change==1)e.holdersMask=0;
+                if(change==2)e.records.put(CP1.address,new int[]{4,0});
+                if(change==3)e.user=1;
+                if(change==4)e.holdersMask=-1;
+                if(change==5)DanpungPendingSwitch.selectionStart(e.service);
+            }};
+            DanpungPendingSwitch.busy(e.service,AA1.address,AA1.serial);
+            if(e.onPaired!=null||e.endCalls!=(change==0?1:0))stale.append(" case").append(change);
+            DanpungPendingSwitch.destroyed(e.service);
+        }
+        expect(stale.length()==0,"stale stop after pairing:"+stale);
+    }
+
+    private static void delayedBinderReads() {
+        StringBuilder leaks=new StringBuilder();
+        for(final int change:new int[]{0,1,2,3,4,5,6}) {
+            final FakeSwitchEnv e = freshBondEnv();
+            SwitchCore.Peer cp=change==0?new SwitchCore.Peer(CP1.address,CP1.serial,1,1,1):CP1;
+            DanpungPendingSwitch.bondChanged(cp.address,12,11,e.now);
+            e.onGpm=new Runnable() { public void run() {
+                if(change==1)e.user=1;
+                if(change==2)e.now+=90001;
+                if(change==3)DanpungPendingSwitch.status(e.callback,CP1,4);
+                if(change==4)DanpungPendingSwitch.selectionStart(e.service);
+                if(change==5)DanpungPendingSwitch.powerBoundary(1);
+            }};
+            DanpungPendingSwitch.status(e.callback,cp,3);
+            if(e.endCalls!=(change==6?1:0))leaks.append(" fresh").append(change);
+            DanpungPendingSwitch.powerBoundary(0);
+            DanpungPendingSwitch.destroyed(e.service);
+        }
+        for(final int change:new int[]{0,1,2,3,4}) {
+            final FakeSwitchEnv e=new FakeSwitchEnv();
+            SwitchFixture.useRuntime(e);
+            SwitchFixture.useProbe(e);
+            e.now=0;e.current=CP1;e.currentStatus=3;e.requested=AA1;
+            tap(e,AA1);
+            e.now=9900;
+            e.onPaired=new Runnable() { public void run() {
+                if(change==0)e.user=1;
+                if(change==1)e.now+=101;
+                if(change==2)DanpungPendingSwitch.selectionStart(e.service);
+                if(change==3)e.requested=AA2;
+            }};
+            boolean accepted=DanpungPendingSwitch.endNotReady(e.callback,CP1,4);
+            if(accepted!=(change==4)||e.queue.size()!=(change==4?1:0))leaks.append(" retry").append(change);
+            DanpungPendingSwitch.destroyed(e.service);
+        }
+        expect(leaks.length()==0,"late IPC:"+leaks);
+    }
+
+    private static void accessPointOwnership() {
+        for(int stale=0;stale<2;stale++) {
+            final FakeSwitchEnv e = new FakeSwitchEnv();
+            SwitchFixture.useRuntime(e);
+            SwitchFixture.useProbe(e);
+            final Object previous=new Object();
+            DanpungPendingSwitch.selectionStart(previous);
+            if(stale==1)DanpungPendingSwitch.destroyed(previous);
+            tap(e,AA1);
+            DanpungPendingSwitch.apWaitSet(e.service,AA1.address,false,false);
+            DanpungPendingSwitch.resetAll(previous);
+            expect(DanpungPendingSwitch.apWaitConsume(e.service,AA1.address,0),
+                    "old reset invalidated current AP wait "+stale);
+            expect(!DanpungPendingSwitch.apWaitConsume(e.service,AA1.address,0),"consumed once");
+            e.onUser=new Runnable() { public void run() {
+                DanpungPendingSwitch.apWaitSet(e.service,AA2.address,true,true);
+            }};
+            DanpungPendingSwitch.apWaitSet(e.service,AA1.address,false,false);
+            expect(!DanpungPendingSwitch.apWaitConsume(e.service,AA1.address,0),"stale address");
+            expect(DanpungPendingSwitch.apWaitConsume(e.service,AA2.address,0),"reentrant address");
+            DanpungPendingSwitch.apWaitSet(e.service,AA1.address,false,false);
+            DanpungPendingSwitch.powerBoundary(1);
+            DanpungPendingSwitch.powerBoundary(0);
+            expect(!DanpungPendingSwitch.apWaitConsume(e.service,AA1.address,0),"retired at power boundary");
+            DanpungPendingSwitch.destroyed(e.service);
+        }
+    }
+
+    private static void reentrantRequest() {
+        for(final SwitchCore.Peer held:new SwitchCore.Peer[]{AA1,CP1}) {
+            final SwitchCore.Peer other=held==AA1?CP1:AA1;
+            final FakeSwitchEnv e=new FakeSwitchEnv();
+            SwitchFixture.useRuntime(e);
+            SwitchFixture.useProbe(e);
+            switching=false;
+            live(e,EMPTY);
+            expect(!pick(e,held),"starts disconnected");
+            e.now+=3000;up(e,held);e.now+=20000;
+            DanpungPendingSwitch.selectionStart(e.service);
+            e.onUser=new Runnable() { public void run() {
+                e.now+=30;
+                expect(!pick(e,other),"newer pick uses stock");
+                e.now+=70;
+                dispatch(e,other,down(e,held));
+                e.now+=90000;
+                up(e,held);
+                e.now+=200;
+            }};
+            expect(DanpungPendingSwitch.selected(e.service,held,held.address),"no stale stock handover");
+            expect(e.requested==other && e.current==held,"new connection survives");
+            e.now+=4290;
+            expect(pick(e,held) && e.endCalls==0,"old completion changed request age "+held.type);
+            expect((held.type==1?e.cpShows:e.aaShows)==1,"kept live screen");
+            DanpungPendingSwitch.destroyed(e.service);
+        }
+    }
+
     private static void outdatedRequest() {
         SwitchCore.Peer[] phones = {AA1, CP1, AA2, CP2};
         for (SwitchCore.Peer held : phones) for (SwitchCore.Peer other : phones) {
@@ -463,8 +614,12 @@ public final class SwitchStateTest {
     }
 
     static void snapshots() throws Exception {
-        for (Field f : State.class.getDeclaredFields()) {
-            expect(f.getType().isPrimitive() && Modifier.isFinal(f.getModifiers()), f.getName());
+        for (Field f : StateFeed.class.getDeclaredFields()) {
+            // The producer may keep the Android handler, a weak service reference
+            // and a final primitive array. No current or previous peer object.
+            Class<?> t=f.getType();
+            expect(t.isPrimitive() || (Modifier.isFinal(f.getModifiers()) &&
+                    (t==int[].class || t==android.os.Handler.class || t==java.lang.ref.WeakReference.class)),f.getName());
         }
         FakeSwitchEnv e = new FakeSwitchEnv();
         SwitchFixture.useRuntime(e);
@@ -488,7 +643,7 @@ public final class SwitchStateTest {
         DanpungPendingSwitch.selected(e.service, CP2, CP2.address);
         State pick = reader.last();
         expect(pick.target == 1 && pick.same == 0 && pick.cp == cp.cp && pick.phase == 1, "same protocol switch");
-        expect(pick.line(0).matches("ppstate v=1( [a-z]+=-?[0-9]+){19}"), "numeric wire format");
+        expect(pick.lost == 0,"no gaps during immediate delivery");
         DanpungPendingSwitch.status(e.callback, CP2, 3);
         State next = reader.last();
         expect(next.cp > cp.cp && next.phase == 0 && next.target == 0, "new holder");
@@ -577,13 +732,57 @@ public final class SwitchStateTest {
         }
     }
 
+    // The PP holder and database can outlive GPM. They must not turn an
+    // unreadable AA status into permission to schedule a second connection.
+    private static void missingGpm() {
+        for (int fault=0; fault<=3; fault++) {
+            FakeSwitchEnv e=new FakeSwitchEnv();
+            SwitchFixture.useRuntime(e);
+            SwitchFixture.useProbe(e);
+            e.holdersMask=2;
+            e.gpmStatus=fault==2 ? -1 : 6;
+            e.gpmMode=fault==3 ? 0 : 2;
+            e.records.put(AA1.address,new int[]{3,1});
+            DanpungPendingSwitch.status(e.callback,AA1,3);
+            e.current=EMPTY; e.currentStatus=0; e.requested=EMPTY;
+            if(fault==1) e.onGpm=new Runnable() {
+                public void run() { throw new IllegalStateException("binder restart"); }
+            };
+            tap(e,CP1);
+            expect(e.onGpm==null,"checked actual GPM");
+            expect(e.queue.size()==(fault==0 ? 1 : 0),
+                    "GPM evidence "+fault+" queue="+e.queue.size());
+            DanpungPendingSwitch.destroyed(e.service);
+        }
+    }
+
+    private static void rotatedBeforeDelivery() {
+        FakeSwitchEnv e=new FakeSwitchEnv();
+        SwitchFixture.useRuntime(e);
+        SwitchFixture.useProbe(e);
+        final Reader reader=new Reader(e.service);
+        reader.start();
+        reader.beforeWrite=new Runnable() {
+            public void run() { reader.power(1);reader.power(0); }
+        };
+        reader.drain();
+        expect(!reader.locked && reader.seen.size()==1 && reader.last().seq==1 && reader.last().lost==0,
+                "obsolete snapshot retired during subscriber read");
+    }
+
     public static void main(String[] args) throws Exception {
         snapshots();
+        rotatedBeforeDelivery();
+        missingGpm();
         lateReports();
         earlySppAndEnd();
         reportsAtMethodEntry(false);
         reportsAtMethodEntry(true);
         outdatedRequest();
+        reentrantRequest();
+        accessPointOwnership();
+        delayedBinderReads();
+        dropPermissionAfterPairing();
         retryNeedsStoredState();
         powerCycle();
         List<String> baseline = runSwitchMatrix(null);

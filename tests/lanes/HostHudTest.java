@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
+import kr.danpung.test.RuntimeFixture;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -10,10 +11,18 @@ import android.os.SystemProperties;
 import android.util.Log;
 import java.util.Arrays;
 import static kr.danpung.DanpungStandard.*;
+import static kr.danpung.dnative.DLanesProbe.trapBar;
 import static kr.danpung.DanpungTrapBar.*;
 
 /** Exercises the actual HUD path using only Android stubs and a 22-field OEM record stand-in. */
 public final class HostHudTest {
+    // Independent stock input. Product defaults are encoded in d-lanes.
+    private static int[] neutral() {
+        int[] row = new int[22];
+        row[2] = 3;
+        return row;
+    }
+
     public static class Record {
         public int fixedSpeed, mobileSpeed, overSpeedAlarm, redlineSpeed, nonSpeed, warningZone,
             curveWarning, mergeWarning, tollGateCurrency, tollGate, displayTG, barGraphLevel, speedLimit,
@@ -215,6 +224,51 @@ public final class HostHudTest {
         return null;
     }
 
+    private static boolean replaceBar;
+    public static Object changingCluster() {
+        unavailable++;
+        if (replaceBar) {
+            replaceBar=false;
+            DanpungMainOwner.sent(2);
+            turn(2,73,DanpungMainOwner.activeToken(2));
+        }
+        return null;
+    }
+
+    private static void lateBar() throws Exception {
+        java.lang.reflect.Field getter=DanpungTrapBar.class.getDeclaredField("clusterGetter");
+        getter.setAccessible(true);
+        java.lang.reflect.Method call=DanpungTrapBar.class.getDeclaredMethod("perform",int.class,int[].class);
+        call.setAccessible(true);
+        Object old=getter.get(null);
+        try {
+            getter.set(null,HostHudTest.class.getMethod("changingCluster"));
+            DanpungLane.projForTest=Boolean.TRUE;
+            String issues="";
+            for (int i=0;i<2;i++) {
+                String token=trip(1,68);
+                SystemClock.T++;
+                int[] release=turn(1,0,token);
+                check(release!=null&&release.length==23,"pending release fixture");
+                replaceBar=i==1;
+                if (!replaceBar) {
+                    DanpungMainOwner.sent(2);
+                    turn(2,73,DanpungMainOwner.activeToken(2));
+                }
+                unavailable=0;
+                call.invoke(null,1,(Object)release);
+                int[] end=expire(SystemClock.T+3500);
+                if (unavailable!=i || end==null || end.length!=23)
+                    issues+=" mode="+i+" calls="+unavailable+" restore="+(end==null?-1:end.length);
+            }
+            check(issues.length()==0,"retired release never writes or cancels the new bar:"+issues);
+        } finally {
+            getter.set(null,old);
+            replaceBar=false;
+            Handler.Q.clear();
+        }
+    }
+
     private static void releaseRetry() throws Exception {
         java.lang.reflect.Field getter = DanpungTrapBar.class.getDeclaredField("clusterGetter");
         getter.setAccessible(true);
@@ -249,7 +303,23 @@ public final class HostHudTest {
         Context navi = new Context() {
             @Override public Object getSystemService(String name) { return null; }
         };
-        attach(navi);
+        int starts=android.os.HandlerThread.STARTS, quits=android.os.HandlerThread.QUITS;
+        Context denied = new Context() {
+            @Override public Object getSystemService(String name) { return null; }
+            @Override public Intent registerReceiver(BroadcastReceiver r, android.content.IntentFilter f,
+                                                      String permission, Handler h) {
+                if (r instanceof DanpungTrapBar.StockReceiver) throw new SecurityException("synthetic refusal");
+                return super.registerReceiver(r,f,permission,h);
+            }
+        };
+        for (int i=0;i<3;i++) attachNaviBar(denied);
+        check(denied.registered.isEmpty() && android.os.HandlerThread.STARTS-starts==3
+                && android.os.HandlerThread.QUITS-quits==3, "failed attach side effects receivers="+denied.registered.size()
+                        +" starts="+(android.os.HandlerThread.STARTS-starts)+" quits="+(android.os.HandlerThread.QUITS-quits));
+        attachNaviBar(navi);
+        attachNaviBar(navi);
+        check(android.os.HandlerThread.STARTS-starts==4 && android.os.HandlerThread.QUITS-quits==3,
+                "one owner on retry");
         DanpungLane.projForTest = Boolean.TRUE;
         SystemProperties.P.put("persist.danpung.log", 0);
         long t = SystemClock.T = 300000L;
@@ -1406,7 +1476,7 @@ public final class HostHudTest {
             for (int role : new int[]{1, 2}) {
                 for (int issue = 0; issue < 9; issue++) {
                     SystemClock.T += 3000;
-                    resetHold();
+                    RuntimeFixture.resetHold();
                     DanpungMainOwner.sent(role);
                     stock(camera(50), false, SystemClock.T);
                     navi.broadcasts.clear();
@@ -1452,7 +1522,7 @@ public final class HostHudTest {
             field.set(null, old);
             Handler.Q.clear();
             SystemProperties.P.clear();
-            resetHold();
+            RuntimeFixture.resetHold();
         }
     }
 
@@ -1522,13 +1592,37 @@ public final class HostHudTest {
         }
     }
 
+    private static String traceTurn(int[] cache,int path,int generation,int window) {
+        java.util.Arrays.fill(cache,30,40,0);
+        cache[30]=path;cache[31]=42;cache[32]=1;
+        cache[33]=Float.floatToRawIntBits(330f);
+        cache[34]=Float.floatToRawIntBits(210f);
+        return kr.danpung.dnative.DLanesBridge.line(126,cache,generation,window);
+    }
+
+    private static void nativeCache() {
+        int[] row=new int[128+30*6];
+        for(int i=1;i<=5;i++){
+            String msg=traceTurn(row,i,23,350);
+            check(msg!=null && msg.contains("seq="+i+" path="+i+" type=42")
+                    && msg.endsWith(" win=350"),"independent TBT route "+i);
+        }
+        for(int i=1;i<=5;i++)check(traceTurn(row,i,23,200)==null,"duplicate route "+i);
+        check(kr.danpung.dnative.DLanesBridge.guidance(214,row,0,0)==1,"reset OEM receipts");
+        for(int i=1;i<=5;i++) check((traceTurn(row,i,23,300)!=null)==(i>=3),"reset route "+i);
+        check(traceTurn(row,1,24,420).contains("seq=9 path=1"),"generation boundary");
+        check(traceTurn(row,9,24,350)==null && traceTurn(new int[307],1,24,300)==null,"bounded cache");
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 0) {
             trace();
+            nativeCache();
             overlay();
             barTransfer();
             cameraRange();
             releaseRetry();
+            lateBar();
         } else if ("aa".equals(args[0]) || "cp".equals(args[0])) {
             phone("aa".equals(args[0]));
         } else {

@@ -9,8 +9,8 @@ from vehicle_port import ROOT
 
 
 TARGETS = {
-    "aa-receiver": ("libautoreceiver_infobank.so", "05e9be456b5db0c4ed10ef70c184a6c1e4a684ac3b8231c141fef7bb5dc89306",
-                    {"src/kr-aanav/transport.S": "81a91078f4392ccf9a116576fff4a7a64e80680f4d71c0eb1786ebfca752d8ed",
+    "aa-receiver": ("libautoreceiver_infobank.so", "dfb557c04cb59426388c4fc09630bcf02d4dcc4f4b5fcf0f8bf414e40bf90038",
+                    {"src/kr-aanav/transport.S": "6a55e67e4491f7237828c19f5d0c9de1c6520920003e135854ead0aa3dc3e2b3",
                      "src/kr-wired/utf8_prefix.S": "59dccb12139d0b4470340e79a5a423cf6e7ce95eebbc05ce293152b3fa441e29"}),
     "carplay-core": ("libCarPlayCore.so", "0bdd9dc1cf9f048365bed4a0eb9b5884d8d7ecc435c0f0c3bfd71f9ef80e0359",
                      {"src/kr-cpclimate/native/seg.S": "2ff9981d3e2d69b99ace3108e1e0df4981224a183bde653ec8901d1acdd208d5",

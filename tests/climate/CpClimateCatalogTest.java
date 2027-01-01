@@ -87,6 +87,21 @@ final class CpClimateCatalogTest {
                 }
             }
             check(commands.size()==24,"six independent actuator pairs");
+            VehicleState restored=new VehicleState(log,true,false,CpClimateCatalog.ALL);
+            request(restored,"registerRequest",Arrays.asList(1026L,1027L));
+            restored.fromDcore(map(1026L,0L,1027L,false));
+            // The level is still known, but a sample omitted the switch.
+            // Publish the restored switch before the unchanged level and
+            // never allow a truncated 64-bit value to consume a retry.
+            check(restored.fromDcore(map(1026L,0L)).isEmpty(),"incomplete pair is silent");
+            Map<Long,Object> complete=map(1027L,false,1026L,0L);
+            check(new ArrayList<Long>(notification(restored.fromDcore(complete)).keySet())
+                    .equals(Arrays.asList(1027L,1026L)),"changed switch before repeated level");
+            restored.retrySeatReports(1);
+            check(restored.fromCar(map(1026L,1L<<32,1027L,false)).isEmpty(),"no narrowing on seat level");
+            check(restored.fromCar(map((1L<<32)+1026L,0L,1027L,false)).isEmpty(),"no narrowing on seat id");
+            check(notification(restored.fromCar(complete)).equals(complete),"retry still pending");
+            check(restored.fromCar(complete).isEmpty(),"retry consumed once");
             java.nio.file.Path directory=java.nio.file.Files.createTempDirectory("seat-snapshot");
             try {
                 state.sessionGen=71;
@@ -121,12 +136,18 @@ final class CpClimateCatalogTest {
             java.io.ByteArrayOutputStream sink=new java.io.ByteArrayOutputStream();
             java.net.Socket socket=new java.net.Socket();
             lanes[0].current=socket;
-            writer.set(lanes[0],new VsChannel.Writer(socket,sink,new ChaChaPoly(new byte[32],new byte[32]),one));
-            lanes[0].deliver(one,frames);
-            check(lines.contains("VS notify lane=0 ok=1 1042=2") && sink.size()>0,"successful encrypted fallback");
-            int bytes=sink.size();
-            lanes[0].deliver(state,frames);
-            check(sink.size()==bytes,"no stale generation notification");
+            CpStreamBridgeFixture.install();
+            try {
+                check(kr.danpung.dnative.DCarPlayBridge.streamCipherInit(0,new byte[64]) >= 0, "test slot");
+                writer.set(lanes[0],new VsChannel.Writer(socket,sink,0,one));
+                lanes[0].deliver(one,frames);
+                check(lines.contains("VS notify lane=0 ok=1 1042=2") && sink.size()>0,"successful encrypted fallback");
+                int bytes=sink.size();
+                lanes[0].deliver(state,frames);
+                check(sink.size()==bytes,"no stale generation notification");
+            } finally {
+                CpStreamBridgeFixture.uninstall();
+            }
             socket.close();
         } finally {
             DanpungClimate.activeClimateFlag=oldClimate;DanpungClimate.activeThemeFlag=oldTheme;
@@ -151,7 +172,13 @@ final class CpClimateCatalogTest {
                     java.nio.file.Files.getPosixFilePermissions(current))),"private seat mode");
         state.sessionGen=72;
         SeatSnapshot next=SeatSnapshot.begin(directory.toFile(),state);
-        state.seatSnapshot.delivery(0,SeatSnapshot.sentValues(Collections.<Object,Object>emptyMap()));
+        int[] receipt = new int[52];
+        Map<Object,Object> sent = new java.util.LinkedHashMap<Object,Object>();
+        sent.put(1042L, 3L); sent.put(571L, Boolean.TRUE); sent.put(1034L, 0x100000001L);
+        check("1042=3 571=true 1034=4294967297".equals(SeatSnapshot.report(sent,receipt))
+                && receipt[8]==3 && receipt[12]==1 && receipt[4]==-1 && receipt[13]==20,
+                "numeric seat report retains order without truncation");
+        state.seatSnapshot.delivery(0,java.util.Arrays.copyOf(receipt,13));
         check(data.equals(new String(java.nio.file.Files.readAllBytes(directory.resolve(SeatSnapshot.FILE+".prev")),"US-ASCII"))
                 && new String(java.nio.file.Files.readAllBytes(current),"US-ASCII").contains("gen=72\n"),
                 "stale session cannot replace current or previous");

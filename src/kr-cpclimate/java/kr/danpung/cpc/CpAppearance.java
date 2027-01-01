@@ -3,14 +3,11 @@
 // Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
 package kr.danpung.cpc;
 
-/**
- * CarPlay appearance policy (cp_appearance): auto follows the car's day/night, light and dark pin it. Pure Java, no
- * Android types, so DiPO, the theme worker and host tests share one mapping. The Rust receiver
- * accepts the policy-tagged record and both previous record formats.
- * <p>
- * On registered projection builds the automatic selection follows the vehicle. A manual choice or test phase also
- * requests that appearance on the center UI. The main map follows the OEM night signal.
- */
+import kr.danpung.usbexisting.WirelessPolicy;
+import java.nio.ByteBuffer;
+
+/** DiPO property and reflection adapters. The native appearance policy
+ * uses the same session snapshot for the owner and the theme worker. */
 public final class CpAppearance {
     /** persist.danpung.cp.appearance: "auto" (default), "light" or "dark". */
     public static final String PROP = "persist.danpung.cp.appearance";
@@ -41,13 +38,23 @@ public final class CpAppearance {
 
     private CpAppearance() { }
 
+    private static int mode(int op, int a, int b, int c, int d) {
+        return WirelessPolicy.decide(op,a,b,c,d);
+    }
+
+    private static int code(int op, int a, int b, String value) {
+        ByteBuffer reply = WirelessPolicy.fields(op,a,b,0,value);
+        if (reply == null) throw new IllegalStateException("appearance policy");
+        return reply.getInt();
+    }
+
     /** CarPlayPolicy records the S0/S1/S2 mode it sends, so every producer resolves the same wire setting. */
     static void sessionMode(int mode) {
         sessionMode(mode, MAP_DIAG_D);
     }
 
     static void sessionMode(int mode, int profile) {
-        session = (profile << 4) | (mode == 1 || mode == 2 ? mode : 0);
+        session = mode(450,mode,profile,0,0);
     }
 
     public static boolean signalOnly() {
@@ -55,7 +62,7 @@ public final class CpAppearance {
     }
 
     static boolean usesNightSignal(int profile) {
-        return profile == MAP_DIAG_SIGNAL || profile == MAP_DIAG_CENTER;
+        return mode(451,profile,0,0,0) == 1;
     }
 
     /** Neither shared day/night profile advertises a center DDP plugin or needs its active pump. */
@@ -64,19 +71,15 @@ public final class CpAppearance {
     }
 
     static int phasePolicy(int profile, int phase) {
-        if (profile != MAP_DIAG_CENTER) return POLICY_AUTO;
-        return phase == 0 ? POLICY_LIGHT : POLICY_DARK;
+        return mode(452,profile,phase,0,0);
     }
 
     /** Validate an already resolved sample without querying vehicle services under the file lock. */
     static int recordPolicy(int night, int setting, String policyRaw, String overrideRaw) {
-        int current = session;
-        int profile = current >>> 4;
-        int phase = testNight(usesNightSignal(profile));
-        if (phase >= 0 && phase != night) return -1;
-        int policy = phase >= 0 ? phasePolicy(profile, phase) : policyOf(policyRaw);
-        if (effectiveNight(night, policy) != night || wireSetting(policy, overrideRaw, current) != setting) return -1;
-        return policy;
+        int snapshot = session & ~15;
+        int test = testNight(usesNightSignal(snapshot >>> 4));
+        ByteBuffer accepted = WirelessPolicy.fields(455,snapshot | WirelessPolicy.bits(test==0,test==1),night,setting,policyRaw,overrideRaw);
+        return accepted == null ? -1 : accepted.getInt();
     }
 
     /** The shared elapsed-time phase is independent of the OEM bit and the saved light/dark policy. */
@@ -102,23 +105,18 @@ public final class CpAppearance {
 
     /** True when auto follows the car through UpdateUIAppearance: a climate session (S1/S2) is current. */
     public static boolean managesAuto(int mode) {
-        if (mode == 1 || mode == 2) return true;
-        return false;
+        return mode(453,mode,0,0,0) == 1;
     }
 
     /** The owner also needs a first setNightMode push and subsequent corrections in signal-only S0. */
     public static boolean managesAuto() {
         int current = session;
-        return usesNightSignal(current >>> 4) || managesAuto(current & 3);
+        return mode(453,current & 3,current >>> 4,0,0) == 1;
     }
 
     /** "light" and "dark" pin the appearance; anything else (unset, unknown) is auto. */
     public static int policyOf(String raw) {
-        if (raw == null) return POLICY_AUTO;
-        String value = raw.trim();
-        if ("light".equals(value)) return POLICY_LIGHT;
-        if ("dark".equals(value)) return POLICY_DARK;
-        return POLICY_AUTO;
+        return code(450,0,0,raw);
     }
 
     /** The wire setting for the current CarPlayPolicy session mode. */
@@ -137,37 +135,28 @@ public final class CpAppearance {
      * bench override ("0", "1", "2") selects another wire setting.
      */
     public static int settingForPolicy(int policy, String overrideRaw, int mode) {
-        if ("0".equals(overrideRaw)) return SETTING_AUTO;
-        if ("1".equals(overrideRaw)) return SETTING_USER;
-        if ("2".equals(overrideRaw)) return SETTING_ALWAYS;
-        return SETTING_USER;
+        return code(453,0,0,overrideRaw);
     }
 
     /** DCP2 byte-6 bench wire override code: 0 none, 1 override 0 (AUTO), 2 override 1 (USER), 3 override 2 (ALWAYS). */
     public static int benchOverrideCode(String overrideRaw) {
-        if ("0".equals(overrideRaw)) return 1;
-        if ("1".equals(overrideRaw)) return 2;
-        if ("2".equals(overrideRaw)) return 3;
-        return 0;
+        return code(451,0,0,overrideRaw);
     }
 
     /** Shared DCP2 and owner diagnostic mapping. A legacy bench wire override explicitly selects that path. */
     public static int mapDiagCode(String raw, int benchCode) {
-        String value = raw == null ? "" : raw.trim();
-        if ("r".equals(value)) return MAP_DIAG_R;
-        if ("m0".equals(value)) return MAP_DIAG_M0;
-        if ("m2".equals(value)) return MAP_DIAG_M2;
-        if ("da".equals(value)) return MAP_DIAG_DA;
-        if ("d".equals(value) || benchCode != 0) return MAP_DIAG_D;
+        int fixed = code(452,benchCode,-1,raw);
+        if (fixed >= 0) return fixed;
+        boolean active = false;
         try {
             java.lang.reflect.Method m = projectionEnabled;
             if (m == null) {
                 m = Class.forName("kr.danpung.DanpungProjectionNight").getMethod("enabled");
                 projectionEnabled = m;
             }
-            if (Boolean.TRUE.equals(m.invoke(null))) return "signal".equals(value) ? MAP_DIAG_SIGNAL : MAP_DIAG_CENTER;
+            active = Boolean.TRUE.equals(m.invoke(null));
         } catch (Throwable unavailable) { }
-        return MAP_DIAG_D;
+        return code(452,benchCode,active ? 1 : 0,raw);
     }
 
     public static int mapDiagCode(String raw) {
@@ -181,10 +170,7 @@ public final class CpAppearance {
 
     /** light 0, dark 1, auto the car's value (-1 unknown, 0 day, 1 night); an unknown policy behaves as auto. */
     public static int effectiveNight(int carNight, int policy) {
-        if (policy == POLICY_LIGHT) return 0;
-        if (policy == POLICY_DARK) return 1;
-        if (carNight == 0 || carNight == 1) return carNight;
-        return -1;
+        return mode(454,carNight,policy,0,0);
     }
 
     /** The shared helper belongs to the later lanes DEX stage. Host-only and older
@@ -194,7 +180,10 @@ public final class CpAppearance {
     }
 
     static int autoNight(int raw, int policy, int mode, boolean signal) {
-        if (policy != POLICY_AUTO || (!signal && !managesAuto(mode)) || raw < -1 || raw > 1) return raw;
+        return mode(455,raw,policy,mode,signal ? 1 : 0) == 1 ? projectionNight(raw) : raw;
+    }
+
+    private static int projectionNight(int raw) {
         try {
             java.lang.reflect.Method m = projectionNight;
             if (m == null) {
@@ -214,17 +203,14 @@ public final class CpAppearance {
      * its own policy tag so a stale automatic file cannot override a new phase at session start.
      */
     public static int[] resolve(int carNight, String policyRaw, String overrideRaw) {
-        int policy = policyOf(policyRaw);
         int current = session;
-        int profile = current >>> 4;
-        boolean signal = usesNightSignal(profile);
-        int test = testNight(signal);
-        if (test >= 0) {
-            policy = phasePolicy(profile, test);
-            return new int[] { policy, test, wireSetting(policy, overrideRaw, current), test };
-        }
-        int source = autoNight(carNight, policy, current & 3, signal);
-        return new int[] { policy, effectiveNight(source, policy), wireSetting(policy, overrideRaw, current), -1 };
+        int test = testNight(usesNightSignal(current >>> 4));
+        ByteBuffer sample = WirelessPolicy.fields(454,(current & ~15) | WirelessPolicy.bits(test==0,test==1),carNight,current & 3,
+                policyRaw,overrideRaw);
+        if (sample == null) throw new IllegalStateException("appearance sample");
+        int policy=sample.getInt(), night=sample.getInt(), setting=sample.getInt();
+        if (sample.getInt()==1) night=projectionNight(carNight);
+        return new int[] {policy,night,setting,test};
     }
 
     /** The appearance record hooks.c reads: "2 pid mode setting\n". */
@@ -234,11 +220,11 @@ public final class CpAppearance {
 
     /** Bind a published setting to the policy that selected it for the current session. */
     public static String policyRow(int pid, int policy, int mode, int setting) {
-        return "3 " + pid + " " + mode + " " + setting + " " + policy + "\n";
+        return WirelessPolicy.line(33,pid,policy,mode,setting);
     }
 
     /** The DIAG_PROP value; every argument is a small integer, so the text holds only digits, 'v', ';' and '-'. */
     public static String diag(int policy, int carNight, int eff, int setting, int pushes) {
-        return "v1;" + policy + ";" + carNight + ";" + eff + ";" + setting + ";" + (pushes < 0 ? 0 : pushes > 9999 ? 9999 : pushes);
+        return WirelessPolicy.line(29,policy,carNight,eff,setting,pushes);
     }
 }

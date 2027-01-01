@@ -80,7 +80,9 @@ def compile_bridges(work, sdk):
     for app, bridge, folder in BRIDGES:
         api = work / (app + "-api")
         build.compile_java([folder / (bridge + ".java"), ROOT / "src/kr-lanes/NativeFiles.java"], api, [sdk])
-        build.compile_java([ROOT / "tests/climate" / f"Host{bridge}Test.java"], work / (app + "-fixture"), [api, sdk])
+        build.compile_java([ROOT / "tests/lanes/RuntimeFixture.java",
+                            ROOT / "tests/climate" / f"Host{bridge}Test.java"],
+                           work / (app + "-fixture"), [api, sdk])
 
 
 def replay_fallback(archive):

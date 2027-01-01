@@ -414,7 +414,7 @@ pub(crate) unsafe extern "system" fn native_control_work(
         if stage == CACHE
             && (task.phase == CONFIRM
                 || pair == Pair::MaxAc
-                || now.saturating_sub(sampled) > READ_MS
+                || !super::fresh_for_write(now,sampled)
                 || reply.is_null())
         {
             return Some(READ);

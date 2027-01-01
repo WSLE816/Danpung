@@ -77,6 +77,19 @@ public final class HostVolumeGateTest {
         expect(true, "S2 confirmed");
 
         // The disconnect callback closes it before the worker wakes up.
+        // During the screen query the native session can disappear without
+        // changing the Java ticket. Never republish the old gauge.
+        DanpungProjectionOwner.hook = new Runnable() {
+            public void run() {
+                DanpungProjectionOwner.hook = null;
+                DCarPlayBridge.generation = 0;
+            }
+        };
+        changed();
+        expect(false, "S2 withdrawn during the screen read");
+        DCarPlayBridge.generation = PHONE;
+        changed();
+        expect(true, "the new observation can restore the gauge");
         request(healthyTicket = 2);
         request(0);
         if (gaugeShown(PHONE)) throw new AssertionError("disconnect");

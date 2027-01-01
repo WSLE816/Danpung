@@ -25,7 +25,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-pub(crate) use summary::signal;
+pub(crate) use summary::{cp_display, signal};
 use summary::{Follow, Samples, FOLLOW_MS};
 
 const ACTIVE: &str = "sys.danpung.recent";
@@ -52,10 +52,18 @@ pub(crate) fn invalidate() -> io::Result<()> {
 
 /// All texts of the car's own popup. A lost link has no known culprit, so it
 /// is only named when nothing else is pending. Never blame Wi-Fi or a phone.
-fn notice(ko: bool, count: usize, links: usize) -> Option<&'static str> {
+fn notice(ko: bool, count: usize, links: usize, carplay: usize) -> Option<&'static str> {
     // Only when full: the next record replaces one that was never saved.
     if count < incidents::LIMIT {
         return None;
+    }
+    if links == count && carplay != 0 {
+        return Some(match (ko, carplay == links) {
+            (true, true) => "CarPlay 연결이 끊긴 기록이 가득 찼어요. 정차 후 USB에 저장해 주세요.",
+            (true, false) => "휴대전화 연결이 끊긴 기록이 가득 찼어요. 정차 후 USB에 저장해 주세요.",
+            (false, true) => "CarPlay disconnection log is full. When parked, export it to USB.",
+            (false, false) => "Phone disconnection log is full. When parked, export it to USB.",
+        });
     }
     Some(match (ko, links == count) {
         (true, true) => "Android Auto 연결이 끊긴 기록이 가득 찼어요. 정차 후 USB에 저장해 주세요.",
@@ -74,7 +82,7 @@ pub(crate) fn remind() {
         if !enabled() || crate::hub::power_state() == Some(true) {
             return None;
         }
-        let (count, links) = incidents::pending_kinds();
+        let (count, links, carplay) = incidents::pending_kinds();
         let lang = ["persist.sys.language", "ro.product.locale.language"]
             .into_iter()
             .filter_map(|name| crate::prop::get(name).ok())
@@ -82,7 +90,7 @@ pub(crate) fn remind() {
         let ko = lang
             .as_ref()
             .is_none_or(|s| s.trim().eq_ignore_ascii_case("ko"));
-        notice(ko, count, links).map(str::to_owned)
+        notice(ko, count, links, carplay).map(str::to_owned)
     });
 }
 
@@ -218,6 +226,8 @@ impl Job {
                 }
             }
         }
+        let mut stops = String::new();
+        replay.append_pre_stop(&mut stops);
         let rows = replay.finish()?;
         let (cause, component, signal) = self.reason.labels();
         let stamp = self.stamp;
@@ -235,6 +245,7 @@ impl Job {
             source.append(&mut meta);
         }
         signals.append(&mut meta, "pre");
+        meta.push_str(&stops);
         if !enabled() {
             return Ok(None);
         }
@@ -606,9 +617,13 @@ mod tests {
     #[test]
     fn only_a_full_store_is_announced_and_only_lost_links_get_their_own_text() {
         for count in 0..20 {
-            assert_eq!(notice(true, count, 0), None, "{count}");
-            assert_eq!(notice(true, count, count), None, "{count}");
+            assert_eq!(notice(true, count, 0, 0), None, "{count}");
+            assert_eq!(notice(true, count, count, 0), None, "{count}");
+            assert_eq!(notice(true, count, count, count), None, "{count}");
         }
+        assert!(notice(true, 20, 20, 20).unwrap().starts_with("CarPlay"));
+        assert!(notice(true, 20, 20, 10).unwrap().starts_with("휴대전화"));
+        assert!(notice(true, 20, 19, 19).unwrap().contains("오류"));
         for (ko, links, text) in [
             (true, 0, "단풍 오류 기록이 가득 찼어요. 정차 후 USB에 저장해 개발자에게 보내 주세요."),
             (true, 19, "단풍 오류 기록이 가득 찼어요. 정차 후 USB에 저장해 개발자에게 보내 주세요."),
@@ -616,7 +631,7 @@ mod tests {
             (false, 19, "Danpung error log is full. When parked, export to USB and send it to the developer."),
             (false, 20, "Android Auto disconnection log is full. When parked, export it to USB."),
         ] {
-            assert_eq!(notice(ko, 20, links), Some(text));
+            assert_eq!(notice(ko, 20, links, 0), Some(text));
         }
     }
     #[test]

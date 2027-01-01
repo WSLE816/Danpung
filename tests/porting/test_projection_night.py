@@ -8,7 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from tools.build import compile_java, jdk, lane_host_main
+from tools.build import compile_java, ensure_wireless_host, jdk, lane_host_main
 from toolchain.chain import dalvik_verify as dv
 
 
@@ -347,7 +347,7 @@ public class MapBootProbe {
     }
     static void attach() {
         Context.mapHandler=thread;
-        DanpungMapTheme.attach(nav,thread);
+        DanpungMapTheme.attachNaviTheme(nav,thread);
         Context.mapHandler=null;
     }
     // Deliver only to the stock process before either projection process exists.
@@ -419,6 +419,24 @@ public class MapBootProbe {
         reconnect();
         check(!aa() && cp()==0 && get(FIRST).equals(get(CACHE))
                 && get(FIRST).startsWith("v1;13;1;1;0;"), "new ignition replaces first");
+    }
+
+    static void partialFirst() {
+        attach();
+        set(GEN,"12");
+        set(FIRST,"v1;12;1;1;");
+        SystemClock.T+=100;
+        observe(night);
+        String first=get(CACHE);
+        check(first.equals(get(FIRST)) && first.startsWith("v1;12;1;1;1;"), "repair truncated first");
+        observe(day);
+        check(first.equals(get(FIRST)) && !first.equals(get(CACHE)), "next value is not the first");
+        set(GEN,"13");
+        String prior="v1;13;1;1;0;1;0;1;16";
+        set(FIRST,prior);
+        SystemClock.T+=100;
+        observe(night);
+        check(prior.equals(get(FIRST)) && !prior.equals(get(CACHE)), "preserve prior writer on restart");
     }
 
     static void bootThenConnect() {
@@ -617,6 +635,26 @@ public class MapBootProbe {
         check(cp()==0 && !first.equals(get(CP)), "same diagnostic id, fresh CP connection");
         check(count("maptheme v=1 ev=initial side=2 ")==2, "exactly one initial per connection");
     }
+    static void nestedRead() {
+        attach();
+        set(GEN,"12");
+        reconnect();
+        for (int i=1; i<=2; i++) {
+            final boolean isAa = i==1;
+            final int[] observed = {-1};
+            IVideoSetupService.dim = 1;
+            IVideoSetupService.onRead = new Runnable() {
+                public void run() {
+                    IVideoSetupService.dim = 2;
+                    observed[0] = isAa ? (aa()?1:0) : cp();
+                    IVideoSetupService.dim = 1;
+                }
+            };
+            int resumed = isAa ? (aa()?1:0) : cp();
+            check(observed[0]==1 && resumed==1, "older sensor read replaced newer night, side=" + i);
+            check(isAa ? !aa() : cp()==0, "a fresh read can select day again");
+        }
+    }
     static void duringFirstRead() {
         attach();
         observe(night);
@@ -656,7 +694,8 @@ public class MapBootProbe {
     public static void main(String[] args) {
         set("ro.build.product","NEEV.KOR.0000.V040.001.261103");
         IVideoSetupService.light=true;
-        if ("boot".equals(args[0])) bootThenConnect();
+        if ("partial".equals(args[0])) partialFirst();
+        else if ("boot".equals(args[0])) bootThenConnect();
         else if ("power".equals(args[0])) boundaries();
         else if ("invalid".equals(args[0])) invalid();
         else if ("denied".equals(args[0])) denied();
@@ -664,24 +703,27 @@ public class MapBootProbe {
         else if ("early".equals(args[0])) earlyBoot();
         else if ("cp".equals(args[0])) cpSessions();
         else if ("race".equals(args[0])) duringFirstRead();
+        else if ("nested".equals(args[0])) nestedRead();
         else throw new AssertionError(args[0]);
     }
 }"""
         self._run(sources, "kr.danpung.MapBootProbe",
-                  ("boot", "power", "invalid", "denied", "writes", "early", "cp", "race"))
+                  ("partial", "boot", "power", "invalid", "denied", "writes", "early", "cp", "race", "nested"))
 
     @staticmethod
     def _run(sources, probe, scenarios=("",)):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
-            files = [ROOT / "src/kr-lanes/DanpungProjectionNight.java",
+            ensure_wireless_host()
+            files = [ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java",
+                     ROOT / "src/kr-lanes/DanpungProjectionNight.java",
                      ROOT / "src/kr-lanes/DanpungMapTheme.java",
                      ROOT / "src/kr-lanes/DanpungAaNight.java",
                      ROOT / "src/kr-cpclimate/java/kr/danpung/cpc/CpAppearance.java"]
             files.extend(ROOT / "src/kr-lanes" / (name + ".java") for name in
                          ("DLanesBridge", "DAaBridge", "NativeFiles"))
             files.extend(ROOT / "tests/lanes" / (name + ".java") for name in
-                         ("HostNativeRunner", "HostLaneLibrary"))
+                         ("HostNativeRunner", "HostLaneLibrary", "RuntimeFixture"))
             files.extend(ROOT / "tests/lanes/stubs/android" / name for name in
                          ("os/SystemClock.java", "os/SystemProperties.java", "util/Log.java", "os/Handler.java",
                           "os/Looper.java", "content/BroadcastReceiver.java", "content/Intent.java", "content/IntentFilter.java"))
@@ -697,7 +739,7 @@ public class MapBootProbe {
                                check=True, cwd=folder, timeout=15)
 
     @unittest.skipUnless(os.environ.get("DANPUNG_HISTORY_CHAIN_OUT"), "실제 조립 체인 출력 필요")
-    def test_dipo_keeps_reflective_policy(self):
+    def test_dipo_keeps_night_lookup_and_direct_policy_refresh(self):
         out = Path(os.environ["DANPUNG_HISTORY_CHAIN_OUT"])
         for relative in ("usbwifi-existing/HKMC_DiPO/HKMC_DiPO.dex", "neev040-port/dex/HKMC_DiPO.dex"):
             with self.subTest(relative=relative):
@@ -711,4 +753,13 @@ public class MapBootProbe {
                 self.assertIn(("autoNight", "(IIIZ)I"), img.classes["Lkr/danpung/cpc/CpAppearance;"].methods)
                 policy = img.classes["Lkr/danpung/cpc/CarPlayPolicy;"]
                 self.assertEqual(policy.methods["refreshAppearance", "()V"].access_flags & 9, 9)
-                self.assertIn("kr.danpung.cpc.CarPlayPolicy", img.strings)
+                # The OEM-independent palette reader resolves the helper by name.
+                # The DiPO watcher now calls the policy directly. A class-name
+                # string here would not prove either notification is delivered.
+                owner = "Lcom/ev6/cpwl/DanpungProjectionOwner"
+                watch = img.classes[owner + "$AppearanceWatch;"]
+                poll = watch.methods["poll", "()Z"]
+                refresh = ("Lkr/danpung/cpc/CarPlayPolicy;", "refreshAppearance", "()V")
+                calls = dv._iter_method_ops(img, poll.code_off)[1]
+                self.assertEqual([kind for _, kind, target in calls if target == refresh], ["static"])
+                self.assertNotIn("kr.danpung.cpc.CarPlayPolicy", img.strings)

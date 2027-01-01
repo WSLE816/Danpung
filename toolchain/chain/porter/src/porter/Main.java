@@ -63,11 +63,20 @@ public final class Main {
     /** ref/<app>.res (name id per line) against the unit's apk: ref id -> unit id */
     static Map<String, String> refRes(File pk, String app, File apk) throws IOException {
         Map<String, String> t = Arsc.resIds(apk), res = new LinkedHashMap<String, String>();
+        // The stock CarPlay configuration uses Integer.MAX_VALUE as a bound.
+        // Preserve only this exact sentinel when neither APK defines the ID.
+        // A missing real resource must still reach Names.missingRes.
+        String limit = "0x7fffffff";
+        boolean defined = t.containsValue(limit);
         for (String l : Py.readText(new File(pk, "ref/" + app + ".res")).split("\n")) {
             int sp = l.indexOf(' ');
-            if (sp > 0 && t.containsKey(l.substring(0, sp)))
-                res.put(l.substring(sp + 1), t.get(l.substring(0, sp)));
+            if (sp < 1) continue;
+            String id = l.substring(sp + 1);
+            if (limit.equals(id)) defined = true;
+            if (t.containsKey(l.substring(0, sp)))
+                res.put(id, t.get(l.substring(0, sp)));
         }
+        if (!defined && ("HKMC_GPM".equals(app) || "HKMC_DiPO".equals(app))) res.put(limit, limit);
         return res;
     }
 

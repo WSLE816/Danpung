@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.cpc;
 
+import kr.danpung.test.RuntimeFixture;
+
 import com.hkmc.media.MicomAudioManager;
 import java.io.File;
 import java.io.IOException;
@@ -43,8 +45,12 @@ public final class VolumeFollowTest {
         }
     }
 
-    public static final class Clear {
-        byte[] seal(byte[] plain) { return plain; }
+    private static final class Clear extends VsChannel.Writer {
+        Clear(Socket sock, OutputStream os, VehicleState session) { super(sock, os, 0, session); }
+        @Override synchronized void send(byte[] p) throws java.io.IOException {
+            os.write(p);
+            session.noteTx();
+        }
     }
 
     /** The car's volume range when a phone connects. */
@@ -53,8 +59,9 @@ public final class VolumeFollowTest {
     static final class Car extends DCoreClimateClient.Wire {
         final VehicleState[] state = new VehicleState[1];
         final VsChannel[] lanes = new VsChannel[2];
-        final List<Told> told = new ArrayList<Told>();
-        final List<String> log = new ArrayList<String>();
+        final List<Told> told = Collections.synchronizedList(new ArrayList<Told>());
+        // The live worker in VolumeLinkTest appends while the test polls.
+        final List<String> log = Collections.synchronizedList(new ArrayList<String>());
         final TreeMap<Long, Runnable> script = new TreeMap<Long, Runnable>();
         final DCoreClimateClient client = new DCoreClimateClient(state, this);
         long now = 1000000L, begun = now, end, nextClimate = now + 400;
@@ -107,7 +114,7 @@ public final class VolumeFollowTest {
                 lanes[i].current = new Socket();
                 Field writer = VsChannel.class.getDeclaredField("writer");
                 writer.setAccessible(true);
-                writer.set(lanes[i], new VsChannel.Writer(lanes[i].current, new OutputStream() {
+                writer.set(lanes[i], new Clear(lanes[i].current, new OutputStream() {
                     public void write(int b) { throw new AssertionError(); }
                     public void write(byte[] frame) throws IOException {
                         Runnable other = beforeSend;
@@ -119,7 +126,7 @@ public final class VolumeFollowTest {
                         duringSend = null;
                         if (other != null) other.run();
                     }
-                }, new Clear(), session));
+                }, session));
             }
             synchronized (state) { state[0] = session; }
         }
@@ -432,7 +439,7 @@ public final class VolumeFollowTest {
         // An unregistered build keeps the Android route from the start.
         car = new Car();
         android.os.SystemProperties.set("ro.build.product", "NEEV.KOR.0000.V041.001.270101");
-        CpVehicleTelemetry.resetForTest();
+        RuntimeFixture.resetTelemetry();
         car.turn(4000, 11).run(8000);
         check(car.androidReads > 0 && car.told.size() == 2 && car.told.get(0).level == 22 && car.last() == 24
                 && car.lines("cpvoltx ") == 0, "unknown build: the whole range, as before");
@@ -671,7 +678,7 @@ public final class VolumeFollowTest {
         DanpungClimate.LogSink log = DanpungClimate.testLog;
         CpVehicleTelemetry.Source source = CpVehicleTelemetry.testSource;
         try {
-            CpVehicleTelemetry.resetForTest();
+            RuntimeFixture.resetTelemetry();
             DanpungClimate.rail = ClimateAuthority.DCORE;
             DanpungClimate.activeControl = DanpungClimate.activeBootId = new File("no-such-control");
             DanpungClimate.climateOverride = 1;
@@ -707,7 +714,7 @@ public final class VolumeFollowTest {
             gauge(0);
             MicomAudioManager.level = -1;
             MicomAudioManager.during = null;
-            CpVehicleTelemetry.resetForTest();
+            RuntimeFixture.resetTelemetry();
             CpVehicleTelemetry.testSource = source;
             VehicleState.clock = clock;
             DanpungClimate.application = application;

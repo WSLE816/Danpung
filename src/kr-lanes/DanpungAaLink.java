@@ -11,7 +11,7 @@ import java.lang.reflect.Method;
  *
  * Where the bridge exists (HKMC_GPM, host tests) every call goes to it unchanged; loading it here initializes it
  * exactly as the former direct call did. Where it was left out, nothing could ever have fed it: its receivers,
- * DanpungTurn.in and DanpungTurn.dist are called only from HKMC_GPM hooks and from the bridge itself. Each fallback
+ * DanpungTurn.onGpmTurn and DanpungTurn.dist are called only from HKMC_GPM hooks and from the bridge itself. Each fallback
  * below is therefore the bridge's own answer for its never-fed state.
  */
 final class DanpungAaLink {
@@ -44,12 +44,7 @@ final class DanpungAaLink {
     }
 
     private static void rethrowIfThreadDeath(Throwable error) {
-        if (error instanceof InvocationTargetException) {
-            Throwable cause = ((InvocationTargetException) error).getCause();
-            if (cause instanceof Error && "java.lang.ThreadDeath".equals(cause.getClass().getName())) {
-                throw (Error) cause;
-            }
-        }
+        if (error instanceof InvocationTargetException) error = error.getCause();
         if (error instanceof Error && "java.lang.ThreadDeath".equals(error.getClass().getName())) {
             throw (Error) error;
         }
@@ -107,152 +102,80 @@ final class DanpungAaLink {
         } catch (Throwable ignored) { /* Diagnostics must never interrupt an OEM hook. */ }
     }
 
-    /** Never fed: no output to expire, and AA.richHeld (set true only by the bridge) stays false. */
-    static void beat(long now) {
+    /** Never fed: no output to expire, and the GPM hold bit stays false. */
+    private static final int BEAT = 1, KEPT = 2, DROP = 3, LIVE = 4, PENDING = 5, LANE = 6, END = 7,
+            PASSED = 8, TYPE = 9, MAIN = 10, DISTANCE = 11, METRES = 12;
+
+    /** All shared entry points use the same once-only broken-port latch. */
+    private static Object call(int method, Object receiver, int a, int b, long now) {
         Port p = port();
-        if (p != null) {
-            try {
-                p.beat(now);
-            } catch (Throwable broken) {
-                latchBroken(p, broken);
+        if (p == null) return null;
+        try {
+            switch (method) {
+            case BEAT: p.beat(now); break;
+            case KEPT: return p.mainKept();
+            case DROP: p.dropMain(); break;
+            case LIVE: return p.liveMainCluster();
+            case PENDING: return p.pendingMainCluster();
+            case LANE: return p.liveLaneCluster();
+            case END: p.endAll(); break;
+            case PASSED: p.turnPassed(receiver, a, b); break;
+            case TYPE: return p.turnType(receiver, a, b);
+            case MAIN: return p.currentMain(receiver, a, b);
+            case DISTANCE: return p.currentDistance(receiver);
+            case METRES: p.distancePassed(receiver, a); break;
+            default: return null;
             }
-        }
-    }
-
-    static boolean mainKept() {
-        Port p = port();
-        if (p == null) return false;
-        try {
-            return p.mainKept();
-        } catch (Throwable broken) {
-            latchBroken(p, broken);
-            return false;
-        }
-    }
-
-    static void dropMain() {
-        Port p = port();
-        if (p != null) {
-            try {
-                p.dropMain();
-            } catch (Throwable broken) {
-                latchBroken(p, broken);
-            }
-        }
-    }
-
-    static Object liveMainCluster() {
-        Port p = port();
-        if (p == null) return null;
-        try {
-            return p.liveMainCluster();
+            return Boolean.TRUE;
         } catch (Throwable broken) {
             latchBroken(p, broken);
             return null;
         }
     }
 
-    static Object pendingMainCluster() {
-        Port p = port();
-        if (p == null) return null;
-        try {
-            return p.pendingMainCluster();
-        } catch (Throwable broken) {
-            latchBroken(p, broken);
-            return null;
-        }
-    }
+    static void beat(long now) { call(BEAT, null, 0, 0, now); }
+    static boolean mainKept() { return Boolean.TRUE.equals(call(KEPT, null, 0, 0, 0)); }
+    static void dropMain() { call(DROP, null, 0, 0, 0); }
+    static Object liveMainCluster() { return call(LIVE, null, 0, 0, 0); }
+    static Object pendingMainCluster() { return call(PENDING, null, 0, 0, 0); }
+    static Object liveLaneCluster() { return call(LANE, null, 0, 0, 0); }
 
-    static Object liveLaneCluster() {
-        Port p = port();
-        if (p == null) return null;
-        try {
-            return p.liveLaneCluster();
-        } catch (Throwable broken) {
-            latchBroken(p, broken);
-            return null;
-        }
-    }
-
-    /** Never fed: the bridge's endAll still ends the native lane session and the AA resend window. */
     static void endAll() {
-        Port p = port();
-        if (p != null) {
-            try {
-                p.endAll();
-                return;
-            } catch (Throwable broken) {
-                latchBroken(p, broken);
-            }
-        }
+        if (call(END, null, 0, 0, 0) != null) return;
         kr.danpung.dnative.DLanesBridge.sessionEnd();
         synchronized (DanpungLane.class) {
             try { DanpungResend.session(DanpungGuide.AA); } catch (Throwable ignored) { }
         }
     }
 
+    // Keep the high-frequency turn state path primitive.
     static int turn(int op, int[] state, long now, long aux) {
         Port p = port();
-        return p == null ? -1 : p.turn(op, state, now, aux);
+        if (p != null) {
+            try { return p.turn(op, state, now, aux); }
+            catch (Throwable broken) { latchBroken(p, broken); }
+        }
+        return -1;
     }
 
-    static void turnPassed(Object receiver, int side, int event) {
-        Port p = port();
-        if (p != null) {
-            try {
-                p.turnPassed(receiver, side, event);
-            } catch (Throwable broken) {
-                latchBroken(p, broken);
-            }
-        }
-    }
+    static void turnPassed(Object receiver, int side, int event) { call(PASSED, receiver, side, event, 0); }
 
     static int turnType(Object receiver, int event, int side) {
-        Port p = port();
-        if (p == null) return 0;
-        try {
-            return p.turnType(receiver, event, side);
-        } catch (Throwable broken) {
-            latchBroken(p, broken);
-            return 0;
-        }
+        Integer result = (Integer) call(TYPE, receiver, event, side, 0);
+        return result == null ? 0 : result.intValue();
     }
 
     static boolean currentMain(Object receiver, int event, int side) {
-        Port p = port();
-        if (p == null) return false;
-        try {
-            return p.currentMain(receiver, event, side);
-        } catch (Throwable broken) {
-            latchBroken(p, broken);
-            return false;
-        }
+        return Boolean.TRUE.equals(call(MAIN, receiver, event, side, 0));
     }
 
     static boolean currentDistance(Object receiver) {
-        Port p = port();
-        if (p == null) return false;
-        try {
-            return p.currentDistance(receiver);
-        } catch (Throwable broken) {
-            latchBroken(p, broken);
-            return false;
-        }
+        return Boolean.TRUE.equals(call(DISTANCE, receiver, 0, 0, 0));
     }
 
-    /** Never fed: the bridge still publishes the accepted raw distance. */
     static void distancePassed(Object receiver, int meters) {
-        Port p = port();
-        if (p != null) {
-            try {
-                p.distancePassed(receiver, meters);
-                return;
-            } catch (Throwable broken) {
-                latchBroken(p, broken);
-            }
-        }
-        synchronized (DanpungLane.class) {
-            DanpungTurn.emittedMeters = meters;
+        if (call(METRES, receiver, meters, 0, 0) == null) {
+            synchronized (DanpungLane.class) { DanpungTurn.emittedMeters = meters; }
         }
     }
 }

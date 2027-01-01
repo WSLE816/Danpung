@@ -12,6 +12,7 @@ from unittest.mock import Mock
 from toolchain.chain.dalvik_verify import build_dpjni_table
 from tools.d_native.elf import (
     ARM_DMB_ISH_BYTES, ArmElf, JNI_ROWS, LANES_JNI, PRODUCT_SIZE_LIMITS, THUMB2_DMB_ISH_BYTES, check_product_size,
+    MAX_PRODUCT_BYTES, check_product_total,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -59,14 +60,17 @@ def arm_image(code=b"\x02\x20\x70\x47", symbol=None, needed=None, symbol_kind=2,
     count = 1 + len(sym_entries)
     for idx, entry in enumerate(sym_entries, start=1):
         struct.pack_into("<IIIBBH", data, 0x180 + 16 * idx, *entry)
+    hash_offset = max(0x200, 0x180 + 16 * count)
+    assert len(strings) <= 0x80
     hash_table = (1, count, 0, *(0 for _ in range(count)))
-    struct.pack_into("<" + "I" * len(hash_table), data, 0x200, *hash_table)
+    struct.pack_into("<" + "I" * len(hash_table), data, hash_offset, *hash_table)
+    assert hash_offset + 4 * len(hash_table) <= 0x240
     rx_end = 0x240
     if rodata is not None:
         assert 0x240 + len(rodata) <= dynoff, "synthetic .rodata overlaps .dynamic"
         data[0x240:0x240 + len(rodata)] = rodata
         rx_end = 0x240 + len(rodata)
-    dynamic = [(4, 0x200), (5, 0x100), (6, 0x180), (10, len(strings)),
+    dynamic = [(4, hash_offset), (5, 0x100), (6, 0x180), (10, len(strings)),
                (11, 16), (14, soname_off)]
     if dep is not None:
         dynamic.append((1, dep))
@@ -91,7 +95,7 @@ def arm_image(code=b"\x02\x20\x70\x47", symbol=None, needed=None, symbol_kind=2,
         (1, 6, 0xe0, 0xe0, len(code), 0, 0, 4, 0),
         (3, 2, 0x100, 0x100, len(strings), 0, 0, 1, 0),
         (11, 2, 0x180, 0x180, 16 * count, 2, 1, 4, 16),
-        (5, 2, 0x200, 0x200, 4 * len(hash_table), 3, 0, 4, 4),
+        (5, 2, hash_offset, hash_offset, 4 * len(hash_table), 3, 0, 4, 4),
         (6, 3, 0x1300, dynoff, dynsize, 2, 0, 4, 8),
         (3, 0, 0, strtab_off, len(shstr), 0, 0, 1, 0),
     ]
@@ -132,8 +136,10 @@ class ArmGate(unittest.TestCase):
         return ArmElf(path).verify(PROVIDERS, lanes=lanes)
 
     def test_complete_product_budgets_and_boundaries(self):
-        expected = {"libDCarPlay.so": 256, "libDLanes.so": 64, "libDAA.so": 95,
-                    "libDWireless.so": 32, "bin/DCore": 1_536}
+        expected = {"libDCarPlay.so": 244, "libDLanes.so": 96, "libDAA.so": 144,
+                    "libDWireless.so": 160, "bin/DCore": 1_480}
+        self.assertEqual(sum(expected.values()), 2124)
+        self.assertEqual(MAX_PRODUCT_BYTES, 2096 * 1024)
         self.assertEqual(set(expected), set(JNI_ROWS) | {"bin/DCore"})
         self.assertEqual(PRODUCT_SIZE_LIMITS, {k: n * 1024 for k, n in expected.items()})
         for name, kib in expected.items():
@@ -145,6 +151,23 @@ class ArmGate(unittest.TestCase):
                         check_product_size(name, size)
         with self.assertRaisesRegex(ValueError, "미등록"):
             check_product_size("libUnknown.so", 42)
+
+    def test_total_rejects_growth_even_when_every_file_is_in_budget(self):
+        sizes = dict(PRODUCT_SIZE_LIMITS)
+        sizes["bin/DCore"] -= 28 * 1024
+        self.assertEqual(check_product_total(sizes), MAX_PRODUCT_BYTES)
+        sizes["bin/DCore"] += 1
+        with self.assertRaisesRegex(ValueError, "합계"):
+            check_product_total(sizes)
+        sizes["bin/DCore"] -= 4096
+        sizes["libDAA.so"] += 1
+        with self.assertRaisesRegex(ValueError, "libDAA"):
+            check_product_total(sizes)
+        del sizes["libDAA.so"]
+        with self.assertRaisesRegex(ValueError, "목록"):
+            check_product_total(sizes)
+        with self.assertRaisesRegex(ValueError, "목록"):
+            check_product_total(dict(sizes, **{"libDGuest.so": 1}))
 
     def test_valid_freestanding_and_import_types(self):
         self.assertEqual(self.verify(arm_image()), ([], []))
@@ -169,14 +192,14 @@ class ArmGate(unittest.TestCase):
         for exports in ((), ("Java_kr_danpung",), ("JNI_OnLoad", "extra")):
             with self.subTest(exports=exports), self.assertRaisesRegex(ValueError, ".dynsym"):
                 product(exports=exports)
-        with self.assertRaisesRegex(ValueError, "65,536"):
-            product(padding=65_536)
+        with self.assertRaisesRegex(ValueError, "98,304"):
+            product(padding=98_304)
 
     def test_climate_jni_products_require_active_abi_and_enforce_size_limits(self):
-        for name, limit in (("libDCarPlay.so", 256 * 1024), ("libDAA.so", 95 * 1024), ("libDWireless.so", 32 * 1024)):
+        for name, limit in (("libDCarPlay.so", 244 * 1024), ("libDAA.so", 144 * 1024), ("libDWireless.so", 160 * 1024)):
             with self.subTest(name=name):
                 table = build_dpjni_table(JNI_ROWS[name])
-                imports = (("__system_property_get", "clock_gettime", "close", "connect", "send", "socket")
+                imports = (("__system_property_get", "clock_gettime", "close", "connect", "memcmp", "send", "socket")
                            if name == "libDWireless.so" else ())
                 providers = {"libc.so": {"symbols": dict.fromkeys(imports, "STT_FUNC")}}
                 def image(rows=table, exports=(("JNI_OnLoad", 0, 4, True),), symbols=imports):

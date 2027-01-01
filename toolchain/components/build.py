@@ -18,6 +18,7 @@ ANDROID_PINS = json.loads((ROOT / "toolchain/manager/release.json").read_text(en
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "danpung" / "android"
 MEMBERS = {
     "climate-binder": "dp-manager/DClimateBinder.jar",
+    "ev-binder": "dp-manager/DEvBinder.jar",
     "tbt-binder": "dp-manager/DTbtBinder.jar",
     "provider": "dp-usbwifi/provider.jar",
     "pattern": "dp-manager/pattern.jar",
@@ -54,6 +55,29 @@ def compile_classes(args, src, work, extra=()):
     return {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*.class")}
 
 
+def verify_bridge(data, classes):
+    """All entry classes, all static targets and the three JNI registrations must still exist."""
+    sys.path[:0] = [str(ROOT / "toolchain/chain"), str(ROOT / "tools")]
+    try:
+        import dalvik_verify as dv
+        from d_native.elf import JNI_ROWS
+    finally:
+        del sys.path[:2]
+
+    image = dv.DexImage(data, verify_header=True)
+    expected = {"L" + path.removesuffix(".class") + ";" for path in classes}
+    if set(image.classes) != expected or not data.startswith(b"dex\n035\0"):
+        raise ValueError("보조 DEX 클래스 또는 Dalvik 형식 불일치")
+    owner = "Lkr/danpung/usbexisting/WirelessPolicy;"
+    bridge = image.classes[owner]
+    rows = JNI_ROWS["libDWireless.so"]
+    dv.verify_jni_bindings(data, {"libDWireless.so": {"RegisterNatives": rows}})
+    for names, declarations in ((image.method_ids, bridge.methods), (image.field_ids, bridge.fields)):
+        for ref, name, desc in names:
+            if ref == owner and (name, desc) not in declarations:
+                raise ValueError(f"보조 DEX 무선 브리지 참조 누락 {name} {desc}")
+
+
 def dex_component(name, args, work, target):
     dst = work / "dex"
     dst.mkdir(parents=True)
@@ -63,30 +87,68 @@ def dex_component(name, args, work, target):
         src = base / "kr"
         stubs = work / "signatures.jar"
         pack(stubs, compile_classes(args, base / "stubs", work / "stub"), (2026, 11, 7))
-        javac_opts = ["-classpath", stubs]
+        javac_opts = ["-classpath", stubs, SRC / "kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java"]
         d8_opts = ["--classpath", stubs]
-        prefix = "kr/danpung/clupat2/"
+        prefix = ("kr/danpung/clupat2/", "kr/danpung/usbexisting/WirelessPolicy.class")
         stamp = (2026, 11, 7)
     elif name == "climate-binder":
         src = SRC / "dp-climate-binder/kr"
         prefix = "kr/danpung/dclimate/"
         stamp = (2026, 12, 11)
+    elif name == "ev-binder":
+        # Compile against the common safety and service adapters. The optional
+        # DEX only owns the EV endpoint, never a second copy of climate classes.
+        src = SRC / "dp-ev-binder/kr"
+        shared = work / "climate-api.jar"
+        stamp = (2026, 12, 27)
+        pack(shared, compile_classes(args, SRC / "dp-climate-binder/kr", work / "api"), stamp)
+        javac_opts = ["-classpath", shared]
+        d8_opts = ["--classpath", shared]
+        prefix = "kr/danpung/dclimate/DEvBinderMain"
     elif name == "tbt-binder":
         src = SRC / "dp-tbt-binder/kr"
-        prefix = "kr/danpung/dtbt/"
+        javac_opts = [SRC / "kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java"]
+        prefix = ("kr/danpung/dtbt/", "kr/danpung/usbexisting/WirelessPolicy.class")
         stamp = (2026, 12, 12)
     else:
         src = SRC / "dp-usbwifi/kr"
-        prefix = "kr/danpung/grt/"
+        javac_opts = [SRC / "kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java"]
+        prefix = ("kr/danpung/grt/", "kr/danpung/usbexisting/WirelessPolicy.class")
         stamp = (2026, 11, 5)
     classes = compile_classes(args, src, work, javac_opts)
     if not classes or any(not n.startswith(prefix) for n in classes):
         raise ValueError(f"{name} 빌드에서 패키지 밖의 클래스가 생성되었습니다.")
     program = work / "program.jar"
     pack(program, classes, stamp)
-    run([args.java, *JAVA_FAST_OPTS, "-cp", args.r8, "com.android.tools.r8.D8", "--release", "--min-api", "18",
-         "--no-desugaring", "--lib", args.android_jar, *d8_opts, "--output", dst, program])
-    pack(target, {"classes.dex": (dst / "classes.dex").read_bytes()}, stamp)
+    compiler = "D8"
+    if name in {"tbt-binder", "provider", "pattern"}:
+        # Reuse the pinned R8 distribution. These are separate Dalvik VMs:
+        # root the entire entry package, the bridge and its exact native ABI.
+        # Drop only unreachable Java helpers. Never rename classes or methods.
+        compiler = "R8"
+        keep = work / "component.pro"
+        keep.write_text(
+            "-dontobfuscate\n-dontoptimize\n"
+            "-keepattributes *Annotation*,Signature,Exceptions,InnerClasses,EnclosingMethod\n"
+            f"-keep class {prefix[0].replace('/', '.')}** {{ *; }}\n"
+            "-keep class kr.danpung.usbexisting.WirelessPolicy {\n"
+            "    private <init>();\n    private static native <methods>;\n}\n",
+            encoding="ascii", newline="\n",
+        )
+        d8_opts.extend(["--pg-conf", keep])
+    run([args.java, *JAVA_FAST_OPTS, "-cp", args.r8, "com.android.tools.r8." + compiler,
+         "--release", "--min-api", "18", "--no-desugaring", "--lib", args.android_jar,
+         *d8_opts, "--output", dst, program])
+    if set(dst.glob("*.dex")) != {dst / "classes.dex"}:
+        raise ValueError(f"{name} 보조 프로그램은 단일 DEX여야 합니다.")
+    entries = {"classes.dex": (dst / "classes.dex").read_bytes()}
+    if compiler == "R8":
+        verify_bridge(entries["classes.dex"], classes)
+    if name == "pattern":
+        # A closed, data-only catalogue. No commands or APK input are read on the car.
+        catalog = SRC / "d-native/crates/d-core/src/ctl/pattern/catalog.hex"
+        entries["kr/danpung/clupat2/cases.bin"] = bytes.fromhex(catalog.read_text(encoding="ascii"))
+    pack(target, entries, stamp)
 
 
 def main():

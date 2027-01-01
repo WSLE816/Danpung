@@ -2,18 +2,18 @@
 
 > **검증 기준** · [아이오닉 6 V040](neev-v040.md)을 포함해 V039 4종과 V040 5종을 확인한다. 각 조합에서 앱 7개의 결과를 비교하므로 설치 영수증과 결속한 체인의 `dex_comparison.java_matches`는 63이어야 한다.
 
-정식판 `1.0.4-r6`는 국내형 Gen5W에서 **Native 설치 ZIP 한 개**를 사용한다. [차량 포터](../../src/kr-livepatch/dex-porter/src/main.rs)는 NEMESIS 1.17.4 이상의 `engine=exec` 규약으로 순정 앱 7개를 각각 변환한다. 이전 [Fast와 Universal](profiles-package.md) 설치본은 더 이상 조립하지 않는다.
+정식판 `1.0.5-r9`는 국내형 Gen5W에서 **Native 설치 ZIP 한 개**를 사용한다. [차량 포터](../../src/kr-livepatch/dex-porter/src/main.rs)는 NEMESIS 1.17.4 이상의 `engine=exec` 규약으로 순정 앱 7개를 각각 변환한다. 이전 [Fast와 Universal](profiles-package.md) 설치본은 더 이상 조립하지 않는다.
 
 | 구분 | 조립 옵션 | 설치 ZIP | `BUILD_RECEIPT.json`의 설정 |
 |---|---|---|---|
-| 정식판, 신규 `dev=off` | `--native-release` | `Danpung_1.0.4-r6_Native_Install.zip` | `build_tier=official-release`, 시험 표식 없음 |
-| 시험판, `dev=on` | 생략 또는 `--native-test` | `Danpung_1.0.4-r6_Native_Test_Install.zip` | `build_tier=fast-test`, `test_build=true`, `native_test=true` |
+| 정식판, 신규 `dev=off` | `--native-release` | `Danpung_1.0.5-r9_Native_Install.zip` | `build_tier=official-release`, 시험 표식 없음 |
+| 시험판, `dev=on` | 생략 또는 `--native-test` | `Danpung_1.0.5-r9_Native_Test_Install.zip` | `build_tier=fast-test`, `test_build=true`, `native_test=true` |
 
 [새 설치와 업데이트](../USER_GUIDE_KO.md#native-trial)에서 AA 6.1과 무선 CarPlay 연결 안정화는 공통 정책이다. [공통 공조](climate-103.md)를 켜면 AA 공조와 무선 CarPlay의 공조·테마를 요청한다. CarPlay는 지원되는 와이드 전체 화면에서만 S2를 요청한다. [기본값](../../packaging/runtime/files/settings-default.conf)과 [내부 값](../../src/d-native/schema/danpung_contract.toml)을 구분한다.
 
 | 항목 | 두 Native 구성의 공통 사항 |
 |---|---|
-| 버전 | `package-version=1.0.4.6`, 관리 앱 87, DCore `104r6` |
+| 버전 | `package-version=1.0.5.9`, 관리 앱 99, DCore 고정 컴파일 라벨 `104r0` |
 | 설치 영수증 | `package_variant=native`, `dex_engine=exec`, `fast_delta_count=0`, `native_rule_count=14` |
 | 순정 입력 | 앱별 ODEX036 안의 DEX035와 해당 기기의 부팅 의존 파일 16개 |
 | 설치 입력 | 정적 ARMv7 실행 파일, `files/dex-native/SHA256SUMS`, `V039`와 `V040` 아래 앱별 `.dnp` 한 개씩 |
@@ -195,7 +195,7 @@ CarPlay 음악 표시를 제어할 때 순정 음성인식의 시작·종료를 
 
 ### 일곱 앱의 패치 지점 대조
 
-정식 `1.0.4-r6`의 두 세대 규칙은 각각 **227개** 순정 메서드를 편집한다. 세대별로 GPM 83개, DiPO 89개, 내비 11개, iAP2 11개, PhoneProjection 24개, Bluetooth 7개, BtSettings 2개다. 두 세대 합계 454건에는 같은 역할의 메서드가 세대마다 한 번씩 포함된다. 신규 클래스는 세대별로 416개다. [관리 훅 명세](modifications/README.md)의 조각 수와 [신규 클래스 수](../CHANGELOG_KO.md#앱별-포터-신규-클래스-수)는 별도 지표다.
+정식 `1.0.5-r9`의 두 세대 규칙은 각각 **231개** 순정 메서드를 편집한다. 세대별로 GPM 85개, DiPO 90개, 내비 11개, iAP2 11개, PhoneProjection 25개, Bluetooth 7개, BtSettings 2개다. 두 세대 합계 462건에는 같은 역할의 메서드가 세대마다 한 번씩 포함된다. 신규 클래스는 세대별로 397개다. [관리 훅 명세](modifications/README.md)의 조각 수와 [신규 클래스 수](../CHANGELOG_KO.md#앱별-포터-신규-클래스-수)는 별도 지표다.
 
 `1.0.2-r5`에서 역할 판정을 점검한 기록은 PhoneProjection 24개와 나머지 여섯 앱 185개를 기준으로 한다. 여섯 앱의 9개 조합에서 총 1,665건 중 영문자 1~3자 이름이 붙은 521건을 따로 검사했다. `1.0.2-r2`에서 구분이 어려웠던 23건은 DiPO 시간 신호 두 개씩 9조합과 iAP2 거부 알림 한 개씩 V040 5조합이다.
 

@@ -56,15 +56,16 @@ final class SwitchFixture {
             set(runtime != null, "stateLogging");
             set(null, "stateFeed", "owner", "core", "retired", "table", "tableOwner", "watch",
                     "sppOwner", "sppArmedTarget", "sppRetryTarget", "sppQueuedObject",
-                    "timeoutOwner", "timeoutObj", "timeoutAddr", "replacedTimeout", "priorTimeout",
-                    "apWaitOwner", "apWaitAddr", "freshBondAddr", "earlyCp", "earlyCpService");
-            set(0, "sequence", "supersededCp", "supersededLive", "cpStopDefers", "sppRetries",
-                    "sppDeferrals", "sppHfpGrace", "sppSelfCall", "selectionEpoch", "cpDeferSeq",
-                    "timeoutSelEpoch", "apWaitRevision", "apWaitSelEpoch");
-            set(-1, "timeoutUser", "apWaitUser");
+                    "timeoutOwner", "timeoutAddr", "replacedTimeout", "priorTimeout",
+                    "apWaitOwner", "apWaitAddr", "apWait", "freshBondAddr", "earlyCp", "earlyCpService");
+            set(0, "sequence", "supersededCp", "supersededLive",
+                    "sppSelfCall", "selectionEpoch");
+            java.util.Arrays.fill((int[])get("timer"),0);
             set(-1L, "freshBondAt", "earlyCpAt");
-            set(false, "sppRetryExhausted", "apWaitValid");
+            java.util.Arrays.fill((int[])get("sppBudget"),0);
+            java.util.Arrays.fill((int[])get("cpDeferral"),0);
             ((List<?>) get("CP_DEFERS")).clear();
+            ((java.util.Map<?,?>) get("TIMERS")).clear();
         }
         remove(old, service, token);
         remove(old, sppService, sppToken);

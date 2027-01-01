@@ -34,7 +34,8 @@ public final class ExistingApReadyRaceTest {
         String discovery = "";
         ApLease next;
         int fetches, discoveryReads, clockReads;
-        Runnable duringFetch;
+        Runnable duringFetch,duringRead,duringCancel;
+        boolean refuse;
         final java.util.List<Runnable> posted = new java.util.ArrayList<Runnable>();
         final CountDownLatch sampled = new CountDownLatch(1);
         final CountDownLatch published = new CountDownLatch(1);
@@ -46,6 +47,8 @@ public final class ExistingApReadyRaceTest {
         public long now() { clockReads++; return now; }
         public String discovery() {
             discoveryReads++;
+            Runnable read=duringRead;duringRead=null;
+            if(read!=null)read.run();
             String snapshot = discovery;
             if (reader == Thread.currentThread()) {
                 int c = ++readCount;
@@ -66,8 +69,14 @@ public final class ExistingApReadyRaceTest {
             if (update != null) update.run();
             return result;
         }
-        public void post(Runnable r) { synchronized (posted) { posted.add(r); } }
-        public void cancel() { }
+        public void post(Runnable r) {
+            if(refuse)throw new java.util.concurrent.RejectedExecutionException();
+            synchronized (posted) { posted.add(r); }
+        }
+        public void cancel() {
+            Runnable restart=duringCancel;duringCancel=null;
+            if (restart!=null) restart.run();
+        }
         void drain() {
             while (true) {
                 Runnable r;
@@ -101,6 +110,10 @@ public final class ExistingApReadyRaceTest {
         }
         public static final BlockingQueue<Object> mMsgQueue = new LinkedBlockingQueue<Object>();
         public void dg() { starts++; }
+    }
+
+    public static final class StartingService {
+        public static Object mMsgQueue;
     }
 
     public static final class BoundedQueueService {
@@ -468,6 +481,22 @@ public final class ExistingApReadyRaceTest {
     }
 
     public static void runIap2FullQueueBoundedRetry() throws Exception {
+        // A worker that has not yet published its queue has accepted no message.
+        for(Object queue:new Object[]{null,new Object()}){
+            StartingService owner=new StartingService();
+            StartingService.mMsgQueue=queue;
+            RaceRuntime rt=new RaceRuntime();
+            rt.discovery="1;6;1;1;0";
+            ApFixture.reset();ApFixture.install(rt,3);attach(owner,3);
+            ExistingApClient.pollOnce();
+            check("iap2-starting",DanpungExistingAp.iap2Send(owner));
+            rt.setReady(1,2,rt.now,rt.now+3000);
+            BlockingQueue<Object> live=new ArrayBlockingQueue<Object>(2);
+            StartingService.mMsgQueue=live;
+            rt.drain();
+            check("iap2-resumed-after-queue-created",live.size()==1&&((Message)live.remove()).what==12);
+            DanpungExistingAp.detach(owner);
+        }
         // 1. 100-slot ArrayBlockingQueue full at READY, drained immediately -> resumes message 12 once!
         {
             RaceRuntime rt = new RaceRuntime();
@@ -750,7 +779,87 @@ public final class ExistingApReadyRaceTest {
         }
     }
 
+    private static void deadlineAfterTransportRead(int role) {
+        StringBuilder leaks=new StringBuilder();
+        for(final int fault:new int[]{0,1,2,3}) {
+            final RaceRuntime rt=new RaceRuntime();
+            FakeService service=new FakeService();
+            BoundedQueueService queue=new BoundedQueueService();
+            Explorer exp=new Explorer();exp.mALConnectedThread.put("peer",new Object());
+            FakePpHelper.stockOnCalls=FakeDipoBridge.stockHotspotCalls=0;
+            BoundedQueueService.mMsgQueue.clear();
+            for(int i=0;i<100;i++)BoundedQueueService.mMsgQueue.add(new Object());
+            ApFixture.reset();
+            ApFixture.stockHooks(FakePpHelper.class.getName(),FakeDipoBridge.class.getName(),Object.class);
+            rt.discovery="1;8;11;1;0";
+            ApFixture.install(rt,role);
+            Object owner=role==3?queue:service;
+            attach(owner,role);
+            check("wait "+role,role==1?DanpungExistingAp.aaDeferStart(exp,"peer"):
+                    role==2?DanpungExistingAp.ppTurnOn():
+                    role==3?DanpungExistingAp.iap2Send(owner):DanpungExistingAp.dipoOwn());
+            rt.refuse=fault==3;
+            rt.setStock(11,2);
+            BoundedQueueService.mMsgQueue.clear();
+            if(rt.refuse) {
+                rt.refuse=false;
+                rt.discovery="1;8;11;3;0"; ExistingApClient.pollOnce();
+                rt.setStock(11,4);
+            }
+            rt.now=19999;
+            rt.duringRead=new Runnable() { public void run() {
+                if(fault==1)rt.now=20000;
+                if(fault==2)rt.now=20001;
+            }};
+            rt.drain();
+            int calls=role==1?exp.starts:role==2?FakePpHelper.stockOnCalls:
+                    role==3?BoundedQueueService.mMsgQueue.size():FakeDipoBridge.stockHotspotCalls;
+            if(calls!=(fault==2?0:1))leaks.append(" r").append(role).append(" f").append(fault).append(" n").append(calls);
+            DanpungExistingAp.detach(owner);
+        }
+        if(leaks.length()!=0)throw new AssertionError("AP final read:"+leaks);
+    }
+
+    // Stopping the old transport can synchronously attach a service. A
+    // delayed destructor must never erase the new listener or its requests.
+    private static void replacementDuringStop() throws Exception {
+        StringBuilder failures=new StringBuilder();
+        for (int code=1;code<=4;code++) for (int same=0;same<=1;same++) {
+            final int role=code;
+            final FakeService old=new FakeService();
+            final FakeService next=same==0 ? new FakeService() : old;
+            final RaceRuntime rt=new RaceRuntime();
+            rt.discovery="1;6;1;1;0";
+            ApFixture.reset();
+            ApFixture.stockHooks(FakePpHelper.class.getName(),FakeDipoBridge.class.getName(),Object.class);
+            ApFixture.install(rt,role);
+            attach(old,role);
+            rt.duringCancel=new Runnable() {
+                public void run() { attach(next,role); }
+            };
+            DanpungExistingAp.detach(old);
+            ExistingApClient.pollOnce();
+            Explorer exp=new Explorer();
+            exp.mALConnectedThread.put("peer",new Object());
+            boolean pending=role==1?DanpungExistingAp.aaDeferStart(exp,"peer"):
+                    role==2?DanpungExistingAp.ppTurnOn():role==3?DanpungExistingAp.iap2Send(next):
+                    DanpungExistingAp.dipoOwn();
+            FakePpHelper.stockOnCalls=FakeDipoBridge.stockHotspotCalls=0;
+            FakeService.mMsgQueue.clear();
+            rt.setStock(1,2);
+            rt.drain();
+            int calls=role==1?exp.starts:role==2?FakePpHelper.stockOnCalls:
+                    role==3?FakeService.mMsgQueue.size():FakeDipoBridge.stockHotspotCalls;
+            if (!pending || calls!=1) failures.append(" r").append(role).append(" same=").append(same)
+                    .append(" pending=").append(pending).append(" calls=").append(calls);
+            DanpungExistingAp.detach(next);
+        }
+        if (failures.length()!=0) throw new AssertionError("AP replacement during stop:"+failures);
+    }
+
     public static void runAll() throws Exception {
+        replacementDuringStop();
+        for(int role=1;role<=4;role++)deadlineAfterTransportRead(role);
         for (int role = 1; role <= 4; role++) runWorkerWake(role);
         for (int role = 1; role <= 4; role++) runLifecycle(role);
         runGpmPending();
@@ -773,6 +882,7 @@ public final class ExistingApReadyRaceTest {
             int role = Integer.parseInt(args[1]);
             runWorkerWake(role);
             runLifecycle(role);
+            deadlineAfterTransportRead(role);
             if (role == 1) {
                 runGpmPending();
                 System.out.println("existing_ap_restored_role=ok role=1");
@@ -789,6 +899,14 @@ public final class ExistingApReadyRaceTest {
             else runSignalToHandlerSwap(role, true);
             if (role == 4) runStaleStockRead();
             System.out.println("existing_ap_restored_role=ok role=" + role);
+            return;
+        }
+        if (args.length > 0 && "deadline".equals(args[0])) {
+            StringBuilder all=new StringBuilder();
+            for(int role=1;role<=4;role++)try { deadlineAfterTransportRead(role); }
+            catch(AssertionError failure) { all.append(failure.getMessage()); }
+            if(all.length()>0)throw new AssertionError(all);
+            System.out.println("AP deadline and refused handler: 16 cases");
             return;
         }
         if (args.length > 0 && "service-swap".equals(args[0])) {

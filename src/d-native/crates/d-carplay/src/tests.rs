@@ -220,11 +220,11 @@ mod jni_streams {
     #[test]
     fn dpjni01_table_matches_contract() {
         assert_eq!(&TABLE.magic, b"DPJNI01\0");
-        assert_eq!(TABLE.count, 26);
-        assert_eq!(CP_ROWS, 23);
+        assert_eq!(TABLE.count, 28);
+        assert_eq!(CP_ROWS, 25);
         assert_eq!(IAP2_ROWS, 3);
         let cp = carplay_methods();
-        let expected_cp: [(&[u8], &[u8]); 23] = [
+        let expected_cp: [(&[u8], &[u8]); 25] = [
             (b"nativeAbiVersion\0", b"()I\0"),
             (b"nativeOpen\0", b"(I)I\0"),
             (b"nativeSend\0", b"(II[BI)I\0"),
@@ -244,10 +244,12 @@ mod jni_streams {
             (b"nativePanelEvent\0", b"(II)I\0"),
             (b"nativeDemoArchive\0", b"(I[B)I\0"),
             (b"nativeClimateLayout\0", b"([BII)I\0"),
-            (b"nativeOpackDecode\0", b"([B)[I\0"),
+            (b"nativeOpackDecode\0", b"([B[I)[I\0"),
             (b"nativeOpackEncode\0", b"([I[B)[B\0"),
             (b"nativeVehicle\0", b"(IIII[IJJ)I\0"),
             (b"nativeClimateFrame\0", b"(I[I[BJ)I\0"),
+            (b"nativeVehicleFrame\0", b"(I[BII[IJ)I\0"),
+            (b"nativeOpackView\0", b"(I[I[B)[B\0"),
         ];
         for (row, (name, sig)) in cp.iter().zip(expected_cp) {
             let got_name =

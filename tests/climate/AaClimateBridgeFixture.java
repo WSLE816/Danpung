@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.dnative;
 
+import kr.danpung.test.RuntimeFixture;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -56,7 +58,7 @@ public final class AaClimateBridgeFixture extends DAaBridge.Platform {
         rail = "dcore";
         calls = 0;
         installed = f;
-        DAaBridge.resetForTest(f);
+        RuntimeFixture.bridge(DAaBridge.class, f);
         DAaBridge.onAutoReceiverLoaded();
     }
 
@@ -66,7 +68,7 @@ public final class AaClimateBridgeFixture extends DAaBridge.Platform {
         installed = null;
         daemon = null;
         notices = null;
-        DAaBridge.resetForTest(new DAaBridge.Platform());
+        RuntimeFixture.bridge(DAaBridge.class, new DAaBridge.Platform());
         if (f != null) delete(f.root);
     }
 

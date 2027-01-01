@@ -146,7 +146,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class ProviderPowerTest implements ProviderCore.Clock, ProviderCore.Probe {
     long ms;
     int clocks, radio, ap;
-    boolean stopDuringAp, cycleDuringAp;
+    boolean stopDuringAp, cycleDuringAp, builtinAfterProbe;
     CountDownLatch probing, finish;
     void waitFor(CountDownLatch latch) {
         try { check(latch.await(2,TimeUnit.SECONDS)); }
@@ -154,8 +154,20 @@ public class ProviderPowerTest implements ProviderCore.Clock, ProviderCore.Probe
     }
     final ProviderCore core = new ProviderCore(this, this, 1);
     final ProviderMain.Power power = new ProviderMain.Power();
-    public long now() { clocks++; return ms; }
-    public int builtin() { radio++; return ProviderCore.BUILTIN_NO; }
+    int changeOnRead;
+    public long now() {
+        clocks++;
+        int change=changeOnRead;
+        changeOnRead=0;
+        if(change==1)SystemProperties.value="1";
+        if(change==2)SystemProperties.generation="7";
+        if(change==3)core.stop();
+        return ms;
+    }
+    public int builtin() {
+        radio++;
+        return builtinAfterProbe&&ap>0?ProviderCore.BUILTIN_YES:ProviderCore.BUILTIN_NO;
+    }
     public ProviderCore.Sample ap() {
         ap++;
         if (probing != null) {
@@ -167,10 +179,28 @@ public class ProviderPowerTest implements ProviderCore.Clock, ProviderCore.Probe
         return new ProviderCore.Sample(new ProviderCore.Candidate("rtwlan0", "TestAP",
             "synthetic-only", "02:00:00:00:00:11", "192.168.43.1", 24, 2437, 6, "fixture"));
     }
-    void check(boolean ok) { if (!ok) throw new AssertionError(); }
+    void check(boolean ok) {
+        if (!ok) throw new AssertionError("ms=" + ms + " clocks=" + clocks + " radio=" + radio
+                + " ap=" + ap + " status=" + core.snapshot().status + " reads=" + SystemProperties.reads
+                + " writes=" + SystemProperties.writes);
+    }
     void connect() {
-        for (int i=0; i<=6; i++,ms+=ProviderCore.POLL_MS)
+        for (int i=0; i<=6; i++,ms+=ProviderCore.POLL_MS) {
+            int before=radio, samples=ap;
             check((power.poll(core).status == ProviderCore.READY) == (i==6));
+            // Both samples that can grant an external lease require a
+            // second built-in observation after the external probe.
+            check(ap-samples==(i<5?0:1));
+            check(radio-before==(i<5?1:2));
+        }
+    }
+    void radioChangesDuringProbe() {
+        builtinAfterProbe=true;
+        for(int i=0;i<5;i++,ms+=ProviderCore.POLL_MS)
+            check(power.poll(core).candidate==null);
+        ProviderCore.Snapshot result=power.poll(core);
+        check(result.status==ProviderCore.BUILTIN_PRESENT && result.candidate==null);
+        check(radio==7&&ap==1);
     }
     void test() {
         check(ProviderCore.POLL_MS == 1000L);
@@ -185,10 +215,10 @@ public class ProviderPowerTest implements ProviderCore.Clock, ProviderCore.Probe
             SystemProperties.value=value;
             check(power.poll(core)==held && power.client(core)==held);
         }
-        check(start==clocks && radio==7 && ap==2);
+        check(start==clocks && radio==9 && ap==2);
         SystemProperties.value="0";
         connect();
-        check(radio==14 && ap==4);
+        check(radio==18 && ap==4);
         SystemProperties.value="1";
         check(power.poll(core)!=held);
         SystemProperties.value="0";
@@ -237,6 +267,18 @@ public class ProviderPowerTest implements ProviderCore.Clock, ProviderCore.Probe
         cycleDuringAp = false;
         connect();
     }
+    void changedDuringSnapshot(int change) {
+        SystemProperties.value="0";
+        SystemProperties.generation="";
+        connect();
+        changeOnRead=change;
+        ProviderCore.Snapshot result=power.client(core);
+        if(result.candidate!=null||result.status==ProviderCore.READY)
+            throw new AssertionError("served retired grant at snapshot, change="+change);
+        if(change==3)check(result.status==ProviderCore.STOPPING);
+        SystemProperties.value="0";
+        SystemProperties.generation="";
+    }
     void concurrentClient() throws Exception {
         connect();
         final ProviderCore.Snapshot previous = core.snapshot();
@@ -282,14 +324,31 @@ public class ProviderPowerTest implements ProviderCore.Clock, ProviderCore.Probe
         check(SystemProperties.writes == 5);
     }
     public static void main(String[] args) throws Exception {
+        new ProviderPowerTest().radioChangesDuringProbe();
         new ProviderPowerTest().test();
         new ProviderPowerTest().rapidResume();
         new ProviderPowerTest().concurrentClient();
         new ProviderPowerTest().announcements();
+        String stale="";
+        for(int change=0;change<4;change++){
+            try{
+                ProviderPowerTest probe=new ProviderPowerTest();
+                if(change==0){
+                    probe.connect();
+                    checkLive(probe.power.client(probe.core));
+                }else probe.changedDuringSnapshot(change);
+            }catch(AssertionError error){stale+=" "+change+"="+error.getMessage();}
+        }
+        if(!stale.isEmpty())throw new AssertionError(stale);
+    }
+    static void checkLive(ProviderCore.Snapshot snapshot) {
+        if(snapshot.candidate==null||snapshot.status!=ProviderCore.READY)throw new AssertionError("missing live lease");
     }
 }""", encoding="utf-8", newline="\n")
             product = work / "product"
-            files = [*list((ROOT / "src/dp-usbwifi/kr").rglob("*.java")), props, probe]
+            ensure_wireless_host()
+            files = [*list((ROOT / "src/dp-usbwifi/kr").rglob("*.java")), props, probe,
+                     ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java"]
             compile_java(files, product, [api])
 
             def run(*paths):
@@ -311,7 +370,8 @@ public class ProviderPowerTest implements ProviderCore.Clock, ProviderCore.Probe
             self.assertEqual(sha256(component).hexdigest(), pins["dp-usbwifi/provider.jar"])
             restored = work / "provider-restored.jar"
             with ZipFile(BytesIO(component)) as dex:
-                translate_rail(dex.read("classes.dex"), "provider", restored, roots=("kr/danpung/grt/",))
+                translate_rail(dex.read("classes.dex"), "provider", restored, roots=(
+                    "kr/danpung/grt/", "kr/danpung/usbexisting/WirelessPolicy"))
             # Enjarify preserves the nested binary names without javac's
             # InnerClasses metadata. Keep only the two compiled test types.
             harness = work / "harness.jar"

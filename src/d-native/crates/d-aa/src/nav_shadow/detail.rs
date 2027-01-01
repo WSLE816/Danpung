@@ -82,6 +82,44 @@ pub(super) fn parse_words(kind: i32, body: &[u8]) -> Option<FallibleVec<i32>> {
     fields.data
 }
 
+// The decoder validates every field, including the text fields. No
+// position text, byte spans or per-stop Java objects are needed by GPM.
+// Preserve raw distance presence separately from rounded display metres.
+// The current record keeps its 8 words. Slots 2 and 7 replace the text
+// offsets with first-stop evidence for gap and arrival respectively.
+// Each following record is just metres, seconds low, seconds high.
+fn position_image(words: &mut [i32]) -> Option<usize> {
+    let (here, destinations) = words.split_first_chunk_mut::<8>()?;
+    let count = destinations.len() / 8;
+    if count > 16 || destinations.len() % 8 != 0 {
+        return None;
+    }
+    let mut first = -1;
+    let mut arrival = -1;
+    let mut written = 0usize;
+    for i in 0..count {
+        let at = i.checked_mul(8)?;
+        let &[flags, raw, _, _, meters, low, high, _] =
+            destinations.get(at..)?.first_chunk::<8>()?;
+        if i == 0 && flags & 1 != 0 {
+            if flags & 2 != 0 && raw >= 0 {
+                first = raw;
+                arrival = raw;
+            } else {
+                arrival = -2;
+            }
+        }
+        *destinations.get_mut(written..)?.first_chunk_mut::<3>()? = [meters, low, high];
+        written = written.checked_add(3)?;
+    }
+    if here[0] & 2 == 0 && here[4] >= 0 {
+        here[0] |= 8;
+    }
+    here[2] = first;
+    here[7] = arrival;
+    written.checked_add(8)
+}
+
 #[inline(never)]
 fn read<const N: usize>(kind: i32, packet: ByteArray<'_>) -> Option<FallibleVec<i32>> {
     let mut scratch = [MaybeUninit::uninit(); N];
@@ -89,6 +127,11 @@ fn read<const N: usize>(kind: i32, packet: ByteArray<'_>) -> Option<FallibleVec<
     let mut words = parse_words(kind, raw)?;
     if kind == 0x8006 {
         super::identity::append(&mut words, raw)?;
+    } else {
+        let count = position_image(words.as_mut_slice())?;
+        while words.len() > count {
+            words.pop();
+        }
     }
     Some(words)
 }
@@ -110,4 +153,36 @@ pub(crate) unsafe extern "system" fn native_navigation(
         guard.return_words(fields.as_slice()).ok()
     };
     result().unwrap_or(ptr::null_mut())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn position_snapshot_does_not_promote_a_rounded_destination() {
+        for (flags, raw, meters, gap, arrival) in [
+            (0, -1, -1, -1, -1),
+            (7, 0, 0, 0, 0),
+            (3, 299, 299, 299, 299),
+            (3, -1, -1, -1, -2),
+            (5, -1, 900, -1, -2),
+            (1, -1, -1, -1, -2),
+        ] {
+            let mut words = [
+                5, -1, 123, 2, 777, 1, 0, 123, flags, raw, 321, 1, meters, 14, 0, 987, 7, 3400,
+                123, 1, 3400, 47, 9, 456,
+            ];
+            assert_eq!(position_image(&mut words), Some(14));
+            assert_eq!(&words[..8], &[13, -1, gap, 2, 777, 1, 0, arrival]);
+            assert_eq!(&words[8..14], &[meters, 14, 0, 3400, 47, 9]);
+        }
+        for n in 0..=144 {
+            let mut buffer = [0; 144];
+            assert_eq!(
+                position_image(&mut buffer[..n]).is_some(),
+                (8..=136).contains(&n) && n % 8 == 0
+            );
+        }
+    }
 }

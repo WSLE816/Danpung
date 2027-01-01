@@ -6,8 +6,6 @@ import kr.danpung.dnative.DLanesCodec;
 final class DanpungPhoneFrame {
     private DanpungPhoneFrame() { }
 
-    static int summary(byte[] frame) { return DLanesCodec.summary(frame); }
-
     static int legacy(String text, byte[] out) {
         byte[] ascii = new byte[text.length()];
         for (int i = 0; i < ascii.length; i++) {

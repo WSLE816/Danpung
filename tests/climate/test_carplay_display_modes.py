@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from tests.core.carplay_host_fixture import compile_host
-from tools.build import ROOT, compile_java, jdk
+from tools.build import ROOT, compile_java, ensure_wireless_host, jdk
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "CarPlay host ABI requires Linux")
@@ -17,6 +17,7 @@ class CarPlayDisplayModes(unittest.TestCase):
         sdk = Path(os.environ.get("DANPUNG_ANDROID_JAR") or Path.home() / ".cache/danpung/android/android.jar")
         if not sdk.is_file():
             self.skipTest("CarPlay writer requires the API 18 SDK")
+        ensure_wireless_host()
         with tempfile.TemporaryDirectory() as work:
             classes = Path(work) / "classes"
             inputs = list((ROOT / "src/kr-cpclimate/java").rglob("*.java"))
@@ -246,7 +247,9 @@ class ThemeNegProfileLatch(unittest.TestCase):
             src = Path(work) / "ThemeNegProfTest.java"
             src.write_text(harness, encoding="utf-8", newline="\n")
             classes = Path(work) / "classes"
-            compile_java([src], classes)
+            from tools.build import ensure_wireless_host
+            ensure_wireless_host()
+            compile_java([src, ROOT / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java"], classes)
             out = subprocess.run([jdk("java"), "-cp", str(classes), "ThemeNegProfTest"],
                                  cwd=work, timeout=60, check=True, capture_output=True, text=True)
             self.assertIn("ThemeNegProf ok", out.stdout)
@@ -285,7 +288,7 @@ public final class ThemeNegEndRace {
             long deadline = System.nanoTime() + 5_000_000_000L;
             for (;;) {
                 synchronized (owner) {
-                    if (owner.nativeFinalized) break;
+                    if (owner.has(DanpungProjectionOwner.FINALIZED)) break;
                 }
                 if (System.nanoTime() >= deadline) throw new AssertionError("A never finalized");
                 Thread.sleep(1L);
@@ -396,18 +399,22 @@ public final class ThemeCleanupRace {
             DanpungProjectionOwner.started(service, 1);
             dipo.resume.countDown();
             paused.join(5_000L);
-            check(!paused.isAlive() && owner.generation > genA && owner.nativeStarted && !owner.nativeFinalized
+            check(!paused.isAlive() && owner.generation > genA && owner.has(DanpungProjectionOwner.STARTED) && !owner.has(DanpungProjectionOwner.FINALIZED)
                     && DanpungTheme.openSessions() > 0L && DanpungTheme.channelEndCalls == previousEnds
                     && DanpungClimate.finalizedCalls == previousEnds, "delayed status ended B");
             DanpungProjectionOwner.finalized(service, 1);
-            check(owner.nativeFinalized && DanpungTheme.openSessions() == 0L
+            check(owner.has(DanpungProjectionOwner.FINALIZED) && DanpungTheme.openSessions() == 0L
                     && DanpungTheme.channelEndCalls == previousEnds + 1
                     && DanpungClimate.finalizedCalls == previousEnds + 1, "B end consumed by stale A");
             System.out.println("ThemeCleanupRace ok");
             return;
         }
         boolean recheck = "recheck".equals(args[1]);
-        if (recheck) owner.ambiguousFinalizeGen = genA;
+        if (recheck) {
+            java.lang.reflect.Field state=DanpungProjectionOwner.class.getDeclaredField("ending");
+            state.setAccessible(true);
+            ((int[])state.get(owner))[0] |= 16;
+        }
         Thread end = new Thread(recheck
                 ? new DanpungProjectionOwner.Work(owner, genA, DanpungProjectionOwner.OP_RECHECK_FINALIZE, null, 0)
                 : () -> {
@@ -426,7 +433,7 @@ public final class ThemeCleanupRace {
                 if (fallback) {
                     if (end.getState() == Thread.State.BLOCKED) break;
                 } else synchronized (owner) {
-                    if (owner.nativeFinalized) break;
+                    if (owner.has(DanpungProjectionOwner.FINALIZED)) break;
                 }
                 check(System.nanoTime() < deadline, "A never finalized");
                 Thread.sleep(1L);
@@ -436,7 +443,7 @@ public final class ThemeCleanupRace {
             DanpungProjectionOwner.armInitialNightModeOnActivated(initial);
         }
         end.join(5_000L);
-        check(!end.isAlive() && (fallback || (owner.generation > genA && owner.nativeStarted && !owner.nativeFinalized)),
+        check(!end.isAlive() && (fallback || (owner.generation > genA && owner.has(DanpungProjectionOwner.STARTED) && !owner.has(DanpungProjectionOwner.FINALIZED))),
               "B is not live");
         if (!fallback) DanpungProjectionOwner.finalized(new CarPlayService(), 1);
         check(DanpungTheme.openSessions() > 0L && DanpungTheme.channelEndCalls == 0

@@ -64,6 +64,7 @@ public final class DClimateBinderFixture {
         final Peer peer = new Peer();
         int rear, reverse, mode, speed, regulation, gear = 1;
         int reads, writes, failAt;
+        boolean cameraAfterMode;
         boolean audio = true, sco, aa = true, foreground = true, kr, available = true;
         Thread gateThread;
         MockOem() { Arrays.fill(codes, 31); }
@@ -85,7 +86,7 @@ public final class DClimateBinderFixture {
         }
         @Override Object audio() { read(); return audio ? this : null; }
         @Override int mode(Object manager) { read(); return mode; }
-        @Override boolean sco(Object manager) { read(); return sco; }
+        @Override boolean sco(Object manager) { read(); if (cameraAfterMode) rear=1; return sco; }
         @Override boolean aaEnabled() { read(); return aa; }
         @Override boolean projectionForeground() { read(); return foreground; }
         @Override boolean krRegion() { return kr; }
@@ -100,7 +101,8 @@ public final class DClimateBinderFixture {
 
     static byte[] request(int role, int id, int... args) {
         DClimateProtocol.Method m = DClimateProtocol.METHODS[DClimateProtocol.methodIndex(id)];
-        ByteBuffer b = DClimateProtocol.frame(DClimateProtocol.CALL, 42);
+        ByteBuffer b = java.nio.ByteBuffer.allocate(50).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .put(new byte[]{'D','C','B','1',2,0x40,42,0});
         b.putInt(123).put((byte)role).put((byte)m.service).putShort((short)id);
         b.put((byte)(m.write() ? 1 : 0)).put((byte)m.argc);
         for (int v : args) b.putInt(v);
@@ -125,11 +127,15 @@ public final class DClimateBinderFixture {
         byte[] cp = request(DClimateProtocol.CP, 0x0802, 1);
         MockOem oem = new MockOem();
         expect(oem, aa, true);
-        require(oem.reads == 10, "AA 동기 10개");
-        for (int i = 1; i <= 10; i++) { oem.failAt = i; expect(oem, aa, false); }
+        require(oem.reads == 12, "AA 동기 조회 10개와 쓰기 직전 재검사 2개");
+        for (int i = 1; i <= 12; i++) { oem.failAt = i; expect(oem, aa, false); }
         oem.failAt = 0;
+        for (int i=1; i<=7; i++) { oem.failAt=i; expect(oem, cp, false); }
+        oem.failAt=0;
         for (int role : new int[] {DClimateProtocol.AA, DClimateProtocol.CP}) {
             byte[] frame = request(role, 0x0309, 6);
+            oem.cameraAfterMode = true; expect(oem, frame, false);
+            oem.cameraAfterMode = false; oem.rear = 0;
             oem.rear = 1; expect(oem, frame, false); oem.rear = 0;
             oem.reverse = 1; expect(oem, frame, false); oem.reverse = 0;
             oem.audio = false; expect(oem, frame, false); oem.audio = true;
@@ -151,7 +157,16 @@ public final class DClimateBinderFixture {
         expect(oem, request(DClimateProtocol.AA, 0x020b, 3, 3, 3, 15, 15, 15, 15, 3), false);
         expect(oem, request(DClimateProtocol.AA, 0x020b, 1, 3, 3, 6, 15, 15, 15, 3), false);
         expect(oem, request(DClimateProtocol.AA, 0x020b, 3, 3, 3, 6, 15, 15, 15, 0), false);
-        expect(oem, request(DClimateProtocol.AA, 0x0104, 999, 0, 0), false);
+        for(int role:new int[]{DClimateProtocol.AA,DClimateProtocol.CP}) {
+            expect(oem, request(role,0x0104,999,0,0), false);
+            expect(oem, request(role,0x0105,65536+24,0), false);
+            expect(oem, request(role,0x020a,-1,-1,-1,-1), false);
+            expect(oem, request(role,0x020b,3,3,3,15,15,15,15,3), false);
+            expect(oem, request(role,0x020b,0,3,3,6,15,15,15,3), false);
+            expect(oem, request(role,0x0104,9,1,0), true);
+            expect(oem, request(role,0x0105,24,1), true);
+            expect(oem, request(role,0x020b,3,3,3,6,15,15,15,3), true);
+        }
         oem.available = false; expect(oem, aa, false);
     }
 
@@ -197,6 +212,31 @@ public final class DClimateBinderFixture {
             } catch (IOException expectedInvalid) {}
             require(out.size() == helloSize && oem.writes == 2, "invalid CALL dispatched");
         }
+    }
+
+    private static void unconfirmedEvents() {
+        final Peer peer = new Peer();
+        final int[] counts = new int[2];
+        for (final boolean complete : new boolean[]{false, true}) {
+            DClimateListeners.Slot slot = new DClimateListeners.Slot(2) {
+                @Override void register(IBinder binder, Registration registration) {
+                    counts[0]++;
+                    // The service may call back synchronously before registration returns.
+                    event(binder, 0x0201, new int[]{1, 2});
+                    if (!complete) throw new IllegalStateException("ambiguous registration");
+                    registration.confirmed = true;
+                }
+                @Override void unregister(IBinder binder, Registration registration) { counts[1]++; }
+            };
+            require(slot.attach(peer.binder), "new service");
+            require(slot.listening() == complete, "registration acknowledgment");
+            require((slot.snapshot()[0] != null) == complete, "no event before a confirmed registration");
+            slot.event(peer.binder, 0x0201, new int[]{2, 0});
+            require((slot.snapshot()[0] != null) == complete, "unconfirmed peer remains silent");
+            require(!slot.attach(peer.binder), "no duplicate registration of the same peer");
+            require(slot.detachAll(), "release the exact attempted listener");
+        }
+        require(counts[0] == 2 && counts[1] == 2, "both callbacks retired exactly once");
     }
 
     private static void idleListener() throws Exception {
@@ -323,6 +363,20 @@ public final class DClimateBinderFixture {
         heatingEquals(partial, 1, 1, "do not overwrite valid wheel");
         partial.detachAll();
 
+        HeatingSlot late = new HeatingSlot();
+        late.attach(peer.binder);
+        late.wheel = 255;
+        late.rear = -1;
+        late.refreshHeating(25000);
+        late.refreshHeating(59999);
+        require(late.probes == 1, "skip missed deadlines without catch-up burst");
+        late.event(peer.binder, 0x0201, new int[] {2, 0});
+        late.event(peer.binder, 0x0201, new int[] {255, 255});
+        late.refreshHeating(120000);
+        require(late.probes == 1, "live observation closes startup replay for this listener");
+        heatingEquals(late, 255, 255, "unknown later event belongs to primary");
+        late.detachAll();
+
         final HeatingSlot racing = new HeatingSlot();
         racing.attach(peer.binder);
         racing.during = new Runnable() {
@@ -408,6 +462,7 @@ public final class DClimateBinderFixture {
         panelStatus();
         gate();
         framing();
+        unconfirmedEvents();
         idleListener();
         coldBcmCache();
         heatingBoundaries();

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.cpc;
 
+import kr.danpung.test.RuntimeFixture;
+
 import com.daudio.app.dipo.service.DipoService;
 import java.io.File;
 import java.nio.file.Files;
@@ -21,7 +23,7 @@ public final class CarPlayViewportTest {
     }
 
     private static void screenTransitions(File climate, File theme, File dir) throws Exception {
-        CarPlayPolicy.resetForTest();
+        RuntimeFixture.resetPolicy();
         Capture sink = new Capture();
         CarPlayPolicy.sink = sink;
         DanpungClimate.dir = dir;
@@ -62,12 +64,12 @@ public final class CarPlayViewportTest {
                     "next full connection preserves the pair");
         } finally {
             w.close();
-            CarPlayPolicy.resetForTest();
+            RuntimeFixture.resetPolicy();
         }
     }
 
     private static Capture boot(File climate, File theme, File dir, int panel, DipoService stock) {
-        CarPlayPolicy.resetForTest();
+        RuntimeFixture.resetPolicy();
         Capture sink = new Capture();
         CarPlayPolicy.sink = sink;
         DipoService.live = stock;
@@ -282,7 +284,7 @@ public final class CarPlayViewportTest {
             CpLayoutDiag.testNow = -1L;
             DanpungTheme.reset();
             DanpungTheme.clear(dir, DanpungTheme.IDENTITY);
-            CarPlayPolicy.resetForTest();
+            RuntimeFixture.resetPolicy();
         }
     }
 
@@ -312,6 +314,9 @@ public final class CarPlayViewportTest {
     }
 
     public static void main(String[] args) throws Exception {
+        // Screen policy frames are now encoded by the same native producer
+        // used by CarPlayPolicyTest. Keep the capture on the output side.
+        System.load(args[0]);
         File root = Files.createTempDirectory("cp-view").toFile();
         File climate = new File(root, "cpclimate.on");
         File theme = new File(root, "cptheme.on");
@@ -330,7 +335,7 @@ public final class CarPlayViewportTest {
             DipoService.live = null;
             DanpungClimate.expectedWidthPx = 0;
             DanpungClimate.carplayOverride = -1;
-            DanpungClimate.resetStdGuardForTest();
+            RuntimeFixture.resetClimate();
         }
         System.out.println("Full, split, compact and reconnect checks=" + checks);
     }

@@ -17,6 +17,8 @@ fn frame(role: u8, name: &str, issued: u64) -> [u8; 32] {
 #[test]
 fn allow_only_fresh_recognized_lease_frames() {
     let valid = frame(1, "wlan0", 1000);
+    assert_eq!(decode(&frame(2, "tether", 1000), 1000), Some(Pulse::Ap("tether", true, 7)));
+    assert_eq!(decode(&frame(1, "tether", 1000), 1000), None);
     assert_eq!(decode(&valid, 999), Some(Pulse::Ap("wlan0", false, 7)));
     assert_eq!(
         decode(&frame(2, "rtwlan0", 1111), 1200),
@@ -103,6 +105,7 @@ fn summaries_are_redacted_and_expire() {
         aa: State::Applied,
         cp: State::Allowed,
         family: 6,
+        interface: "",
     };
     let value = s.encode(1000);
     assert_eq!(Status::parse(&value, 1000), Some(s));
@@ -126,6 +129,22 @@ fn summaries_are_redacted_and_expire() {
         "1;1000;missing;off;off;0;",
     ] {
         assert!(Status::parse(bad, 1000).is_none());
+    }
+    for name in ["tether", "wlan0", "rtwlan0", "wlx012345abcdef"] {
+        let current = Status { interface: interface_class(name), ..s };
+        assert_eq!(Status::parse(&current.encode(1000), 1000), Some(current));
+        let line = format!("up=131.42 {}", current.log());
+        assert_eq!(crate::logd::export_line("conn.txt", line.as_bytes()).as_ref(), line.as_bytes());
+        if matches!(name, "tether" | "wlan0") {
+            assert!(current.display().contains(name));
+        } else {
+            assert!(current.display().contains("휴대폰"));
+            assert!(line.ends_with("iface=other") && !line.contains(name));
+        }
+    }
+    for bad in ["1;1000;missing;off;off;0;tether","1;1000;stock;pass;pass;6;wlan0",
+                "1;1000;usb;pass;pass;6;wlx012345abcdef","1;1000;usb;pass;pass;6;tether;extra"] {
+        assert!(Status::parse(bad,1000).is_none());
     }
     let missing = Status::parse("1;1000;missing;off;off;0", 1000).unwrap();
     assert!(missing.display().contains("JMK Wi-Fi Driver"));

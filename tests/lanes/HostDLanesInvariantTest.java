@@ -1,5 +1,7 @@
 package kr.danpung;
 
+import kr.danpung.dnative.DLanesProbe;
+
 import android.os.SystemProperties;
 import android.util.Log;
 import java.util.Arrays;
@@ -81,14 +83,14 @@ public final class HostDLanesInvariantTest {
         }
         check(used != 0 && state != 0x07 && state != 0x0b && unmasked(state), "기둥 가림 ②");
         check(cyanCount != 1 || recommendedFamilies == cyanFamily, "유일 추천 보존 ⑤");
-        check(DanpungLane.cpFam(FRAME) == recommendedFamilies, "추천 가족 소비");
+        check(DLanesProbe.cpFam(FRAME) == recommendedFamilies, "추천 가족 소비");
         Log.LINES.clear();
         DanpungCpInput.frameBytes(FRAME, 1);
         check(Log.LINES.size() == 1 && Log.LINES.get(0).endsWith(" stage=6 lanes=" + count
                 + " directions=" + used + " recommended=" + recommended + " gate=1"), "실제 CP 입력 게이트 ④");
 
         int target = 1 + hint % 4, dim = hint % 3;
-        int matches = DLanesBridge.recolourFrame(FRAME, target, dim, true, RECOLOURED);
+        int matches = DLanesProbe.recolourFrame(FRAME, target, dim, true, RECOLOURED);
         boolean hasTarget = false;
         for (int s = 0; s < used; s++) hasTarget |= family(direction(FRAME[at + s] & 255)) == target;
         check(matches == (hasTarget ? 1 : 0), "재도색 일치 차로 수 ⑨");
@@ -127,8 +129,8 @@ public final class HostDLanesInvariantTest {
             int lane = pos[0], count = pos[1];
             clear(FRAME, count);
             clear(COMPARE, count);
-            boolean ok = DLanesBridge.encodeLane(FRAME, lane, count, packed, hint);
-            boolean sorted = DLanesBridge.encodeLane(COMPARE, lane, count, canonical, hint);
+            boolean ok = DLanesProbe.encodeLane(FRAME, lane, count, packed, hint);
+            boolean sorted = DLanesProbe.encodeLane(COMPARE, lane, count, canonical, hint);
             check(ok == sorted && Arrays.equals(FRAME, COMPARE), "입력 교환 법칙 ⑦");
             check(DanpungCpLaneSet.boundHint(1, 0, true, hint) == 0
                     && DanpungCpLaneSet.boundHint(1, 1, false, hint) == 0
@@ -140,7 +142,7 @@ public final class HostDLanesInvariantTest {
                 clear(COMPARE, count);
                 check(Arrays.equals(FRAME, COMPARE), "거부 시 부분 기록");
             }
-            boolean neutral = DLanesBridge.encodeLane(COMPARE, lane, count, packed | (1 << 26), hint);
+            boolean neutral = DLanesProbe.encodeLane(COMPARE, lane, count, packed | (1 << 26), hint);
             check(neutral == neutralAccepted, "레거시 무추론 ⑩");
             if (neutral) {
                 int used = row == null ? 1 : row[2] == 0 ? 2 : 3;
@@ -156,17 +158,17 @@ public final class HostDLanesInvariantTest {
         int[] expected = {0,1,1,8,2,7,3,6,4,5,5,0,0,8,2,7,3,7,3,1,1,8,2,7,3,7,3,7,3,0,
                           0,3,3,3,7,7,0,1,1,1,1,6,4,0,3,0,3,1,1,1,1};
         for (int t = -1; t <= expected.length; t++)
-            check(DLanesBridge.aaStepHint(t, 3, -1) == (t < 0 || t == expected.length ? 0 : expected[t]),
+            check(DLanesProbe.aaStepHint(t, 3, -1) == (t < 0 || t == expected.length ? 0 : expected[t]),
                     "AA 시맨틱 기동 표");
         clear(FRAME, 1);
         for (int side = 0; side <= 3; side++)
-            check(DLanesBridge.aaStepHint(36, side, 90) == 0, "AA 기동 36 힌트 격리");
-        check(!DLanesBridge.encodeLane(FRAME,0,1, pack(2,word(7,1),word(3,1),0),0), "단일차로 무힌트 동률");
-        check(DLanesBridge.encodeLane(FRAME,0,1,pack(2,word(1,3),word(3,2),0),0)
+            check(DLanesProbe.aaStepHint(36, side, 90) == 0, "AA 기동 36 힌트 격리");
+        check(!DLanesProbe.encodeLane(FRAME,0,1, pack(2,word(7,1),word(3,1),0),0), "단일차로 무힌트 동률");
+        check(DLanesProbe.encodeLane(FRAME,0,1,pack(2,word(1,3),word(3,2),0),0)
                 && FRAME[3] == 9 && FRAME[19] == 0x10 && FRAME[20] == 0x12, "회색 기둥 보정");
-        check(DLanesBridge.encodeLane(FRAME,0,1,pack(2,word(1,3),word(3,1),0),0)
+        check(DLanesProbe.encodeLane(FRAME,0,1,pack(2,word(1,3),word(3,1),0),0)
                 && FRAME[3] == 1 && FRAME[19] == 3 && FRAME[20] == 0, "회색 기둥과 흰색 가지");
-        check(DLanesBridge.encodeLane(FRAME,0,1,pack(3,word(1,1),word(3,1),word(4,2)),0)
+        check(DLanesProbe.encodeLane(FRAME,0,1,pack(3,word(1,1),word(3,1),word(4,2)),0)
                 && FRAME[3] == 2 && FRAME[19] == 4 && FRAME[20] == 0, "삼중 도형의 균일색 조건");
         DanpungLegacyLanes.Result bad = DanpungLegacyLanes.parse("0102070300");
         check(!bad.valid && bad.reason == DanpungLegacyLanes.ENCODING, "레거시 반대 방향 거부");
@@ -178,14 +180,14 @@ public final class HostDLanesInvariantTest {
         // 세 번째 슬롯만 기동과 일치할 때 두 번째 슬롯을 같이 강조하지 않는다.
         FRAME[3] = (byte) (0xc0 | 3 | (1 << 2) | (3 << 4));
         FRAME[19] = 0x2f; FRAME[20] = 0x31; FRAME[21] = 0x35;
-        check(DLanesBridge.recolourFrame(FRAME, 3, 0, true, RECOLOURED) == 1
+        check(DLanesProbe.recolourFrame(FRAME, 3, 0, true, RECOLOURED) == 1
                 && (RECOLOURED[3] & 255) == (0xc0 | 1 | (1 << 2) | (2 << 4)), "세 번째 슬롯 가림 승격");
         int valid = pack(1, word(1, 1), 0, 0);
         clear(COMPARE, 1);
         for (int badWord : new int[]{0, 1, valid | (1 << 3), valid | (1 << 12), valid | (1 << 28)})
-            check(!DLanesBridge.encodeLane(COMPARE, 0, 1, badWord, 0), "예약 비트와 미사용 슬롯 거부");
-        check(!DLanesBridge.encodeLane(COMPARE, 0, 1, valid, 9)
-                && !DLanesBridge.encodeLane(COMPARE, 1, 1, valid, 0), "힌트·차로 범위");
+            check(!DLanesProbe.encodeLane(COMPARE, 0, 1, badWord, 0), "예약 비트와 미사용 슬롯 거부");
+        check(!DLanesProbe.encodeLane(COMPARE, 0, 1, valid, 9)
+                && !DLanesProbe.encodeLane(COMPARE, 1, 1, valid, 0), "힌트·차로 범위");
         // 동적 프레임 하한 19 + laneCount * 3 (43..66 B CP 프레임 포함) 및 18 + laneCount * 3 거부 검증.
         for (int count = 1; count <= 16; count++) {
             int minLen = 19 + count * 3;
@@ -193,12 +195,12 @@ public final class HostDLanesInvariantTest {
             tooShort[0] = (byte) 0xf1;
             tooShort[1] = (byte) count;
             byte[] snap = tooShort.clone();
-            check(!DLanesBridge.encodeLane(tooShort, count - 1, count, valid, 0)
+            check(!DLanesProbe.encodeLane(tooShort, count - 1, count, valid, 0)
                     && Arrays.equals(tooShort, snap), "하한 미만 거부 count=" + count);
             byte[] exactLen = new byte[minLen];
             exactLen[0] = (byte) 0xf1;
             exactLen[1] = (byte) count;
-            check(DLanesBridge.encodeLane(exactLen, count - 1, count, valid, 0)
+            check(DLanesProbe.encodeLane(exactLen, count - 1, count, valid, 0)
                     && exactLen[3 + count - 1] == 1 && exactLen[minLen - 3] == 1
                     && exactLen[minLen - 2] == 0 && exactLen[minLen - 1] == 0,
                     "정확한 하한 허용 count=" + count);
@@ -208,7 +210,7 @@ public final class HostDLanesInvariantTest {
             byte[] cpFrame = new byte[len];
             cpFrame[0] = (byte) 0xf1;
             cpFrame[1] = (byte) count;
-            check(DLanesBridge.encodeLane(cpFrame, count - 1, count, pack(2, word(1, 1), word(7, 2), 0), 7)
+            check(DLanesProbe.encodeLane(cpFrame, count - 1, count, pack(2, word(1, 1), word(7, 2), 0), 7)
                     && cpFrame[3 + count - 1] == (1 | (2 << 2))
                     && cpFrame[19 + (count - 1) * 3] == 0x09
                     && cpFrame[19 + (count - 1) * 3 + 1] == 0x0c, "43..66 B 프레임 인코딩 len=" + len);
@@ -218,7 +220,7 @@ public final class HostDLanesInvariantTest {
         shortSrc[0] = (byte) 0xf1; shortSrc[1] = 1; shortSrc[3] = 1; shortSrc[19] = 1;
         Arrays.fill(shortOut, (byte) 0x5a);
         byte[] shortOutBefore = shortOut.clone();
-        check(DLanesBridge.recolourFrame(shortSrc, 1, 0, true, shortOut) == -1
+        check(DLanesProbe.recolourFrame(shortSrc, 1, 0, true, shortOut) == -1
                 && Arrays.equals(shortOut, shortOutBefore), "66 B 재도색 거부");
         for (int len : new int[]{67, 256, 257, 258, 512}) {
             byte[] bigSrc = new byte[len];
@@ -228,14 +230,14 @@ public final class HostDLanesInvariantTest {
             bigSrc[4] = 1; bigSrc[22] = 3;
             for (int i = 67; i < len; i++) bigSrc[i] = (byte) ((i * 31 + 7) & 0xff);
             byte[] bigOut = new byte[len];
-            check(DLanesBridge.recolourFrame(bigSrc, 1, 1, true, bigOut) == 1
+            check(DLanesProbe.recolourFrame(bigSrc, 1, 1, true, bigOut) == 1
                     && bigOut[3] == 2 && bigOut[4] == 3
                     && bigOut[19] == 1 && bigOut[22] == 3, "대형 프레임 재도색 len=" + len);
             for (int i = 67; i < len; i++)
                 check(bigOut[i] == bigSrc[i], "꼬리 바이트 보존 len=" + len);
             // src == out 인플레이스 별칭
             byte[] aliased = bigSrc.clone();
-            check(DLanesBridge.recolourFrame(aliased, 1, 1, true, aliased) == 1
+            check(DLanesProbe.recolourFrame(aliased, 1, 1, true, aliased) == 1
                     && Arrays.equals(aliased, bigOut), "src == out 별칭 len=" + len);
             // 실패 시 출력 배열 무변경
             byte[] badSrc = bigSrc.clone();
@@ -243,7 +245,7 @@ public final class HostDLanesInvariantTest {
             byte[] untouched = new byte[len];
             Arrays.fill(untouched, (byte) 0x77);
             byte[] untouchedBefore = untouched.clone();
-            check(DLanesBridge.recolourFrame(badSrc, 1, 1, true, untouched) == -1
+            check(DLanesProbe.recolourFrame(badSrc, 1, 1, true, untouched) == -1
                     && Arrays.equals(untouched, untouchedBefore), "무효 차로 수 시 출력 보존 len=" + len);
         }
     }

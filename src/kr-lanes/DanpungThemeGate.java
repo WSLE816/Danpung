@@ -1,11 +1,9 @@
 package kr.danpung;
 
+import kr.danpung.dnative.NativeFiles;
 import android.os.SystemClock;
 import android.os.SystemProperties;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
 import kr.danpung.dnative.DIap2Bridge;
@@ -15,17 +13,14 @@ import kr.danpung.usbexisting.WirelessPolicy;
 public final class DanpungThemeGate {
     private static final String FLAG = "/data/nemesis/danpung-control/cptheme.on";
     private static final String DIR = "/data/data/com.daudio.app.dipo/files";
-    private static final String PROCESS = "com.daudio.app.dipo";
-    private static final int S0 = 0, S2 = 2;
+    private static final int S0 = 0;
      
     static final int WHY_OK = 0, WHY_PROPERTY = 1, WHY_FLAG = 2, WHY_MARKER = 3, WHY_REPLY = 4, WHY_CONTENT = 5, WHY_READ = 6;
     static final String NOTE_PROPERTY = "sys.danpung.themegate";
     /** DiPO's libCarPlayCore binding (DCarPlayBridge): an explicit 0 is S0, the stock CarPlay layout. */
     static final String CARPLAY_PROPERTY = "sys.danpung.d.carplay";
-    static final int NOTE_MAX = 99999999;
-    private static int notes, noteSequence, gateSequence, firstUp = -1, firstWhy = -1;
-    /** whether this process has written the property: a refusal by the setting alone does not start it */
-    private static boolean noted;
+    // Counter and publication state plus two bounded ASCII diagnostic lines.
+    private static final int[] report = new int[64];
 
     private DanpungThemeGate() { }
 
@@ -43,69 +38,39 @@ public final class DanpungThemeGate {
     }
 
     static boolean supported(File flag, File dir, File proc, boolean iap2Bound) {
-        int why = WHY_READ;
-        int mode = S0;
-        boolean publish = false;
-        boolean reveal = false;
+        int why=WHY_READ, mode=S0, pid=0;
+        boolean publish=false, reveal=false;
         try {
-            mode = requestedMode();
-            if (mode == S0 || !iap2Bound || !"1".equals(SystemProperties.get(CARPLAY_PROPERTY, ""))) {
-                why = WHY_PROPERTY;
-                reveal = mode != S0 && !"0".equals(SystemProperties.get(CARPLAY_PROPERTY, ""));
-            } else if (!gateActive(flag, dir, mode)) {
-                why = WHY_FLAG;
-            } else {
-                publish = true;
-                why = reason(flag, new File(dir, "danpung-theme.ready"),
-                        new File(dir, "danpung-theme.reply"), proc, mode);
+            mode=requestedMode();
+            String rail=SystemProperties.get(CARPLAY_PROPERTY,"");
+            int plan=policy(611,mode,iap2Bound ? 1 : 0,"1".equals(rail) ? 1 : "0".equals(rail) ? 0 : -1);
+            if (plan!=2) {
+                why=WHY_PROPERTY;
+                reveal=plan==1;
+            } else if (!gateActive(flag,dir,mode)) why=WHY_FLAG;
+            else {
+                publish=true;
+                int result=publisher(flag,new File(dir,"danpung-theme.ready"),
+                        new File(dir,"danpung-theme.reply"),proc,mode);
+                if (result>0) { pid=result; why=WHY_OK; } else why=-result;
             }
-        } catch (Throwable ignored) {
-            why = WHY_READ;
-            publish = false;
-            reveal = false;
-        }
-        boolean ok = why == WHY_OK;
-        return note(dir, flag, ok, why, publish, reveal, mode);
-    }
-
-    /**
-     * 0.9.7-r4: only S2 (theme asset) answers CarPlayStartSession (0x4301). S1 (assetless VSP, developer
-     * mode only) keeps the stock four wireless rows, so it never announces the capability or writes a gate.
-     */
-    private static int requestedMode() {
-        if (!"1".equals(SystemProperties.get("persist.danpung.cp.climate", ""))) return S0;
-        return "1".equals(SystemProperties.get("persist.danpung.cp.theme", "")) ? S2 : S0;
-    }
-
-    /**
-     * 0 when the four-argument gate below admits, else why not. The decision is that gate's alone; this only names it.
-     * A read that throws (a stale marker whose process is gone, a file DiPO withdrew between the look and the read) is
-     * a refusal with reason 6, not the last step's "all three files are there".
-     */
-    static int reason(File flag, File ready, File reply, File proc) {
-        return reason(flag, ready, reply, proc, S2);
-    }
-
-    private static int reason(File flag, File ready, File reply, File proc, int mode) {
-        try {
-            int why = step(flag, ready, reply);
-            return supported(flag, ready, reply, proc, mode) ? WHY_OK : why == WHY_OK ? WHY_CONTENT : why;
         } catch (Throwable failed) {
-            return WHY_READ;
+            why=WHY_READ;
         }
+        return note(dir,flag,why==WHY_OK,why,publish,reveal,mode,proc,pid);
     }
 
-    /** Which of the three files is missing, in the order the gate asks; 0 when all are there. Diagnostics only. */
-    static int step(File flag, File ready, File reply) {
-        return !flag.isFile() ? WHY_FLAG : !ready.isFile() ? WHY_MARKER : !reply.isFile() ? WHY_REPLY : WHY_OK;
+    private static int policy(int op,int a,int b,int c) {
+        return WirelessPolicy.decide(op,a,b,c);
     }
 
-    static void note(boolean ok, int why) {
-        note(new File(DIR), null, ok, why, why != WHY_PROPERTY && why != WHY_FLAG, false, S2);
+    private static int requestedMode() {
+        return policy(610,"1".equals(SystemProperties.get("persist.danpung.cp.climate","")) ? 1 : 0,
+                "1".equals(SystemProperties.get("persist.danpung.cp.theme","")) ? 1 : 0,0);
     }
 
-    static void note(File dir, boolean ok, int why) {
-        note(dir, null, ok, why, why != WHY_PROPERTY && why != WHY_FLAG, false, S2);
+    private static int step(File flag, File ready, File reply) {
+        return policy(613,flag.isFile() ? 1 : 0,ready.isFile() ? 1 : 0,reply.isFile() ? 1 : 0);
     }
 
     /**
@@ -113,76 +78,63 @@ public final class DanpungThemeGate {
      * v1;calls;uptime ms;ok;why;first call's uptime;first call's why of this iAP2 process.
      * The native SETUP latch also requires a matching gate record. S0 leaves DiPO's files untouched.
      */
-    private static synchronized boolean note(File dir, File flag, boolean ok, int why, boolean publish, boolean reveal, int mode) {
-        boolean admitted = false;
+    private static synchronized boolean note(File dir,File flag,boolean ok,int why,boolean publish,
+                                             boolean reveal,int mode,File proc,int pid) {
+        boolean admitted=false;
         try {
-            long now = SystemClock.elapsedRealtime();
-            int up = now < 0 ? 0 : now > NOTE_MAX ? NOTE_MAX : (int) now;
-            if (notes < 9999) notes++;
-            if (firstUp < 0) {
-                firstUp = up;
-                firstWhy = why;
+            int seq=(int)WirelessPolicy.evaluate(82,why,publish ? 1 : 0,0,report,SystemClock.elapsedRealtime(),0);
+            if (seq<0) return false;
+            // File time is CLOCK_MONOTONIC, diagnostics use elapsedRealtime.
+            int written=publish && publishGate(dir,flag,ok,why,SystemClock.uptimeMillis(),seq,mode,proc,pid) ? 1 : 0;
+            int n=(int)WirelessPolicy.evaluate(83,ok ? 1 : 0,written,reveal ? 1 : 0,report,0,0);
+            if (n<=0) return false;
+            admitted=report[8]==1;
+            String pair=new String(bytes(report,9,n),"US-ASCII");
+            int boundary=pair.indexOf('\n');
+            if (boundary>0) {
+                try { SystemProperties.set(NOTE_PROPERTY,pair.substring(0,boundary)); }
+                catch (Throwable refused) { /* independent observation */ }
             }
-            if (noteSequence >= NOTE_MAX) noteSequence = 0;
-            noteSequence++;
-            int written = 0;
-            if (publish) {
-                if (gateSequence >= 9999999) gateSequence = 0;
-                gateSequence++;
-                // uptimeMillis and the DiPO native reader CLOCK_MONOTONIC both exclude deep sleep.
-                // Publish even when diagnostic logging is off; only wr=0|1 is diagnostic.
-                written = publishGate(dir, flag, ok, why, SystemClock.uptimeMillis(), gateSequence, mode) ? 1 : 0;
-                if (ok && written == 0) {
-                    ok = false;
-                    why = WHY_READ;
-                }
-            }
-            admitted = ok && written == 1;
-            String value = "v1;" + notes + ";" + up + ";" + (ok ? 1 : 0) + ";" + why + ";" + firstUp + ";" + firstWhy;
-            if (noted || why != WHY_PROPERTY || reveal) {
-                noted = true;
-                try {
-                    SystemProperties.set(NOTE_PROPERTY, value);
-                } catch (Throwable refused) {
-                    // a refused write changes nothing else
-                }
-            }
-            DanpungLog.metric("DanpungCpLanes", "themegate v=2 seq=" + noteSequence + " up=" + up + " ok=" + (ok ? 1 : 0) + " why=" + why
-                    + " n=" + notes + " up0=" + firstUp + " why0=" + firstWhy + " wr=" + written);
-        } catch (Throwable ignored) {
-            // diagnostics never affect the feature announcement
-        }
+            // Only publish the line returned by the native formatter.
+            if (DanpungIapMetric.enabled(true)) android.util.Log.i("DanpungCpLanes", pair.substring(boundary+1));
+        } catch (Throwable ignored) { /* A diagnostic failure is not an announcement. */ }
         return admitted;
     }
 
+    private static byte[] bytes(int[] words,int start,int n) {
+        byte[] data=new byte[n];
+        for (int i=0;i<n;i++) data[i]=(byte)(words[start+(i>>>2)]>>>((i&3)<<3));
+        return data;
+    }
+
     private static boolean gateActive(File flag, File dir, int mode) {
-        if (flag == null) return true;
+        if (flag==null) return true;
         try {
-            if (mode == S0 || requestedMode() != mode || !"1".equals(SystemProperties.get(CARPLAY_PROPERTY, ""))
-                    || !regular(new File(flag.getParentFile(), "cpclimate.on"))
-                    || (mode == S2 ? !regular(flag) : flag.exists())
-                    || "1".equals(SystemProperties.get("sys.danpung.cpc.guard", ""))
-                    || "1".equals(SystemProperties.get("sys.danpung.cpstd.guard", ""))) return false;
-            if (mode == S2 && ("1".equals(SystemProperties.get("sys.danpung.cptheme.guard", ""))
-                    || new File(flag.getParentFile(), "cptheme.guard").isFile())) return false;
-            return !new File(dir, "cpstd.guard").isFile();
-        } catch (Throwable failed) {
-            return false;
-        }
+            int facts=("1".equals(SystemProperties.get(CARPLAY_PROPERTY,"")) ? 1 : 0)
+                    | (regular(new File(flag.getParentFile(),"cpclimate.on")) ? 2 : 0)
+                    | (regular(flag) ? 4 : 0)
+                    | ("1".equals(SystemProperties.get("sys.danpung.cpc.guard","")) ? 8 : 0)
+                    | ("1".equals(SystemProperties.get("sys.danpung.cpstd.guard","")) ? 16 : 0)
+                    | ("1".equals(SystemProperties.get("sys.danpung.cptheme.guard","")) ? 32 : 0)
+                    | (new File(flag.getParentFile(),"cptheme.guard").isFile() ? 64 : 0)
+                    | (new File(dir,"cpstd.guard").isFile() ? 128 : 0);
+            return policy(612,mode,requestedMode(),facts)==1;
+        } catch (Throwable failed) { return false; }
     }
 
-    static boolean publishGate(File dir, boolean ok, int why, long uptimeMs, int sequence) {
-        return publishGate(dir, null, ok, why, uptimeMs, sequence);
-    }
-
-    static boolean publishGate(File dir, File flag, boolean ok, int why, long uptimeMs, int sequence) {
-        return publishGate(dir, flag, ok, why, uptimeMs, sequence, S2);
+    private static boolean sameOwner(File flag,File dir,int mode,File proc,int pid,boolean ok) {
+        if (!gateActive(flag,dir,mode)) return false;
+        return !ok || (proc!=null && pid>0 && publisher(flag,new File(dir,"danpung-theme.ready"),
+                new File(dir,"danpung-theme.reply"),proc,mode)==pid);
     }
 
     /** Atomic 0600 record, version 1 (S2). The retired assetless S1 version 2 is never written. */
-    private static boolean publishGate(File dir, File flag, boolean ok, int why, long uptimeMs, int sequence, int mode) {
-        if (dir == null || uptimeMs < 0 || uptimeMs / 1000L > 9999999L || why < 0 || why > 6 || sequence <= 0 || sequence > 9999999) return false;
-        if (ok != (why == WHY_OK)) return false;
+    private static boolean publishGate(File dir,File flag,boolean ok,int why,long uptimeMs,int sequence,
+                                       int mode,File proc,int pid) {
+        if (dir==null) return false;
+        int[] row=new int[8];
+        int n=(int)WirelessPolicy.evaluate(84,ok ? 1 : 0,why,sequence,row,uptimeMs,0);
+        if (n<=0) return false;
         File tmp = new File(dir, "danpung-theme.gate.tmp");
         File target = new File(dir, "danpung-theme.gate");
         boolean owned = false;
@@ -203,25 +155,16 @@ public final class DanpungThemeGate {
                 return false;
             }
             owned = true;
-            if (!tmp.setReadable(false, false) || !tmp.setWritable(false, false) || !tmp.setExecutable(false, false)
-                    || !tmp.setReadable(true, true) || !tmp.setWritable(true, true)) {
+            if (!NativeFiles.Store.privateMode(tmp)) {
                 target.delete();
                 return false;
             }
-            FileOutputStream output = new FileOutputStream(tmp);
-            try {
-                String row = "1 " + (ok ? 1 : 0) + " " + why + " " + (uptimeMs / 1000L) + " " + sequence + "\n";
-                output.write(row.getBytes("US-ASCII"));
-                output.getFD().sync();
-            } finally {
-                output.close();
-            }
-            if (!gateActive(flag, dir, mode)) return false;
-            if (!tmp.renameTo(target)) {
-                target.delete();
-                return false;
-            }
-            return gateActive(flag, dir, mode);
+            NativeFiles.Store.write(tmp,bytes(row,1,n),true);
+            // A publication can outlive the DiPO process. Recheck ownership around rename.
+            if (sameOwner(flag,dir,mode,proc,pid,ok) && tmp.renameTo(target)
+                    && sameOwner(flag,dir,mode,proc,pid,ok)) return true;
+            target.delete();
+            return false;
         } catch (IOException e) {
             if (targetRegularChecked) target.delete();
             return false;
@@ -235,73 +178,32 @@ public final class DanpungThemeGate {
 
     /** Test hook: forget the calls counted so far. */
     static synchronized void resetNotes() {
-        notes = noteSequence = gateSequence = 0;
-        firstUp = firstWhy = -1;
-        noted = false;
+        Arrays.fill(report,0);
     }
 
-    static boolean supported(File flag, File ready, File reply, File proc) throws IOException {
-        return supported(flag, ready, reply, proc, S2);
-    }
-
-    private static boolean supported(File flag, File ready, File reply, File proc, int mode) throws IOException {
-        if (!regular(flag) || !regular(ready) || !regular(reply)) return false;
-        byte[] owner = read(ready, 16);
-        int pid = (int) WirelessPolicy.themeRecord(44, owner, mode, 0);
-        if (pid <= 0) return false;
-        byte[] name = processName(new File(proc, pid + "/cmdline"));
-        if (name == null) return false;
-        for (int i = 0; i < PROCESS.length(); i++) {
-            if (name[i] != PROCESS.charAt(i)) return false;
-        }
-        if (name[PROCESS.length()] != 0) return false;
-        byte[] frame = read(reply, 512);
+    /** Positive validated owner or the negative diagnostic reason. Never return zero. */
+    private static int publisher(File flag,File ready,File reply,File proc,int mode) {
         try {
-            return validReply(frame, mode) && flag.isFile() && Arrays.equals(owner, read(ready, 16));
-        } finally {
-            Arrays.fill(frame, (byte) 0);
-        }
+            int absent=step(flag,ready,reply);
+            if (absent!=WHY_OK) return absent>0 ? -absent : -WHY_READ;
+            if (!regular(flag) || !regular(ready) || !regular(reply)) return -WHY_CONTENT;
+            byte[] owner=NativeFiles.recordBytes(ready,16);
+            int pid=(int)WirelessPolicy.themeRecord(44,owner,mode,0);
+            if (pid<=0) return -WHY_CONTENT;
+            byte[] name=NativeFiles.prefix(new File(proc,pid+"/cmdline"),32);
+            try {
+                if (WirelessPolicy.themeRecord(870,name,mode,0)!=1) return -WHY_CONTENT;
+            } finally { Arrays.fill(name,(byte)0); }
+            byte[] frame=NativeFiles.recordBytes(reply,512);
+            try {
+                return validReply(frame,mode) && regular(flag) && regular(ready)
+                        && Arrays.equals(owner,NativeFiles.recordBytes(ready,16)) ? pid : -WHY_CONTENT;
+            } finally { Arrays.fill(frame,(byte)0); }
+        } catch (Throwable failed) { return -WHY_READ; }
     }
 
     private static boolean regular(File file) throws IOException {
         return file.isFile() && file.getCanonicalFile().equals(file.getAbsoluteFile());
-    }
-
-    private static byte[] processName(File file) throws IOException {
-        byte[] name = new byte[PROCESS.length() + 1];
-        FileInputStream input = new FileInputStream(file);
-        try {
-            int offset = 0;
-            while (offset < name.length) {
-                int count = input.read(name, offset, name.length - offset);
-                if (count < 0) return null;
-                offset += count;
-            }
-            return name;
-        } finally {
-            input.close();
-        }
-    }
-
-    private static byte[] read(File file, int limit) throws IOException {
-        FileInputStream input = new FileInputStream(file);
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        try {
-            byte[] buffer = new byte[limit + 1];
-            int count;
-            while ((count = input.read(buffer, 0, Math.min(buffer.length, limit + 1 - output.size()))) > 0) {
-                output.write(buffer, 0, count);
-                if (output.size() > limit) throw new IOException("theme gate input exceeds its bound");
-            }
-            Arrays.fill(buffer, (byte) 0);
-            return output.toByteArray();
-        } finally {
-            input.close();
-        }
-    }
-
-    static boolean validReply(byte[] bytes) {
-        return validReply(bytes, S2);
     }
 
     private static boolean validReply(byte[] bytes, int mode) {

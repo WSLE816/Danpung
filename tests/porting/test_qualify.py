@@ -1897,7 +1897,15 @@ class RebuildEntryTests(unittest.TestCase):
                     self.assertEqual(set(files), {"chain-receipt.json"})
                     chain = json.loads(files["chain-receipt.json"])
                     self.assertFalse({"native_test", "native_release", "test_state"} & set(chain))
-                    self.assertEqual(set(chain["stages"]), set(qualify.rebuild.STAGES[:12]))
+                    # porter-fp runs dalvik-verify, including the independent
+                    # climate Binder JAR. No manager or package is requested.
+                    self.assertEqual(set(chain["stages"]), {
+                        "stubs", "java-owner", "owner", "java-delete", "delete", "java-lanes",
+                        "lanes", "usbwifi-existing", "bluetooth", "dalvik-verify",
+                        "porter-fp", "aanav-native", "components",
+                    })
+                    mocks["_run_components"].assert_called_once()
+                    mocks["_run_manager"].assert_not_called()
                     self.assertIs(chain["propagate"], bool(extra))
                     for name in ("run_owner", "run_usbwifi_existing", "run_bluetooth", "run_aanav_native"):
                         self.assertIs(mocks[name].call_args.kwargs["propagate"], bool(extra))

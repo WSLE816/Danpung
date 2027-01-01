@@ -287,6 +287,7 @@ fn dalvik_clean(apps: bool, legacy_jar: bool, current_jar: bool) {
                             entry,
                             "data@nemesis@apps@danpung@dp-usbwifi@provider.jar@classes.dex"
                                 | "data@nemesis@apps@danpung@dp-manager@DClimateBinder.jar@classes.dex"
+                                | "data@nemesis@apps@danpung@dp-manager@DEvBinder.jar@classes.dex"
                                 | "data@nemesis@apps@danpung@dp-manager@DTbtBinder.jar@classes.dex"
                         ))
             },
@@ -311,6 +312,7 @@ fn stale_pids() {
 }
 use crate::sys::process::sync_files as sync;
 
+#[inline(never)]
 pub(crate) fn run(args: &[String]) -> i32 {
     let (kind, update) = match args {
         [kind] => (kind, false),

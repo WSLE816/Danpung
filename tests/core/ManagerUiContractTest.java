@@ -295,7 +295,7 @@ public final class ManagerUiContractTest {
         boolean projectionClimate = true;
         String cpProbe;
         String release = "build=0.9.7-r4";
-        String seatData = "", integrityData = "", connectionData = "", cpLive = "unknown", cpView = "";
+        String seatData = "", integrityData = "", connectionData = "", cpLive = "unknown", cpView = "", themeState = "ready";
         int seatC = 18;
         boolean dev, guarded;
         String unsaved = "1";
@@ -328,7 +328,7 @@ public final class ManagerUiContractTest {
                         + (stability == null ? "" : "\ncp_stability=" + stability)
                         + "\ncp_mode_live=" + cpLive + "\ncp_view=" + cpView
                         + (cpProbe == null ? "" : "\ncp_probe=" + cpProbe)
-                        + "\ncp_theme_state=" + (guarded ? "guarded" : "ready")
+                        + "\ncp_theme_state=" + (guarded ? "guarded" : themeState)
                         + "\ncp_climate_state=" + (guarded ? "guarded" : "idle"));
                 if (action.startsWith("set projection_climate ")) projectionClimate = action.endsWith(" on");
                 if (action.startsWith("set aa_seat_c ")) seatC = Integer.parseInt(action.substring("set aa_seat_c ".length()));
@@ -382,7 +382,7 @@ public final class ManagerUiContractTest {
         }
 
         void refresh() throws Exception {
-            one(root(), "상태 확인").performClick();
+            one(root(), UiText.t("상태 확인", "Refresh")).performClick();
             Handler.deliverReply();
         }
 
@@ -445,6 +445,284 @@ public final class ManagerUiContractTest {
         }
     }
 
+    private static void evReceiver() throws Exception {
+        android.content.Context ctx = new android.content.Context();
+        android.content.Intent intent = new android.content.Intent();
+        for (int uid : new int[]{10001, 0}) {
+            android.net.LocalSocket.closed = false;
+            android.net.LocalSocket.socketName = null;
+            android.net.LocalSocket.uid = uid;
+            EvReply callback = new EvReply(ctx, false);
+            String id = callback.id;
+            check(Bridge.allowedAction("lab lookup " + id) && Bridge.allowedAction("lab mode 4 " + id)
+                    && !Bridge.allowedAction("lab lookup") && !Bridge.allowedAction("lab mode 4")
+                    && !Bridge.allowedAction("lab lookup " + id.substring(1))
+                    && !Bridge.allowedAction("lab mode 3 " + id), "one-shot EV bridge");
+            intent.action = "other";
+            callback.onReceive(ctx, intent);
+            intent.action = "com.hkmc.telematics.gis.action.RESPONSE_NEAREST_CHARGING_STATION";
+            callback.sticky = true;
+            callback.onReceive(ctx, intent);
+            check(android.net.LocalSocket.socketName == null, "wrong or sticky broadcast");
+            callback.sticky = false;
+            callback.onReceive(ctx, intent);
+            for (int i = 0; i < 200 && !android.net.LocalSocket.closed; i++) Thread.sleep(5);
+            check(android.net.LocalSocket.closed && ("dp105.ev." + id).equals(android.net.LocalSocket.socketName), "private connection");
+            byte[] bytes = android.net.LocalSocket.data.toByteArray();
+            if (uid != 0) check(bytes.length == 0, "no data to non-DCore peer");
+            else {
+                java.nio.ByteBuffer frame = java.nio.ByteBuffer.wrap(bytes);
+                check(frame.getInt() == 1000 && frame.getInt() == 1 && frame.getFloat() == 17.5f && frame.getInt() == 2 &&
+                        frame.getInt() == 6, "boot clock and stock distance");
+                byte[] label = new byte[6];
+                frame.get(label);
+                check("시험".equals(new String(label, "UTF-8")) && frame.getInt() == 1 && frame.get() == 'A'
+                        && !frame.hasRemaining(), "UTF-8 station framing");
+            }
+            callback.close();
+            callback.close();
+            check(android.content.Context.receivers == 0, "receiver released exactly once");
+        }
+    }
+
+    private static void scenarioControls(Fixture f) throws Exception {
+        List<String> calls = new Requests();
+        int[] forkMode = {0}, requested = {0}, station = {0}, energy = {0};
+        Bridge bridge = new Bridge(action -> {
+            calls.add(action);
+            if (action.matches("lab radio [012]")) {
+                station[0]=action.charAt(action.length()-1)-'0';
+                return response("lab_result=ok");
+            }
+            if (action.matches("lab energy [01]")) {
+                energy[0]=action.charAt(action.length()-1)-'0';
+                return response("lab_result=ok");
+            }
+            if ("lab hudfork 1".equals(action)) { forkMode[0] = 1; return response("lab_result=ok"); }
+            if ("lab aa240 1".equals(action) || "lab aa240 0".equals(action)) {
+                requested[0] = action.endsWith(" 1") ? 1 : 0;
+                return response("lab_result=ok");
+            }
+            if ("lab inspect".equals(action)) return response("lab_radio=" + station[0] + "\nlab_energy=" + energy[0] + "\nlab_aa240=" + requested[0] + "\nlab_hudfork=" + forkMode[0] + "\nlab_mode=1\nlab_key=aa,223,down,4,input\n"
+                    + "lab_station=4556\nlab_token=0123456789abcdef\nlab_aaev=0\nlab_result=ok");
+            if ("lab status".equals(action)) return response("ev_result=ok\nev_ready=1\nev_soc=82\nev_parked=0\nev_gear_p=1\nev_setting=1\nev_indicator=0");
+            if (action.matches("lab send (cp|google|naver|kakao) 0123456789abcdef")) return response("lab_result=sent");
+            if ("lab mode 1".equals(action) || action.matches("lab (lookup|route) [0-9a-f]{32}")) return response("ev_result=ok");
+            throw new AssertionError(action);
+        }, 5000);
+        for (String name : new String[]{"labBridge","deliveryBridge"}) {
+            Field field = MainActivity.class.getDeclaredField(name);
+            field.setAccessible(true); field.set(f.activity,bridge);
+        }
+        ClimateLayoutSpec.DisplayProfile venue = ClimateLayoutSpec.DisplayProfile.resolve(1280,720,"qx23_kr");
+        check(venue.declaredDpi(240)==338 && venue.withCompactDpi(true).declaredDpi(240)==240
+                && venue.screenWidthDp(240)==1280 && venue.screenHeightDp(240)==720
+                && venue.withCompactDpi(false).declaredDpi(240)==338, "compact resolution comparison");
+        check(ClimateLayoutSpec.DisplayProfile.resolve(1920,720,"neev_kr").withCompactDpi(true).declaredDpi(216)==216,
+                "wide never uses compact override");
+        check(Bridge.allowedAction("lab aa240 1") && Bridge.allowedAction("lab aa240 0")
+                && !Bridge.allowedAction("lab aa240 2") && !Bridge.allowedAction("lab aa240 1 extra"),
+                "compact toggle input range");
+        check(Bridge.allowedAction("lab energy 1") && Bridge.allowedAction("lab energy 0")
+                && !Bridge.allowedAction("lab energy 2") && !Bridge.allowedAction("lab energy 1 2"),
+                "independent EV sensor control");
+        check(!Bridge.allowedAction("lab hudfork 2") && Bridge.allowedAction("lab hudfork 0")
+              && Bridge.allowedAction("lab mode 10") && !Bridge.allowedAction("lab mode 11") && !Bridge.allowedAction("lab mode 2") && !Bridge.allowedAction("lab mode 8") && Bridge.allowedAction("lab mode 5") && !Bridge.allowedAction("lab send cp test")
+              && !Bridge.allowedAction("lab test force") && !Bridge.allowedAction("lab lookup;")
+              && Bridge.allowedAction("lab aaev 1") && Bridge.allowedAction("lab cancel"),"developer command gate");
+        f.tab("시나리오");
+        boolean compact = f.activity.getResources().getDisplayMetrics().widthPixels != 1920;
+        badge(one(f.root(), "지도 키 시험 · AA / 무선 CP"), "NEW", compact, false);
+        badge(one(f.root(), "AA 순정 라디오"), "NEW", compact, false);
+        badge(one(f.root(), "HUD 갈림길"), "NEW", compact, false);
+        check(matching(f.root(),"시나리오 기록").isEmpty(),"retired list");
+        one(f.root(),"시험 끔 · 공통 설정 사용   ▼").performClick();
+        check(window().items.length == 8 && !Arrays.toString(window().items).contains("충전소"), "unknown module only allows general controls");
+        for (int row=0; row<window().items.length; row++) {
+            int code=Scenarios.modeAt(false,row);
+            check(code != 4 && Bridge.allowedAction("lab mode " + code)
+                    && window().items[row].equals(Scenarios.modeName(code)), "mode code mismatch " + row);
+        }
+        check(window().items[2].toString().contains("AA") && window().items[3].toString().contains("CP")
+                && window().items[6].toString().contains("CP")
+                && window().items[2].toString().contains("포커스") && !window().items[3].toString().contains("AA")
+                && !Arrays.toString(window().items).contains("손가락")
+                && window().items[7].toString().contains("무선 CP") && window().items[7].toString().contains("확대·축소")
+                && Scenarios.modeAt(false,7)==10 && Scenarios.modeHint(10).contains("중앙 화면")
+                && Scenarios.event("cp,223,down,2,mapin").contains("확대 요청")
+                && Scenarios.event("cp,224,down,3,mapout").contains("축소 요청"), "CP zoom must not add an AA gesture");
+        check(Scenarios.modeName(3).contains("하위 호환") && Scenarios.modeHint(3).contains("공통 설정")
+                && Scenarios.modeName(0).contains("공통 설정"), "developer control must hand back to General");
+        for (int id : new int[]{4,5,6,7,9,10})
+            check(Scenarios.modeName(id).contains("미동작"), "vehicle outcome missing for test " + id);
+        pick("입력 확인");
+        Handler.deliverReply(); Handler.deliverReply();
+        check(calls.equals(Arrays.asList("lab mode 1","lab inspect")), "mode then read back");
+        check(containsText(f.root(),"223") && containsText(f.root(),"입력 확인"), "map event");
+        check(!containsText(f.root(), "시작 무음") && !containsText(f.root(), "무음 길이")
+                && !containsText(f.root(), "AA  ·  80ms") && !containsText(f.root(), "CarPlay  ·  80ms"),
+                "retired cue selectors");
+        for (String key : new String[]{"aalead","cplead"}) {
+            for (String value : new String[]{"0","40","60","80","100","120","080","121","0 1","80;"})
+                check(!Bridge.allowedAction("lab " + key + " " + value), "retired buffer control " + key);
+        }
+        check(!Bridge.allowedAction("lab radio 3"),"no unlisted radio mode");
+        one(f.root(),"AA 순정 라디오");
+        one(f.root(),"끔   ▼").performClick();
+        pick("프리셋 이동");
+        Handler.deliverReply(); Handler.deliverReply();
+        one(f.root(),"프리셋 이동   ▼").performClick();
+        pick("주파수 탐색");
+        Handler.deliverReply(); Handler.deliverReply();
+        one(f.root(),"주파수 탐색   ▼").performClick();
+        pick("끔");
+        Handler.deliverReply(); Handler.deliverReply();
+        check(station[0]==0 && calls.contains("lab radio 1") && calls.contains("lab radio 2"),"radio trial lifecycle");
+        check(Scenarios.lookup("timeout", 6).contains("순정 내비")
+                && Scenarios.lookup("cancelled", 10).contains("임시 저장"), "lookup stage visibility");
+        check(Scenarios.event("aa,224,down,10,unbound").contains("등록하지 않았습니다")
+                && Scenarios.event("aa,223,down,11,rotate").contains("회전 전송")
+                && Scenarios.event("aa,223,up,12,cancel").contains("클릭 취소"), "key dispatch is not phone acknowledgement");
+        check(!containsText(f.root(),"AA 배터리") && !containsText(f.root(),"충전소")
+                && !containsText(f.root(),"프리컨디셔닝")
+                && !containsText(f.root(),"목적지 서비스"), "unknown module suppresses station response");
+        f.tab("설정 관리");
+        f.release += "\nev_module=1";
+        f.refresh();
+        f.tab("시나리오");
+        one(f.root(),"시험 끔 · 공통 설정 사용   ▼").performClick();
+        check(window().items.length == 9 && window().items[3].toString().contains("충전소"),
+                "EV control choices");
+        pick("입력 확인");
+        Handler.deliverReply(); Handler.deliverReply();
+        badge(one(f.root(), "AA 배터리 정보 공유"), "NEW", compact, false);
+        badge(one(f.root(), "충전소와 목적지"), "NEW", compact, false);
+        badge(one(f.root(), "배터리 프리컨디셔닝"), "NEW", compact, false);
+        one(f.root(), "AA 배터리 공유 · 끔").performClick();
+        check(window().message.toString().contains("배터리 정보"),"ask before sharing");
+        answer(false);
+        check(!calls.contains("lab energy 1"),"dismissing energy consent must not start sharing");
+        one(f.root(), "AA 배터리 공유 · 끔").performClick();
+        answer(true);
+        Handler.deliverReply(); Handler.deliverReply();
+        one(f.root(), "AA 배터리 공유 · 켬").performClick();
+        Handler.deliverReply(); Handler.deliverReply();
+        check(energy[0]==0 && calls.contains("lab energy 1") && calls.contains("lab energy 0"),"stop independently");
+        one(f.root(),"10초 뒤 AA").performClick();
+        check(!window().message.toString().contains("다시 연결")
+                && window().message.toString().contains("전송하지"), "AA off offers enable only, not an unsupported send");
+        answer(false);
+        check(!calls.contains("lab aaev 1") && !calls.contains("lab send aa 0123456789abcdef"),
+                "dismissing AA setup never sends");
+        check(Scenarios.result("aa_not_open").contains("휴대전화")
+                && Scenarios.result("aa_reconnect").contains("다시 연결")
+                && Scenarios.result("aa_off").contains("켜고")
+                && !Scenarios.result("aa_reconnect").contains("6.1")
+                && Scenarios.result("aa_register").contains("등록")
+                && Scenarios.result("aa_owner").contains("연결")
+                && Scenarios.result("aa_classic").contains("1.6")
+                && Scenarios.result("cp_session").contains("무선"), "distinct channel errors");
+        TextView lookup = one(f.root(),"조회·임시 저장");
+        lookup.performClick();
+        check(android.content.Context.receivers == 1, "application receiver active before request");
+        Handler.deliverReply(); Handler.deliverReply();
+        check(android.content.Context.receivers == 0, "application receiver released on result");
+        one(f.root(),"순정 목적지 불러오기").performClick();
+        Handler.deliverReply(); Handler.deliverReply();
+        check(android.content.Context.receivers == 0 && calls.get(calls.size()-2).matches("lab route [0-9a-f]{32}"),
+                "active destination read is a separate explicit request");
+        one(f.root(),"10초 뒤 무선 CP").performClick();
+        check(window().items.length == 4, "choose an app before asking to send");
+        pick("Apple 지도");
+        check(window().message.toString().contains("EV") && window().message.toString().contains("Apple 지도")
+                && window().message.toString().contains("10초") && window().message.toString().contains("18.4"),
+                "show the selected station, map, platform and delay before sending");
+        answer(false);
+        check(!calls.contains("lab send cp 0123456789abcdef"),"dismiss never dispatches");
+        check(!Bridge.allowedAction("lab send maps:// 0123456789abcdef"),"app allowlist");
+        for (String[] choice : new String[][]{{"Apple 지도","cp","경로"}, {"네이버 지도","naver","검색"},
+                {"카카오맵","kakao","검색"},{"Google 지도","google","경로"}}) {
+            one(f.root(),"10초 뒤 무선 CP").performClick();
+            pick(choice[0]);
+            String prompt = window().message.toString();
+            String request = "lab send "+choice[1]+" 0123456789abcdef";
+            check(prompt.contains(choice[0]) && prompt.contains(choice[2]) && prompt.contains("10초")
+                    && prompt.contains("EV") && !calls.contains(request), "explicit map and place prompt");
+            answer(true); Handler.deliverReply(); Handler.deliverReply();
+            check(calls.contains(request),"app and token only "+choice[1]);
+        }
+        one(f.root(),"현재 상태").performClick();
+        Handler.deliverReply(); Handler.deliverReply();
+        check(containsText(f.root(),"82%") && containsText(f.root(),"P 켜짐"),"battery and conditioning state");
+        one(f.root(),"연동 시험").performClick(); answer(false);
+        check(!calls.contains("lab test"),"no implicit EV action");
+        f.tab("설정 관리");
+        f.release = f.release.replace("ev_module=1","ev_module=0")
+                + "\nlab_mode=4\nlab_key=cp,243,up,1,near\nlab_wait=1";
+        f.refresh();
+        f.tab("시나리오");
+        check(!containsText(f.root(),"AA 배터리") && !containsText(f.root(),"충전소")
+                && !containsText(f.root(),"프리컨디셔닝")
+                && !containsText(f.root(),"목적지 서비스") && matching(f.root(),"조회·임시 저장").isEmpty() && matching(f.root(),"순정 목적지 불러오기").isEmpty(),
+                "non EV hides both cards after EV");
+        check(!containsText(f.root(),"near") && !containsText(f.root(),"누름 대기 중")
+                && !Scenarios.result("blocked",false).contains("EV"), "EV status stays hidden");
+        f.release = f.release.substring(0, f.release.indexOf("\nev_module="));
+        int prior = calls.size();
+        lookup.performClick();
+        one(f.root(),"시험 끔 · 공통 설정 사용   ▼").performClick();
+        check(window().items.length == 8, "non EV keeps general controls");
+        pick("입력 확인");
+        Handler.deliverReply(); Handler.deliverReply();
+        check(calls.subList(prior,calls.size()).equals(Arrays.asList("lab mode 1","lab inspect")),
+                "stale EV control cannot dispatch");
+        one(f.root(),"HUD 단순 화살표 · 꺼짐").performClick();
+        Handler.deliverReply(); Handler.deliverReply();
+        one(f.root(),"HUD 단순 화살표 · 켜짐");
+        check(calls.subList(calls.size()-2,calls.size()).equals(Arrays.asList("lab hudfork 1","lab inspect")),
+                "HUD is independent of EV controls");
+        int width = f.activity.getResources().getDisplayMetrics().widthPixels;
+        f.tab("설정 관리");
+        String restore = f.release;
+        f.release += "\nonebin_model=qx23_kr";
+        f.refresh();
+        f.tab("시나리오");
+        if (width == 1920) {
+            check(!containsText(f.root(),"고해상도 240 DPI"), "wide control hidden");
+        } else {
+            one(f.root(),"고해상도 240 DPI · 끔").performClick();
+            Handler.deliverReply(); Handler.deliverReply();
+            one(f.root(),"고해상도 240 DPI · 켬").performClick();
+            Handler.deliverReply(); Handler.deliverReply();
+            check(calls.subList(calls.size()-4,calls.size()).equals(Arrays.asList("lab aa240 1","lab inspect",
+                    "lab aa240 0","lab inspect")), "both compact commands require readback");
+        }
+        f.release = restore;
+    }
+
+    private static void badge(TextView view, String expected, boolean compact, boolean nav) {
+        boolean fresh = "NEW".equals(expected);
+        String label = compact ? expected.substring(0, 1) : expected;
+        String cd = String.valueOf(view.getContentDescription());
+        check(cd.contains(fresh ? UiText.t("새 기능", "New feature") : UiText.t("수정된 기능", "Modified feature")), "menu announcement " + cd);
+        android.graphics.drawable.Drawable d = view.getCompoundDrawables()[nav && compact ? 0 : 2];
+        check(d != null && d.getConstantState() != null, "KitKat change marker " + label);
+        for (int i = 0; i < 2; ++i) {
+            if (i == 1) d = d.getConstantState().newDrawable();
+            int w = d.getIntrinsicWidth(), h = d.getIntrinsicHeight();
+            check(h > 0 && w == h * (compact ? 1 : 2), "marker aspect " + label);
+            d.setBounds(3, 7, 3 + w, 7 + h);
+            android.graphics.Canvas c = new android.graphics.Canvas();
+            d.draw(c);
+            check(c.labels.equals(Arrays.asList(label)), "marker text " + c.labels);
+            check(compact ? c.circles == 1 && c.rounded == 0 && c.radius == h * 0.5f
+                    : c.rounded == 1 && c.circles == 0 && c.radius > 0 && c.radius < h * 0.5f,
+                    "marker shape " + label);
+            check(c.inks.get(0)[0] == 0xffffffff
+                    && c.inks.get(0)[1] == (fresh ? 0xffc62828 : 0xff1559ba), "marker ink " + label);
+        }
+    }
+
     private static void modeControls(int width) throws Exception {
         String[] devOnly = {"S0·S1 독 · 상태바 위치", "최대 프레임레이트"};
         try (Fixture f = new Fixture(width, false, "none")) {
@@ -452,10 +730,26 @@ public final class ManagerUiContractTest {
             one(f.root(), "화면 테마");
             check(matching(f.root(), "복귀 시 이전 재생 상태 유지").isEmpty(), "developer music setting visible outside dev");
             f.expectCommand("길안내 집중 모드","set nav_focus on");
+            boolean small = width != 1920;
+            badge(f.nav("공통 설정"), "NEW", small, true);
+            badge(one(f.root(), "지도 노브 · AA / 무선 CarPlay"), "NEW", small, false);
+            for (String name : new String[]{"공조", "미디어 · 오디오", "화면 테마"})
+                badge(one(f.root(), name), "MOD", small, false);
+            check(one(f.root(), "시동 시 안내").getCompoundDrawables()[2] == null, "unchanged heading");
+            check(f.nav("기록").getCompoundDrawables()[2] == null, "unchanged tab is unmarked");
+            badge(f.nav("Android Auto"), "NEW", small, true);
+            badge(f.nav("진단"), "NEW", small, true);
+            badge(f.nav("정보"), "MOD", small, true);
+            badge(f.nav("CarPlay"), "MOD", small, true);
+            check(containsText(f.root(), "전원과 음량") && !containsText(f.root(), "하위 호환"), "ordinary map control");
+            f.expectCommand("포커스 이동·선택","set knob_focus on");
             check(!containsText(f.root(), "계절별 공조") && !containsText(f.root(), "외기 온도에 따른 공조 배치"),
                     "retired seasonal layouts");
             one(f.root(), "외기 전환 기준 1도 증가");
             f.tab("Android Auto");
+            badge(one(f.root(), "주차 중 영상 싱크"), "NEW", small, false);
+            for (String name : new String[]{"계기판·HUD 차선 안내", "회전교차로 진행 방향", "공조 상태"})
+                badge(one(f.root(), name), "MOD", small, false);
             check(!containsText(f.root(), "외기 전환 기준"), "threshold must only be edited in General");
             f.expectCommand("분할 화면 공조 강제 요청", "set aa_split_cc on");
             one(f.root(), "분할 화면 밀도 (DPI)");
@@ -466,6 +760,8 @@ public final class ManagerUiContractTest {
             f.expectCommand("자동", "set cp_appearance auto");
             f.tab("CarPlay");
             check(matching(f.root(), "화면 테마").isEmpty(), "duplicate release selector");
+            badge(one(f.root(), "연결 상태"), "MOD", small, false);
+            badge(one(f.root(), "내비 안내음"), "MOD", small, false);
             check(f.nav("시나리오") == null, "release scenario tab");
             for (String label : devOnly) check(matching(f.root(), label).isEmpty(), "release exposed " + label);
             for (String label : Arrays.asList("표준 100%", "0 dB")) one(f.root(), label);
@@ -501,6 +797,14 @@ public final class ManagerUiContractTest {
                 f.refresh();
                 one(f.root(), "CarPlay 공조 상태: 응답 대기 중");
                 one(f.root(), "CarPlay 테마 상태: 준비 완료");
+                f.themeState = "no_offer";
+                f.refresh();
+                one(f.root(), "CarPlay 테마 · 이번 연결에 화면 동기화 요청 없음");
+                one(f.root(), "CarPlay 공조 상태: 응답 대기 중");
+                f.themeState = "no_sync";
+                f.refresh();
+                one(f.root(), "CarPlay 테마 · 화면 동기화 미승인");
+                f.themeState = "ready";
                 f.cpLive = "S1";
                 f.refresh();
                 one(f.root(), "CarPlay 공조 상태: 응답 대기 중");
@@ -535,8 +839,12 @@ public final class ManagerUiContractTest {
             f.refresh();
             one(f.root(), "일반 모드로 전환");
             hasBadge(f.root());
+            badge(f.nav("시나리오"), "NEW", width != 1920, true);
+            if (width != 1920) check(f.nav("시나리오").getCompoundDrawables()[2] == null,
+                    "don't crowd the developer label in the compact menu");
             check(f.nav("시나리오") != null && f.nav("시나리오").getText().toString().contains("개발용"),
                     "developer scenario tab badge");
+            scenarioControls(f);
             f.tab("진단");
             one(f.root(), "모듈 켜기");
             one(f.root(), "막대");
@@ -1097,47 +1405,57 @@ public final class ManagerUiContractTest {
         check(!notice.isShowing(), "postponement closes this window");
     }
 
-    private static List<String> releaseComparison(View root) {
+    private static List<String> releaseComparison(View root, int width) {
         List<String> copy = new ArrayList<>();
         boolean notes = false;
         for (TextView v : visibleLabels(root)) {
             String label = v.getText().toString();
             check(!label.contains("이전 업데이트") && !label.contains("Previous update")
                     && !label.matches("(?s).*1\\.0\\.[0-9]+-r[0-9].*"), "no trial history in a release comparison");
-            if (label.equals(UiText.t("앱에서 업데이트", "Update in the app"))) notes = true;
+            if (label.equals(UiText.t("설치 전 확인", "Before you install"))) notes = true;
             if (notes && !(v instanceof Button)) copy.add(label);
         }
-        check(copy.size() == 16, "eight release changes and their explanations");
-        // A note that sends the owner to a page names it as the app labels it.
-        check(copy.toString().contains(UiText.t("정보 → 업데이트", "About → Update")), "missing entry point");
-        check(copy.toString().contains(UiText.t("주차한 상태", "stay parked")), "restart warning");
-        check(copy.get(1).contains("NEMESIS 1.17.4")
-                && copy.get(1).contains(UiText.t("USB와 앱 설치 모두", "USB and in-app installation both"))
-                && copy.get(1).contains(UiText.t("기록 → USB 저장", "Logs → Save to USB"))
-                && copy.get(1).indexOf("USB") < copy.get(1).indexOf(UiText.t("정보 → 업데이트", "About → Update")),
-                "show the log backup before installation on the first card");
-        check(copy.toString().contains(UiText.t("추천 색이 잠시 사라질 수", "highlight may disappear briefly")),
-                "estimated lanes can temporarily be uncoloured");
-        // Diagnostics and developer-only options belong in the change log.
-        for (String internal : new String[] {UiText.t("개발", "eveloper"), UiText.t("진단", "iagnostic"),
-                "audio-timeline"}) {
-            check(!copy.toString().contains(internal), "internal topic in the owner's notes " + internal);
-        }
-        one(root, UiText.t("단풍 새 기능", "What’s new in Danpung") + "  ·  1.0.3 → 1.0.4");
-        one(root, UiText.t("빨라진 공조 반응", "Faster climate response"));
-        one(root, UiText.t("CarPlay 음악 음량", "CarPlay music volume"));
-        one(root, UiText.t("CarPlay 첫 연결", "First CarPlay connection"));
-        one(root, UiText.t("회전 안내 거리", "Turn distance"));
-        one(root, UiText.t("추천 차선", "Recommended lane"));
-        one(root, UiText.t("단속 카메라 막대", "Camera distance bar"));
-        one(root, UiText.t("연결 끊김과 오류 알림", "Lost connection and error notices"));
-        // What the driver can lose or misread: where a change applies, the slider's range and the records an update deletes.
-        for (String said : new String[] {UiText.t("무선 와이드 전체 화면에서 공조가 켜져 있으면", "In wireless wide full screen with climate on"),
-                UiText.t("Android Auto 길안내 필터를 쓸 때", "With an Android Auto guidance filter"),
-                UiText.t("휴대전화에서 확인하세요", "check your phone"), UiText.t("순정 경고 막대 우선을 켜 두면", "With the car’s warning bar given priority"),
-                UiText.t("차량 음량의 40%", "40% of the car’s range"), UiText.t("후석 취침 모드", "rear quiet"),
-                UiText.t("20건 쌓였을 때만", "only when 20 unsaved records"), UiText.t("먼저 USB에 저장하세요", "save them to USB first")})
+        one(root, UiText.t("새 기능과 수정 사항", "What’s new and fixed") + "  ·  1.0.4 → 1.0.5");
+        check(copy.size() == 28, "backup first, then two headings and twelve changes with descriptions " + copy.size());
+        check(copy.get(2).equals(UiText.t("새 기능", "New features"))
+                && copy.get(13).equals(UiText.t("수정 사항", "Changes and fixes")), "separate new and modified items");
+        String backup = copy.get(1);
+        check(backup.contains("NEMESIS 1.17.4")
+                && backup.contains(UiText.t("USB와 앱 설치 모두", "USB and in-app installation both"))
+                && backup.contains(UiText.t("기록 → USB 저장", "Logs → Save to USB"))
+                && backup.contains(UiText.t("주차한 상태", "stay parked"))
+                && backup.indexOf("USB") < backup.indexOf(UiText.t("정보 → 업데이트", "About → Update")),
+                "backup and compatibility advice precede this release’s changes");
+        check(one(root, copy.get(0)).getCompoundDrawables()[2] == null, "existing installation procedure is not new");
+        boolean compact = width != 1920;
+        badge(one(root, UiText.t("지도 노브로 포커스 이동·선택", "Map knob navigation")), "NEW", compact, false);
+        badge(one(root, UiText.t("Android Auto 주차 중 영상 싱크", "Parked video sync in Android Auto")), "NEW", compact, false);
+        badge(one(root, UiText.t("안내·경보 첫 소리 보정", "Navigation prompts and alerts")), "NEW", compact, false);
+        badge(one(root, UiText.t("다른 패키지 정비 안내", "Other packages")), "NEW", compact, false);
+        badge(one(root, UiText.t("메뉴의 변경 표시", "Menu badges")), "NEW", compact, false);
+        badge(one(root, UiText.t("화면 테마", "Display theme")), "MOD", compact, false);
+        badge(one(root, UiText.t("CarPlay 내비 안내음", "CarPlay navigation audio")), "MOD", compact, false);
+        badge(one(root, UiText.t("Android Auto 공조 버튼 배치", "Android Auto climate controls")), "MOD", compact, false);
+        badge(one(root, UiText.t("계기판 추천 차선", "Recommended lanes in the cluster")), "MOD", compact, false);
+        badge(one(root, UiText.t("니로 회전교차로 출구", "Roundabout exits on Niro")), "MOD", compact, false);
+        badge(one(root, UiText.t("무선 연결과 기기 전환", "Wireless connections and switching phones")), "MOD", compact, false);
+        badge(one(root, UiText.t("설치 파일 확인", "Installed file checks")), "MOD", compact, false);
+        for (String old : new String[]{UiText.t("앱에서 업데이트", "Update in the app"),
+                UiText.t("빨라진 공조 반응", "Faster climate response"), UiText.t("CarPlay 음악 음량", "CarPlay music volume"),
+                UiText.t("CarPlay 첫 연결", "First CarPlay connection"), UiText.t("회전 안내 거리", "Turn distance"),
+                UiText.t("추천 차선", "Recommended lane"), UiText.t("단속 카메라 막대", "Camera distance bar"),
+                UiText.t("연결 끊김과 오류 알림", "Lost connection and error notices")})
+            check(!copy.contains(old), "do not repeat the preceding release's notes " + old);
+        for (String said : new String[]{UiText.t("휴대전화의 동기화 요청", "the phone requests sync"),
+                UiText.t("한 프레임에 최대 100ms", "up to 100 ms per frame"),
+                UiText.t("짧은 버퍼", "a short buffer"),
+                UiText.t("추천 색이 잠시 사라질 수", "highlight may disappear briefly"),
+                UiText.t("이미 저장된 정상 값을 유지", "preserves a valid first reading"),
+                UiText.t("마지막 값이 이 차량에 저장", "last guidance volume for this car"),
+                UiText.t("한 쌍으로 이동", "move together"), "CarPlayUtils"})
             check(copy.toString().contains(said), "the notes say " + said);
+        for (String internal : new String[]{UiText.t("개발용", "eveloper"), "audio-timeline", "aaenergy", "hudfork"})
+            check(!copy.toString().contains(internal), "internal topic in the owner's notes " + internal);
         return copy;
     }
 
@@ -1170,6 +1488,29 @@ public final class ManagerUiContractTest {
             site.type = -1;
             site.language = language;
             try (Fixture f = new Fixture(width, false, "none", site)) {
+                badge(f.nav(UiText.label("공통 설정")), "NEW", width != 1920, true);
+                badge(f.nav("CarPlay"), "MOD", width != 1920, true);
+                f.tab(UiText.label("공통 설정"));
+                badge(one(f.root(), UiText.t("안내·경보 첫 소리 보정", "Navigation prompts and alerts")),
+                        "NEW", width != 1920, false);
+                one(f.root(), WhatsNew.guidanceNote());
+                String cue = WhatsNew.guidanceNote();
+                check(cue.contains(UiText.t("짧은 버퍼", "a short buffer"))
+                        && !cue.matches(".*[0-9].*"), "describe the fixed buffer without a duration");
+                if (width == 1920) {
+                    String original = f.release;
+                    String general = UiText.label("공통 설정");
+                    f.release = original + "\nar_dist_m=1000\nar_speed=off\nmedia_auto_popup=off";
+                    f.refresh();
+                    check(f.nav(general).getText().toString().endsWith(
+                            UiText.t("1000m · 팝업 끔", "1000m · Popup Off")), "full distance and popup state");
+                    f.release = original + "\nar_speed=on\nmedia_auto_popup=on";
+                    f.refresh();
+                    check(f.nav(general).getText().toString().endsWith(
+                            UiText.t("속도별 · 팝업 켬", "Speed · Popup On")), "speed and popup state");
+                    f.release = original;
+                    f.refresh();
+                }
                 f.tab(UiText.label("설정 관리"));
                 said(f, "최대 20건 보관합니다. 21번째부터 이전 기록 하나를 교체합니다.", "Up to 20 are kept. After that, each new one replaces an earlier one.");
             }
@@ -1190,6 +1531,9 @@ public final class ManagerUiContractTest {
 
     private static void newFeatures(int width) throws Exception {
         try (Fixture f = new Fixture(width, false, "none")) {
+            check(WhatsNew.newer(About.VERSION + "/" + About.VERSION_CODE, "1.0.4-r6/87"), "upgrade from last official");
+            check(WhatsNew.newer(About.VERSION + "/" + About.VERSION_CODE, "1.0.5-r9/97"), "the corrected notes follow the first r9 APK");
+            check(WhatsNew.newer(About.VERSION + "/" + About.VERSION_CODE, "1.0.5-r9/98"), "offer revised notes after the r9 trial");
             check(WhatsNew.newer("1.0.1-r10/70", "1.0.1-r9/69"), "numeric revision");
             check(WhatsNew.newer("1.10.0-r0/70", "1.9.99-r8/69"), "numeric release");
             check(!WhatsNew.newer("1.0.1-r6/66", "1.0.1-r7/67"), "no downgrade");
@@ -1216,7 +1560,7 @@ public final class ManagerUiContractTest {
             f.release = version + "\nbuild_tier=fast-test";
             android.app.AlertDialog trial = android.app.AlertDialog.last;
             check(trial != null && trial.isShowing() && !trial.outside, "first trial notice");
-            List<String> complete = releaseComparison(trial.content);
+            List<String> complete = releaseComparison(trial.content, width);
             GuidanceExamples samples = samples(f);
             diagram(samples, "핸들 열선");
             diagram(samples, "MAX A/C");
@@ -1271,9 +1615,9 @@ public final class ManagerUiContractTest {
             f.activity.onNewIntent(null);
             f.refresh();
             trial = android.app.AlertDialog.last;
-            check(trial.isShowing() && matching(trial.content, "앱에서 업데이트").size() == 1,
-                    "r6 acknowledged must still include all updates since 1.0.3");
-            check(complete.equals(releaseComparison(trial.content)), "full comparison after r6");
+            check(trial.isShowing() && matching(trial.content, "설치 전 확인").size() == 1,
+                    "earlier acknowledgement still gets the full 1.0.4 to 1.0.5 comparison");
+            check(complete.equals(releaseComparison(trial.content, width)), "full comparison after r6");
             postpone(trial);
             check(f.activity.prefs.getString("ack/test", "").equals("1.0.1-r6/66"),
                     "previous version must survive postponement");
@@ -1287,7 +1631,7 @@ public final class ManagerUiContractTest {
             f.refresh();
             trial = android.app.AlertDialog.last;
             check(trial.isShowing(), "a new test version opens even with the whole catalog marked as read");
-            check(complete.equals(releaseComparison(trial.content)), "full comparison after r4");
+            check(complete.equals(releaseComparison(trial.content, width)), "full comparison after r4");
             one(trial.content, "다시 열지 않기").performClick();
             f.activity.prefs.edit().putString("ack/official", "1.0.1-r7/67").commit();
             f.release = version + "\nbuild_tier=official-release\ndev_mode=1";
@@ -1295,13 +1639,13 @@ public final class ManagerUiContractTest {
             f.refresh();
             android.app.AlertDialog official = android.app.AlertDialog.last;
             check(official != trial && official.isShowing(), "release independent of test acknowledgement");
-            check(complete.equals(releaseComparison(official.content)), "full comparison after 1.0.1");
+            check(complete.equals(releaseComparison(official.content, width)), "full comparison after 1.0.1");
             one(official.content, "다시 열지 않기").performClick();
             f.tab("정보");
             one(f.root(), "새 기능 확인 버전  ·  " + About.VERSION);
-            one(f.root(), "새 기능 다시 보기").performClick();
+            one(f.root(), "새 기능과 수정 사항").performClick();
             check(android.app.AlertDialog.last.isShowing(), "manual release notice");
-            check(complete.equals(releaseComparison(android.app.AlertDialog.last.content)), "full manual comparison");
+            check(complete.equals(releaseComparison(android.app.AlertDialog.last.content, width)), "full manual comparison");
             check(matching(android.app.AlertDialog.last.content, "다시 열지 않기").isEmpty(), "already saved");
             one(android.app.AlertDialog.last.content, "닫기").performClick();
             check(WhatsNew.RELEASE_RANGE.endsWith(About.VERSION.split("-r")[0]), "comparison covers this release");
@@ -1346,7 +1690,7 @@ public final class ManagerUiContractTest {
             UiText.select(english ? "en" : "ko", null);
             WhatsNew preview = new WhatsNew(f.activity);
             preview.show(StatusModel.parse(""), true, 360);
-            releaseComparison(android.app.AlertDialog.last.content);
+            releaseComparison(android.app.AlertDialog.last.content, width);
             postpone(android.app.AlertDialog.last);
             check(f.activity.prefs.getString("ack/app", "").isEmpty(), "manual postponement is local");
             final String sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -1539,6 +1883,19 @@ public final class ManagerUiContractTest {
             check(containsText(f.root(), "적용 확인  13/21") && containsText(f.root(), "호환 모드"), "watch summary");
             one(f.root(), "기존 파일");
             one(f.root(), "추가 파일");
+            int beforeGuide = f.requests.size();
+            badge(one(f.root(), "다른 패키지 정비 안내"), "NEW", width != 1920, false);
+            badge(one(f.root(), "진단 결과"), "MOD", width != 1920, false);
+            one(f.root(), "다른 패키지 정비 안내").performClick();
+            check(window().message.toString().contains("패치 해제 확인") && window().message.toString().contains("JMK Wi-Fi")
+                    && window().message.toString().contains("다시 설치할 필요가 없습니다")
+                    && window().message.toString().contains("HMG-API")
+                    && window().message.toString().contains("단풍을 다시 설치하기 전에")
+                    && window().message.toString().contains("읽기 전용")
+                    && window().message.toString().contains("안전 모드 해제 (단풍 복귀)")
+                    && window().message.toString().contains("복구 기록")
+                    && beforeGuide == f.requests.size(), "maintenance help cannot schedule changes");
+            window().dismiss();
             check(!containsText(f.root(), "DEX 팜"), "additional files are not DEX");
             f.integrityData = integrityReport(false)
                     + "\nstock_inputs=livepatch_table_v1\nstock_aa_receiver=AX1.V039,CVEV.V040,NEEV.V039,NX4.V039"
@@ -1624,6 +1981,35 @@ public final class ManagerUiContractTest {
                     full.replace("unmounted=0", "unmounted=2"), full + "\nintegrity_detail=v1"})
                 check(!new IntegrityDiagnostics(StatusModel.parse(damaged), damaged).readable(), "reject false pass");
             check(new IntegrityDiagnostics(StatusModel.parse(full), full).readable(), "complete report");
+            String retained = full.replace("21/21", "20/20").replace("13/13", "12/12")
+                    .replace(" pkg_status=ok", " pkg_status=ok stock_kept=CarPlayUtils") + "\nstock_kept=CarPlayUtils";
+            IntegrityDiagnostics stock = new IntegrityDiagnostics(StatusModel.parse(retained), retained);
+            check(stock.readable(), "verified retained converter");
+            android.widget.LinearLayout verified = new android.widget.LinearLayout(new MainActivity());
+            stock.render(new MainActivity(), verified, false);
+            check(containsText(verified, "CarPlayUtils kept stock") && containsText(verified, "20/20"),
+                    "stock retained is not a missing mount or an invented output");
+            String unresolved = retained.replace("status=ok wrapper=", "status=unavailable wrapper=")
+                    .replace("\nstatus=ok\n", "\nstatus=unavailable\n")
+                    .replace("out=20/20", "out=19/20").replace("out_verified=20/20", "out_verified=19/20")
+                    .replace(" stock_kept=CarPlayUtils", " stock_kept=CarPlayUtils sys_bad=0 chain_only=1 shared=0 out_chain=20/20")
+                    + "\nstock_inputs=livepatch_table_v1\nstock_cp_audio=unlisted"
+                    + "\nintegrity_detail=v1\nintegrity_scope=collector\nintegrity_items=1"
+                    + "\nintegrity_equal=0\nintegrity_different=0\nintegrity_unknown=1\nintegrity_truncated=0"
+                    + "\nintegrity_item_1=CarPlayAudio,farmed,chain,unknown";
+            for (String item : new String[]{unresolved, unresolved.replace("shared=0","shared=1"),
+                    unresolved.replace("chain,unknown","failed,unknown"), unresolved.replace("sys_bad=0","sys_bad=1"),
+                    unresolved.replace("unlisted","NEEV.V040"), unresolved.replace("out_chain=20","out_chain=19")}) {
+                IntegrityDiagnostics info=new IntegrityDiagnostics(StatusModel.parse(item),item);
+                android.widget.LinearLayout summary = new android.widget.LinearLayout(new MainActivity());
+                check(info.readable(),"unconfirmed audio report readable");
+                info.render(new MainActivity(),summary,false);
+                check(containsText(summary,"stock audio reference is missing")==item.equals(unresolved)
+                        && !containsText(summary,"Checks passed"),"do not promote chain-only audio");
+            }
+            for (String skew : new String[]{retained.replace(" stock_kept=CarPlayUtils", ""),
+                    retained.replace("\nstock_kept=CarPlayUtils", ""), retained.replace("CarPlayUtils","GPM")})
+                check(!new IntegrityDiagnostics(StatusModel.parse(skew), skew).readable(), "conflicting retained row");
             String events = "nemesis_history_rows=2\nnemesis.history=seq=3 rc=26\nnemesis.history=seq=4 rc=0\n";
             StatusModel history = StatusModel.parse(events + full);
             check(history.text().contains("seq=3 rc=26") && history.text().indexOf("seq=3 rc=26")
@@ -1684,6 +2070,21 @@ public final class ManagerUiContractTest {
                 StatusModel.PatchState.SAFE, "active safety mode");
         check(StatusModel.parse(PATCH_OK.replace("lp_farmed_ok=", "farmed_ok=")).patchState()
                 != StatusModel.PatchState.HEALTHY, "no mixing two snapshots");
+        String paused = PATCH_OK.replace("safe=0", "safe=1").replace("mounted_ok=13", "mounted_ok=0")
+                .replace("farmed_ok=8", "farmed_ok=0").replace("unmounted=0", "unmounted=21");
+        check(StatusModel.parse(paused+"\nlp_maintenance=paused").patchesPaused(), "safe and every row released");
+        for (String state : new String[]{paused, paused+"\nmaintenance=paused", PATCH_OK+"\nlp_maintenance=paused",
+                paused+"\nlp_maintenance=lib", paused+"\nlp_maintenance=active",
+                paused+"\nlp_maintenance=paused\nlp_maintenance=paused",
+                PATCH_OK.replace("safe=0","safe=1")+"\nlp_maintenance=paused"})
+            check(!StatusModel.parse(state).patchesPaused(), "never infer release from the safe flag");
+        check(StatusModel.parse(PATCH_OK+"\nlp_maintenance=both").maintenanceText().contains("JMK"), "JMK and HMG-API notice");
+        String original = PATCH_OK.replace("=13", "=12") + "\nlp_stock_kept=CarPlayUtils\n";
+        for (String brief : new String[]{original, original.replace("lp_", "")}) {
+            StatusModel kept = StatusModel.parse(brief);
+            check(kept.patchState() == StatusModel.PatchState.HEALTHY && kept.livepatchSummary().contains("20/20")
+                    && kept.livepatchSummary().contains("CarPlayUtils"), "show retained stock in live summary");
+        }
         StatusModel gap = StatusModel.parse(PATCH_GAP);
         check(gap.patchState() == StatusModel.PatchState.FAULT
                 && gap.livepatchSummary().contains("13/21") && gap.livepatchNavNote().contains("13/21"),
@@ -2097,7 +2498,7 @@ public final class ManagerUiContractTest {
             site.type = 1;
             about(f);
             one(f.root(), DEFAULT);
-            check(one(f.root(), "업데이트").getParent() == one(f.root(), "새 기능 다시 보기").getParent(), "one new button beside the existing one");
+            check(one(f.root(), "업데이트").getParent() == one(f.root(), "새 기능과 수정 사항").getParent(), "one new button beside the existing one");
             check(site.urls.isEmpty() && site.actions.isEmpty(), "nothing before a press");
             one(f.root(), "업데이트").performClick();
             check("새 버전을 확인하고 있습니다.".contentEquals(window().message) && "취소".contentEquals(window().negativeText), "progress window");
@@ -3272,6 +3673,36 @@ public final class ManagerUiContractTest {
     }
 
     public static void main(String[] args) throws Exception {
+        evReceiver();
+        String bothCoolFirst = "v2:stepper:TEMP_DRV,DUAL,STEER_HEAT,VENT_DRV,HEAT_DRV:TEMP_PASS,FAN_DIR,VENT_PASS,HEAT_PASS";
+        String phoneOrder = "v2:stepper:TEMP_DRV,DUAL,STEER_HEAT,HEAT_DRV,VENT_DRV:TEMP_PASS,FAN_DIR,VENT_PASS,HEAT_PASS";
+        ClimateLayoutSpec bothSeats = ClimateLayoutSpec.parseStrict(bothCoolFirst);
+        check(bothCoolFirst.equals(bothSeats.toWireSpec())
+                && phoneOrder.equals(bothSeats.copy().forEditor().toWireSpec())
+                && phoneOrder.equals(ClimateLayoutSpec.parseStrict(phoneOrder).forEditor().toWireSpec()),
+                "same requested order on both front seats uses the corresponding side on the phone");
+        ClimateLayoutSpec pair = ClimateLayoutSpec.parseStrict("v2:stepper:-:VENT_PASS,HEAT_PASS,AC,DUAL,HEAT_RR");
+        check(pair.moveDown(false, 0)
+                && "v2:stepper:-:AC,VENT_PASS,HEAT_PASS,DUAL,HEAT_RR".equals(pair.toWireSpec()),
+                "keep the two buttons of one AA property together");
+        String raw = "v2:compact:VENT_DRV,AC,HEAT_PASS,DUAL:VENT_PASS,HEAT_RR,HEAT_DRV";
+        ClimateLayoutSpec stored = ClimateLayoutSpec.parseStrict(raw);
+        ClimateLayoutSpec editor = stored.copy().forEditor();
+        check(raw.equals(stored.toWireSpec()) && ClimateLayoutSpec.isValidSpec(raw)
+                && "v2:compact:HEAT_DRV,VENT_DRV,AC,VENT_PASS,HEAT_PASS,DUAL:HEAT_RR".equals(editor.toWireSpec()),
+                "read old layouts unchanged and preview the actual AA slot order");
+        check(!editor.moveUp(true, 1) && editor.moveUp(true, 4) && editor.moveDown(true, 1)
+                && "v2:compact:VENT_PASS,HEAT_PASS,HEAT_DRV,VENT_DRV,AC,DUAL:HEAT_RR".equals(editor.toWireSpec())
+                && editor.swapRail(true, 1) && !editor.moveDown(false, 1)
+                && "v2:compact:HEAT_DRV,VENT_DRV,AC,DUAL:HEAT_RR,VENT_PASS,HEAT_PASS".equals(editor.toWireSpec()),
+                "move whole seat pairs in both directions and across rails");
+        check(editor.remove(false, 1) && !editor.addToRail(true, "VENT_PASS")
+                && editor.addToRail(false, "VENT_PASS") && editor.replaceOnRail(false, "SMART_SEAT_PASS")
+                && "v2:compact:HEAT_DRV,VENT_DRV,AC,DUAL:HEAT_RR,SMART_SEAT_PASS".equals(editor.toWireSpec()),
+                "allow a single control, keep partner together, replace both with smart seat");
+        String right = "v2:stepper:-:HEAT_PASS,VENT_PASS,AC,DUAL,HEAT_RR";
+        check(ClimateLayoutSpec.parseStrict(right).forEditor().toWireSpec().equals(
+                "v2:stepper:-:VENT_PASS,HEAT_PASS,AC,DUAL,HEAT_RR"), "passenger cool precedes heat");
         java.net.URL.setURLStreamHandlerFactory(protocol -> !protocol.startsWith("http") ? null : new java.net.URLStreamHandler() {
             @Override protected java.net.URLConnection openConnection(java.net.URL url) { throw new AssertionError("a test went online"); }
             @Override protected java.net.URLConnection openConnection(java.net.URL url, java.net.Proxy proxy) { return openConnection(url); }

@@ -28,6 +28,7 @@ const QUERY: &[u8; 4] = b"DHR1";
 const LAYOUT: &[u8; 4] = b"DHL1";
 const TIMELINE: &[u8; 4] = b"DHT1";
 const BUTTONS: &[u8; 4] = b"DHB1";
+const STATION: &[u8; 4] = b"DHE1";
 mod timeline;
 mod memory;
 
@@ -46,6 +47,7 @@ struct Slot {
 #[derive(Default)]
 struct Coordinator {
     grant: Grant,
+    station: Option<(Instant, [u32; 3])>,
     roles: [Slot; 15],
     trace: timeline::Trace,
     trial: Option<Box<memory::Trial>>,
@@ -66,6 +68,21 @@ fn sessions(flags: u32) -> u32 {
     flags & (1 | 16 | 32)
 }
 impl Coordinator {
+    fn station_timeout(&mut self, now: Instant) -> Option<i32> {
+        let (at, owner) = self.station?;
+        if self.off || owner != session_scope(self.grant) || now >= at {
+            self.station = None;
+            // A missing or expired cache cannot be consumed even if storage
+            // cleanup fails. Never keep the event loop awake on a failed FS.
+            // A newer lookup may have replaced the old file with a pending
+            // request, or already saved a fresh result before arming the timer.
+            // Revalidate scope and age under the cache lock, never unlink blindly.
+            let _ = crate::ctl::ev::remaining();
+            return None;
+        }
+        Some(at.saturating_duration_since(now).as_nanos().div_ceil(1_000_000) as i32)
+    }
+
     fn new(epoch: u32, off: bool) -> Self {
         Self {
             grant: Grant {
@@ -307,6 +324,33 @@ fn address() -> io::Result<SocketAddr> {
 fn grant() -> Option<Grant> {
     Grant::parse(prop::get(KEY).ok()?.as_bytes())
 }
+// A phone session or ACC boundary invalidates a selection. Foreground,
+// audio and PP screen events do not replace the connected phone.
+fn session_scope(g: Grant) -> [u32; 3] {
+    [g.epoch, g.aa, g.cp]
+}
+pub(crate) fn station_scope() -> Option<String> {
+    let [epoch, aa, cp] = session_scope(grant()?);
+    let cycle = prop::get("sys.danpung.accgen").ok()?;
+    let cycle = if cycle.is_empty() { 0 } else { d_common::hub::cycle_value(cycle.as_bytes())? };
+    (power_state() == Some(false)).then(|| format!("{cycle}.{epoch}.{aa}.{cp}"))
+}
+// A query can be the hub's first message after a complete OFF/ON while
+// it slept. Let it publish the new epoch BEFORE sealing a lookup ticket.
+// Never change a ticket's owner once the navigation request has begun.
+pub(crate) fn prepare_station() -> io::Result<()> {
+    for _ in 0..3 {
+        match request(STATION, "ev ")?.as_str() {
+            "ev empty" | "ev armed" => return Ok(()),
+            "ev sync" => std::thread::sleep(Duration::from_millis(30)),
+            _ => break,
+        }
+    }
+    Err(io::ErrorKind::NotConnected.into())
+}
+pub(crate) fn watch_station() -> bool {
+    request(STATION, "ev ").is_ok_and(|reply| reply == "ev armed")
+}
 pub(crate) fn power_cycle() -> Option<i32> {
     d_common::hub::cycle_value(prop::get("sys.danpung.accgen").ok()?.as_bytes())
 }
@@ -379,7 +423,7 @@ impl Pending {
             let command = self.frame.get(..QUERY.len()).unwrap_or_default();
             let measurement = command == memory::ARM || command == memory::SHOW || command == memory::CLEAR;
             if self.filled >= QUERY.len()
-                && (command == QUERY || command == LAYOUT || command == TIMELINE || command == BUTTONS || measurement)
+                && (command == QUERY || command == LAYOUT || command == TIMELINE || command == BUTTONS || command == STATION || measurement)
             {
                 if self.cred.uid != 0 && path("/") == std::path::Path::new("/") {
                     return Ok(Some(false));
@@ -387,7 +431,16 @@ impl Pending {
                 if let Some(stopped) = power_state() {
                     hub.observe_power(stopped, power_cycle());
                 }
-                let text = if measurement {
+                let text = if command == STATION {
+                    let owner = session_scope(hub.grant);
+                    if hub.off || grant().map(session_scope) != Some(owner) {
+                        "ev sync".to_owned()
+                    } else {
+                        hub.station = crate::ctl::ev::remaining()
+                            .map(|left| (Instant::now() + left, owner));
+                        if hub.station.is_some() { "ev armed" } else { "ev empty" }.to_owned()
+                    }
+                } else if measurement {
                     hub.memory(command)
                 } else if command == LAYOUT {
                     format!("layout {}", hub.phone_selection())
@@ -511,6 +564,9 @@ fn serve() -> io::Result<()> {
         .unwrap_or_else(|| clock_ms().unwrap_or(0) ^ std::process::id());
     advance(&mut epoch);
     let mut hub = Coordinator::new(epoch, power_state().unwrap_or(false));
+    crate::ctl::ev::announce();
+    // A restarted coordinator cannot attest to a previously cached phone.
+    let _ = crate::ctl::ev::clear_cached();
     hub.observed_cycle = power_cycle();
     prop::set(KEY, &encode(hub.grant))?;
     // A cold start may precede PhoneProjection's first ACC observation.
@@ -535,6 +591,9 @@ fn serve() -> io::Result<()> {
                 0
             }
         };
+        if let Some(ms) = hub.station_timeout(Instant::now()) {
+            timeout = if timeout < 0 { ms } else { timeout.min(ms) };
+        }
         if let Some(trial) = hub.trial.as_mut() {
             let now = Instant::now();
             trial.tick(now);
@@ -826,6 +885,31 @@ mod tests {
             generation,
         }
     }
+    #[test]
+    fn station_survives_foreground_and_audio_but_not_session_replacement() {
+        for role in [2, 3] {
+            let mut h = Coordinator::new(91, false);
+            assert!(h.apply(event(role,1,44,17),40,200,100));
+            let snapshot = session_scope(h.grant);
+            let now = Instant::now();
+            assert_eq!(h.station_timeout(now), None);
+            h.station = Some((now + Duration::from_secs(120), snapshot));
+            for (seq, flags) in [(2,19),(3,23),(4,31),(5,17)] {
+                assert!(h.apply(event(role,seq,44,flags),40,200,100));
+                assert_eq!(session_scope(h.grant), snapshot);
+            }
+            // PP display and selection reports cannot change the identity of
+            // an already connected GPM or DiPO session on their own.
+            assert!(h.apply(event(1,1,23,17),50,300,100));
+            assert_eq!(h.station_timeout(now + Duration::from_secs(10)), Some(110000));
+            assert!(h.apply(event(role,6,45,17),40,200,100));
+            assert_ne!(session_scope(h.grant), snapshot);
+            let before = session_scope(h.grant);
+            h.power(true);
+            assert_ne!(session_scope(h.grant), before);
+        }
+    }
+
     #[test]
     fn selection_is_visible_immediately_even_on_a_coarser_receiver_clock() {
         for received in [0u32, 5_432, u32::MAX - 5] {

@@ -6,11 +6,15 @@
 )]
 /// danpung_contract.toml에서 생성한 설정·공조 통신·CarPlay 계약 상수.
 pub mod contract_generated;
+pub mod aa_view;
 pub mod firmware;
 mod hash;
 pub mod hub;
 pub mod iap2_gate;
 pub mod lane_signal;
+pub mod pp_delete;
+pub mod screen;
+pub mod voice;
 
 /// Exact names from the AP discovery contract. Hardware and hostapd
 /// ownership are checked separately. Only explicitly listed prefixes
@@ -107,6 +111,52 @@ pub fn projection_vehicle(product: &[u8], target: &[u8], onebin: &[u8]) -> bool 
     } else {
         same(head, b"HYUNDAI") && (same(active, b"ax1_kr") || same(active, b"nx4_kr"))
     }
+}
+
+fn equals(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
+}
+
+// The strict projection table requires an active model for all actions.
+// Passive display is also permitted on these direct builds without one.
+// Never infer an active model for a shared image, a switch or a control.
+pub fn passive_projection_display(words: &[i32]) -> Option<i32> {
+    let [product_len, target_len, text @ ..] = words else {
+        return None;
+    };
+    let mut buf = [0u8; 91];
+    let bytes = buf.get_mut(..text.len())?;
+    for (dest, &ch) in bytes.iter_mut().zip(text) {
+        *dest = u8::try_from(ch).ok()?;
+    }
+    let (product, rest) = bytes.split_at_checked(usize::try_from(*product_len).ok()?)?;
+    let (target, onebin) = rest.split_at_checked(usize::try_from(*target_len).ok()?)?;
+    let direct = target.is_empty() && onebin.is_empty();
+    let target = if direct {
+        let (head, build) = product.split_at_checked(product.iter().position(|&c| c == b'.')?)?;
+        match head {
+            b"AX1" => b"ax1_kr".as_slice(),
+            b"NEEV" => b"neev_kr",
+            b"NX4" => b"nx4_kr",
+            b"CEEV"
+                if equals(build, b".KOR.0000.V039.001.260902")
+                    || equals(build, b".KOR.S5W_M.V039.001.260902") =>
+            {
+                b"ceev_kr"
+            }
+            _ => return Some(0),
+        }
+    } else {
+        target
+    };
+    if !projection_vehicle(product, target, onebin) {
+        return Some(0);
+    }
+    let active = if target.is_empty() { onebin } else { target };
+    let ax1 = equals(active, b"ax1_kr")
+        || equals(active, b"/system/onebin/ax1_kr")
+        || equals(active, b"/system/onebin/ax1_kr/");
+    Some(if ax1 { 2 } else { 1 })
 }
 
 use core::{

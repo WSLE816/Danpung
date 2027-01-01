@@ -382,13 +382,20 @@ impl BinderChild {
         Self::spawn_component("DTbtBinder.jar", "--nice-name=DTbtBinder",
             "kr.danpung.dtbt.DTbtBinderMain", &[])
     }
+    pub(crate) fn spawn_ev() -> io::Result<(Self, UnixStream)> {
+        Self::spawn_component(crate::ctl::ev::JAR, "--nice-name=DEvBinder",
+            "kr.danpung.dclimate.DEvBinderMain", &[])
+    }
     pub(super) fn spawn_primary() -> io::Result<(Self, UnixStream)> {
         Self::spawn_component("DTbtBinder.jar", "--nice-name=DTbtPrimary",
             "kr.danpung.dtbt.DTbtBinderMain", &["primary"])
     }
-    fn spawn_component(jar_name: &str, nice: &str, class: &str, args: &[&str]) -> io::Result<(Self, UnixStream)> {
+    pub(crate) fn ev_available() -> bool {
+        Self::classpath(crate::ctl::ev::JAR).is_ok()
+    }
+
+    fn classpath(jar_name: &str) -> io::Result<std::ffi::OsString> {
         let dir = crate::path(MANAGER);
-        let jar = dir.join(jar_name);
         let owner = if host_fixture() {
             crate::sys::process::uid()
         } else {
@@ -396,15 +403,32 @@ impl BinderChild {
         };
         let trusted = |m: &std::fs::Metadata| m.uid() == owner && m.mode() & 0o022 == 0;
         let parent = std::fs::symlink_metadata(&dir)?;
-        let file = std::fs::symlink_metadata(&jar)?;
         if !crate::hooks::checked_dir(&dir)
             || !parent.is_dir()
             || !trusted(&parent)
-            || !file.is_file()
-            || !trusted(&file)
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        let checked = |name: &str| -> io::Result<_> {
+            let jar = dir.join(name);
+            let file = std::fs::symlink_metadata(&jar)?;
+            if !file.is_file() || !trusted(&file)
+                || (jar_name == crate::ctl::ev::JAR && (file.nlink() != 1 || file.len() == 0))
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(jar)
+        };
+        let jar = checked(jar_name)?;
+        if jar_name == crate::ctl::ev::JAR {
+            let common = checked("DClimateBinder.jar")?;
+            return std::env::join_paths([jar, common]).map_err(|_| io::ErrorKind::InvalidData.into());
+        }
+        Ok(jar.into_os_string())
+    }
+    fn spawn_component(jar_name: &str, nice: &str, class: &str, args: &[&str]) -> io::Result<(Self, UnixStream)> {
+        let dir = crate::path(MANAGER);
+        let jar = Self::classpath(jar_name)?;
         // Linux의 UnixStream::pair는 SOCK_CLOEXEC로 생성한다. 자식의 0/1만 exec를 통과하고
         // 부모 쪽만 비차단이다. Java FileInputStream/FileOutputStream은 블로킹 FD를 사용한다.
         let (parent, child) = UnixStream::pair()?;

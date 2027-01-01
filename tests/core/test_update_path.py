@@ -220,14 +220,15 @@ class UpdatePath(unittest.TestCase):
         # 이 버전에서 바꾼 설정과 안내 필터.
         (conf / "d.build").write_text(f"danpung-{APP}+{APP}\n")
         self.change("1.0.4-r0", "1.0.4-r0")
-        for key, value in (("ar_dist_m", "450"), ("aa_dpi", "240"), ("projection_climate", "off"), ("cp_nav_db", "6"), ("tunnel_guide", "on")):
+        for key, value in (("ar_dist_m", "450"), ("aa_dpi", "240"), ("projection_climate", "off"), ("cp_nav_db", "6"), ("tunnel_guide", "on"), ("knob_focus", "on")):
             self.ask("set", key, value)
         self.ask("nav-save", "0", "0", b"mine".hex(), "1,9,40,1000,100,1500,12000,1,30,1,-120,80,0")
 
         def read():
             return dict(row.split("=", 1) for row in (conf / "settings.conf").read_text().splitlines())
         mine = read()
-        self.assertEqual((len(mine), mine["ar_dist_m"], mine["cp_nav_db"]), (30, "450", "6"))
+        self.assertEqual((len(mine), mine["ar_dist_m"], mine["cp_nav_db"]), (31, "450", "6"))
+        self.assertEqual(mine["knob_focus"],"on")
 
         # 더 새 버전이 남긴 상태.
         def record(slot, revision, body):

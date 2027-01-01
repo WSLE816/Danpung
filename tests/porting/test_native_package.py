@@ -1,5 +1,6 @@
 """Native 후보의 실제 조립, 명령행, 회귀 검사 결속과 새 포트 준비."""
 import configparser
+import io
 from io import StringIO
 import json
 import os
@@ -607,6 +608,19 @@ class ProfilePortTest(WorkTest):
             (self.work / "system/lib" / name).touch()
         env = dict(os.environ, DANPUNG_ROOT=str(self.work), DANPUNG_PROP_MOCK_DIR=str(props))
         env.pop("DANPUNG_ALLOWED_MODELS", None)
+        manager = pkg / "dp-manager"
+        manager.mkdir()
+        ev = manager / "DEvBinder.jar"
+        common = manager / "DClimateBinder.jar"
+        def component(name):
+            key = "dp-manager/" + name
+            return members[key] if archive else (ROOT / "packaging/runtime" / key).read_bytes()
+        climate_bytes, ev_bytes = component(common.name), component(ev.name)
+        common.write_bytes(climate_bytes)
+        with zipfile.ZipFile(io.BytesIO(climate_bytes)) as jar:
+            self.assertNotIn(b"DEvBinderMain", jar.read("classes.dex"))
+        with zipfile.ZipFile(io.BytesIO(ev_bytes)) as jar:
+            self.assertIn(b"DEvBinderMain", jar.read("classes.dex"))
         v039 = "NEEV.KOR.0000.V039.001.260902"
         ax1 = "AX1.KOR.S5W_M.V039.001.260902"
         shared = "HYUNDAI.KOR.0000.V039.001.260902"
@@ -627,9 +641,16 @@ class ProfilePortTest(WorkTest):
                 for key, value in (("ro.build.product", firmware), ("ro.mobis.targetdir", targetdir),
                                    ("ro.mobis.onebindir", onebindir)):
                     (props / key).write_text(value, encoding="ascii")
+                # Each new install starts with both modules. A rejected vehicle
+                # must not modify the staging directory.
+                ev.write_bytes(ev_bytes)
                 result = subprocess.run([*runner, qemu, pkg / "bin/DCore", "hook", "pre"], env=env, cwd=pkg,
                                         capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode == 0, allowed, result.stderr)
+                self.assertEqual(common.read_bytes(), climate_bytes)
+                self.assertEqual(ev.exists(), not allowed or firmware.startswith("NEEV."))
+                if ev.exists():
+                    self.assertEqual(ev.read_bytes(), ev_bytes)
                 if not allowed:
                     self.assertIn("펌웨어 버전을 확인해주세요", result.stderr)
 

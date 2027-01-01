@@ -41,9 +41,9 @@ fn native_error(msg: &[u8]) -> Option<Event> {
     let (event, value) = if let Some(server) = msg.strip_prefix(b"initServer() - ") {
         let mut parts = server.splitn(2, |c| *c == b' ');
         let kind = match parts.next()? {
-            b"create" => Event::CreateFail,
+            part if part == b"create" => Event::CreateFail,
             b"bind" => Event::BindFail,
-            b"listen" => Event::ListenFail,
+            part if part == b"listen" => Event::ListenFail,
             _ => return None,
         };
         (kind, parts.next()?.strip_prefix(b"server socket failed ")?)

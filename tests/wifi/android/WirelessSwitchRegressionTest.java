@@ -72,7 +72,9 @@ public final class WirelessSwitchRegressionTest {
     static final class FakeDipoManager {
         int stat;
         boolean fail;
+        Runnable onSample;
         public int getCurrentDiPOStat() {
+            if(onSample!=null){Runnable r=onSample;onSample=null;r.run();}
             if (fail) throw new IllegalStateException("dipo stat unavailable");
             return stat;
         }
@@ -89,8 +91,14 @@ public final class WirelessSwitchRegressionTest {
         final List<String> calls = new ArrayList<String>();
         final List<String> disconnects = new ArrayList<String>();
         boolean deferOnCall;
+        Runnable afterSelection;
 
-        public String getStartRequestDevice() { return selected; }
+        public String getStartRequestDevice() {
+            Runnable work=afterSelection;
+            afterSelection=null;
+            if (work!=null) work.run();
+            return selected;
+        }
         String connected = "";
         int prepared;
         public String getConnectedDevice() { return connected; }
@@ -244,8 +252,8 @@ public final class WirelessSwitchRegressionTest {
         boolean throwOnLookup, throwOnUser, throwOnPaired, throwOnSpp;
         boolean recording;
         int extraReads;
-        Runnable onEnqueue, onUser;
-        Runnable onPaired;
+        Runnable onEnqueue, onUser, duringDrop, onGpm;
+        Runnable onPaired, onStopRead;
         int endCalls, aaShows, cpShows, sppCalls;
         SwitchCore.Peer lastEnded;
         final Map<String, int[]> records = new HashMap<String, int[]>();
@@ -297,6 +305,8 @@ public final class WirelessSwitchRegressionTest {
         public int[] oemRecord(Object s, SwitchCore.Peer p) { return records.get(p.address); }
         public boolean dropTimeout(Object s, String a) {
             if (!dropTimeoutResult) return false;
+            Runnable hook=duringDrop; duringDrop=null;
+            if (hook!=null) hook.run();
             hasTimer4 = false; return true;
         }
         public void showActiveAa(Object s) { aaShows++; }
@@ -306,10 +316,19 @@ public final class WirelessSwitchRegressionTest {
             sppCalls++;
             if (throwOnSpp) throw new RuntimeException("spp");
         }
-        public boolean cpStopping() { return cpStopping; }
+        boolean reselectOnStop;
+        public boolean cpStopping() {
+            if(reselectOnStop) { reselectOnStop=false;DanpungPendingSwitch.selectionStart(service); }
+            if (onStopRead!=null) { Runnable h=onStopRead; onStopRead=null; h.run(); }
+            return cpStopping;
+        }
 
         public int holders(Object s) { return holdersMask; }
-        public int gpmStatus(Object s) { return gpmStatus; }
+        public int gpmStatus(Object s) {
+            Runnable hook=onGpm;onGpm=null;
+            if(hook!=null)hook.run();
+            return gpmStatus;
+        }
         public int gpmMode(Object s) { return gpmMode; }
         public int caller() { return 1; }
         public int[] front(Object s) { extraReads++; return new int[]{0, 0}; }
@@ -317,7 +336,11 @@ public final class WirelessSwitchRegressionTest {
         public int reason(Object s) { return 0; }
         public int timers(Object s) { extraReads++; return hasTimer4 ? 1 : 0; }
         public int btcmSppAction(Object s, String a) { return btcmAction; }
-        public int wiredCp(Object s) { return wiredCpFlag; }
+        Runnable onWired;
+        public int wiredCp(Object s) {
+            if(onWired!=null) {Runnable cb=onWired;onWired=null;cb.run();}
+            return wiredCpFlag;
+        }
 
         Message popLast() {
             int idx = queue.size() - 1;
@@ -327,15 +350,40 @@ public final class WirelessSwitchRegressionTest {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 1 && args[0].equals("no-native")) {
-            testMissingLibrary();
-            System.out.println("Missing wireless JNI preserves stock AP and timeout");
+        if (args.length == 1 && args[0].equals("defer-selection")) {
+            testDeferDuringSelection();
+            System.out.println("GPM selection handoff 20 trials");
             return;
         }
+        if (args.length == 1 && args[0].equals("version-guard")) {
+            testVersionHandoverDuringProbe();
+            System.out.println("Version guard at retry and cleanup: 18 trials");
+            return;
+        }
+        if (args.length == 1 && args[0].equals("no-native")) {
+            testMissingLibrary();
+            System.out.println("Missing wireless JNI cannot grant AP continuation or tracked timeout cancellation");
+            return;
+        }
+        for(int n=0;n<256;n++) {
+            boolean[] f=new boolean[8];
+            for(int i=0;i<f.length;i++) f[i]=(n&(1<<i))!=0;
+            if(WirelessPolicy.bits(f)!=n)throw new AssertionError("flags array");
+            if(WirelessPolicy.bits(f[0],f[1])!=(n&3))throw new AssertionError("flags 2");
+            if(WirelessPolicy.bits(f[0],f[1],f[2])!=(n&7))throw new AssertionError("flags 3");
+            if(WirelessPolicy.bits(f[0],f[1],f[2],f[3])!=(n&15))throw new AssertionError("flags 4");
+            if(WirelessPolicy.bits(f[0],f[1],f[2],f[3],f[4])!=(n&31))throw new AssertionError("flags 5");
+            if(WirelessPolicy.bits(f[0],f[1],f[2],f[3],f[4],f[5])!=(n&63))throw new AssertionError("flags 6");
+            if(WirelessPolicy.bits(f[0],f[1],f[2],f[3],f[4],f[5],f[6])!=(n&127))throw new AssertionError("flags 7");
+            if(WirelessPolicy.bits(f[0],f[1],f[2],f[3],f[4],f[5],f[6],f[7])!=(n&255))throw new AssertionError("flags 8");
+        }
         testExistingApAndGpm();
+        testDeferDeadlineAtDispatch();
+        testDeferDuringSelection();
         testPhoneStartAfterDisconnect();
         testAaVersionStaleSelectedPeerAndAaver();
         testVersionProbeAndReselectionAbort();
+        testVersionHandoverDuringProbe();
         testQueueInterleave();
         testPhoneProjectionSwitch();
         testFreshBondReceiveOrder();
@@ -368,9 +416,10 @@ public final class WirelessSwitchRegressionTest {
         DanpungPendingSwitch.selectionStart(e.service);
         check("no-native-no-skip", !DanpungPendingSwitch.selected(e.service, AA1, AA1.address));
         check("no-native-foreign-final", !DanpungPendingSwitch.allowFinalTimeoutCancel(e.service, CP1.address, 1));
-        check("no-native-own-final", DanpungPendingSwitch.allowFinalTimeoutCancel(e.service, AA1.address, 2));
+        check("no-native-no-tracked-final", !DanpungPendingSwitch.allowFinalTimeoutCancel(e.service, AA1.address, 2));
         DanpungPendingSwitch.apWaitSet(e.service, AA1.address, true, true);
-        check("no-native-stock-ap", DanpungPendingSwitch.apWaitConsume(e.service, AA1.address, 0));
+        check("no-native-ap-retired", !DanpungPendingSwitch.apWaitConsume(e.service, AA1.address, 0));
+        check("no-native-ap-connect", !DanpungPendingSwitch.apReadyConnect(0, false));
         check("no-native-ap-once", !DanpungPendingSwitch.apWaitConsume(e.service, AA1.address, 0));
         DanpungPendingSwitch.apWaitSet(e.service, AA1.address, true, true);
         DanpungPendingSwitch.selectionStart(e.service);
@@ -780,6 +829,65 @@ public final class WirelessSwitchRegressionTest {
         ApFixture.reset();
     }
 
+    static void testDeferDuringSelection() throws Exception {
+        StringBuilder failures=new StringBuilder();
+        for(int k:new int[]{1,2,4,5})for(int n=0;n<=4;n++){
+            final int change=n;
+            final FakeApRuntime rt=new FakeApRuntime();
+            final Object first=new Object(),second=new Object();
+            final FakeExplorer ex=new FakeExplorer();
+            ex.selected="A";
+            ex.mALConnectedThread.put("A",new Object());
+            rt.now=1000L;rt.discovery="1;8;7;1;0";
+            ApFixture.reset();ApFixture.install(rt,1);
+            DanpungExistingAp.attachGpm(first);
+            ExistingApClient.pollOnce();
+            ex.afterSelection=new Runnable(){public void run(){
+                if(change==1)DanpungExistingAp.aaCancel(ex,true);
+                if(change==2)DanpungExistingAp.attachGpm(second);
+                if(change==3)try{rt.setReady(7,2,rt.now,rt.now+3000L,5220,44);}
+                    catch(Exception failure){throw new AssertionError(failure);}
+                if(change==4)ex.mDoCancelProcess=true;
+            }};
+            boolean defer=k==4?DanpungExistingAp.aaDeferVersion(ex,"A",false):
+                    k==1?DanpungExistingAp.aaDeferInfo(ex,"A"):k==2?DanpungExistingAp.aaDeferStart(ex,"A"):
+                    DanpungExistingAp.aaDeferRequest(ex,"A");
+            ex.mDoCancelProcess=false;
+            if(change!=3)rt.setReady(7,2,rt.now,rt.now+3000L,5220,44);
+            rt.drain();
+            int wanted=change==0||change==3?1:0;
+            if(!defer||ex.afterSelection!=null||ex.calls.size()!=wanted)
+                failures.append(" k").append(k).append("c").append(change).append(" got=").append(ex.calls.size());
+            DanpungExistingAp.detach(change==2?second:first);
+        }
+        check("pending AP reservation overlapped selection:"+failures,failures.length()==0);
+        ApFixture.reset();
+    }
+
+    static void testDeferDeadlineAtDispatch() throws Exception {
+        for (final int elapsed:new int[]{9999,10000,10001}) {
+            final FakeApRuntime rt=new FakeApRuntime();
+            Object svc=new Object();
+            ApFixture.reset();
+            ApFixture.install(rt,1);
+            DanpungExistingAp.attachGpm(svc);
+            FakeExplorer ex=new FakeExplorer();
+            ex.mALConnectedThread.put("A",new Object());
+            rt.now=1000L;
+            rt.discovery="1;8;7;1;0";
+            ExistingApClient.pollOnce();
+            check("GPM-defer-for-slow-getter",DanpungExistingAp.aaDeferVersion(ex,"A",false));
+            rt.now=10999L;
+            rt.setReady(7,2,10999L,13999L,5220,44);
+            ex.afterSelection=new Runnable() {public void run(){rt.now=1000L+elapsed;}};
+            rt.drain();
+            check("GPM-late-getter-"+elapsed+"-sent="+ex.calls.size(),
+                    ex.afterSelection==null && ex.calls.size()==(elapsed<=10000?1:0));
+            DanpungExistingAp.detach(svc);
+        }
+        ApFixture.reset();
+    }
+
     static void testExistingApAndGpm() throws Exception {
         // #4, #16, #43, #47, #56, #57, #21, #17, #48, obs B
         FakeApRuntime rt = new FakeApRuntime();
@@ -917,6 +1025,19 @@ public final class WirelessSwitchRegressionTest {
         DanpungExistingAp.aaSendBegin(ex, "A", 1);
         check("ap17-abandoned-frame-not-chained", !DanpungExistingAp.aaSendSuccess(ex, "A", 1));
         check("ap17-stack-clean-after-top-pop", !DanpungExistingAp.aaSendSuccess(ex, "A", 2));
+
+        // A second SPP write in the same send must not borrow the first write's receipt.
+        for (int late=0; late<3; late++) {
+            DanpungExistingAp.aaSendBegin(ex,"A",4);
+            DanpungExistingAp.aaSendBegin(ex,"A",3);
+            DanpungExistingAp.aaSppWriteAttempt("A");
+            DanpungExistingAp.aaSppWriteResult("A",true);
+            DanpungExistingAp.aaSendWritten(ex,"A");
+            DanpungExistingAp.aaSppWriteAttempt("A");
+            if(late>0)DanpungExistingAp.aaSppWriteResult("A",late==2);
+            check("ap17-repeat-inner-"+late, !DanpungExistingAp.aaSendSuccess(ex,"A",3));
+            check("ap17-repeat-outer-"+late, !DanpungExistingAp.aaSendSuccess(ex,"A",4));
+        }
 
         // obs B: Service replacement clears stale pendingPp; expired ppDeadline checked on main queue.
         FakePpService pp1 = new FakePpService(), pp2 = new FakePpService();
@@ -1477,7 +1598,11 @@ public final class WirelessSwitchRegressionTest {
             mService.status = 2;
             mDipoManager.stat = 0;
         }
-        public String getStartRequestDevice() { return selected; }
+        Runnable readSelection;
+        public String getStartRequestDevice() {
+            if(readSelection!=null){Runnable r=readSelection;readSelection=null;r.run();}
+            return selected;
+        }
         synchronized void sendVersionRequestMessage(String peer, boolean compat) {
             sends++;
             if (first != mALConnectedThread.get(peer)) other++;
@@ -1520,6 +1645,47 @@ public final class WirelessSwitchRegressionTest {
      * post-request peer reselection abort (retry, cleanup, and defer), deferred FINAL_FAILED_CONNECTIONS
      * marking on aborted cleanup, and separation of 2,000 ms resend deadline from guaranteed cleanup.
      */
+    // Even the lookup that proves a different selection was stale can
+    // trigger a new selection, an AP teardown or a live projection.
+    static void testVersionHandoverDuringProbe() throws Exception {
+        StringBuilder failures=new StringBuilder();
+        for(int pass=0;pass<=1;pass++)for(int change=0;change<9;change++){
+            final VersionProbeRuntime rt=new VersionProbeRuntime();
+            final VersionProbeExplorer ex=new VersionProbeExplorer();
+            ex.selected=change<5?"C":"B";
+            ex.mALConnectedThread.put("B",ex.first);
+            ApFixture.reset();ApFixture.install(rt,1);
+            DanpungExistingAp.attachGpm(ex.mService);
+            ExistingApClient.pollOnce();
+            try {
+                failVersionWrite(ex,"B",false);
+                Runnable op=rt.queue.poll(3000,TimeUnit.MILLISECONDS);
+                if(pass==1){
+                    op.run();
+                    failVersionWrite(ex,"B",false);
+                    op=rt.queue.poll(3000,TimeUnit.MILLISECONDS);
+                }
+                final int test=change;
+                if(test<5)ex.mDipoManager.onSample=new Runnable(){public void run(){
+                    if(test==1)ex.selected="D";
+                    if(test==2)ex.mALConnectedThread.put("C",new Object());
+                    if(test==3)ex.mDoCancelProcess=true;
+                    if(test==4)ex.mService.status=6;
+                }};
+                if(test==5)ex.mService.fail=true;
+                if(test==6)ex.mService.status=-1;
+                if(test>=7)ex.readSelection=new Runnable(){public void run(){
+                    if(test==7)ex.mService.status=6;
+                    if(test==8)ex.mEnabledWireless=false;
+                }};
+                op.run();
+                if(ex.sends!=pass+(change==0&&pass==0?1:0)||ex.disconnects!=(change==0?pass:0)||ex.other!=0)
+                    failures.append(" p").append(pass).append("c").append(change);
+            }finally{DanpungExistingAp.detach(ex.mService);ApFixture.reset();}
+        }
+        check("late status or selection:"+failures,failures.length()==0);
+    }
+
     static void testVersionProbeAndReselectionAbort() throws Exception {
         final String peer = "B";
         // 1. Full 20-case VersionProbe matrix (0..19).
@@ -1582,10 +1748,9 @@ public final class WirelessSwitchRegressionTest {
                 } else if (test == 9) {
                     check("vp-9-swap-before-2nd-cleanup", ex.sends == 1 && ex.disconnects == 0 && ex.other == 0);
                 } else if (test == 6) {
-                    // Non-defect synthetic unsynchronized thread interleave (documented in Astra analysis).
-                    check("vp-6-synthetic-interleave", ex.sends == 1 && ex.disconnects == 0);
+                    check("vp-6-swapped-during-retry", ex.sends == 0 && ex.disconnects == 0 && ex.other == 0);
                 } else if (test == 10) {
-                    check("vp-10-synthetic-interleave", ex.sends == 1 && ex.disconnects == 1);
+                    check("vp-10-swapped-during-cleanup", ex.sends == 1 && ex.disconnects == 0 && ex.other == 0);
                 }
             } finally {
                 DanpungExistingAp.detach(ex.mService);
@@ -2115,7 +2280,54 @@ public final class WirelessSwitchRegressionTest {
         ApFixture.reset();
     }
 
+    static void recheckQueuedPhone() throws Exception {
+        StringBuilder stale=new StringBuilder();
+        for (SwitchCore.Peer next : new SwitchCore.Peer[]{AA1,CP2}) {
+            for(int action=0;action<=5;action++) {
+                MatrixCase c=new MatrixCase();
+                final FakeSwitchEnv e=c.e;
+                try {
+                    c.open(Radio.values()[0],CP1,null);
+                    check("terminal tap is not a reselect",!c.tap(next));
+                    Message copy=c.retry(CP1,next,"terminal");
+                    c.ap.now=e.now+=SwitchCore.RETRY_DELAY_MS;
+                    final int change=action;
+                    Runnable switchPhone=new Runnable() {public void run() {
+                        if(change==1||change==4)e.user=1;
+                        if(change==2||change==5)e.lookupPeer=AA2;
+                        if(change==3)e.requested=AA2;
+                    }};
+                    if(action<4)e.onPaired=switchPhone; else e.onStopRead=switchPhone;
+                    boolean delivered=DanpungPendingSwitch.beforeMessage(e.handler,copy);
+                    check("terminal reentry reached", e.onPaired==null && e.onStopRead==null);
+                    if(delivered!=(action==0) || DanpungPendingSwitch.beforeMessage(e.handler,copy))
+                        stale.append(next.type).append('/').append(action).append(' ');
+                } finally { c.close(null); }
+            }
+        }
+        check("terminal stale delivery "+stale,stale.length()==0);
+    }
+
     static void testPhoneProjectionSwitch() throws Exception {
+        recheckQueuedPhone();
+        for (int i=0;i<5;i++) {
+            final int change=i;
+            final FakeSwitchEnv phone=new FakeSwitchEnv();
+            SwitchFixture.useRuntime(phone);
+            SwitchFixture.useProbe(phone);
+            phone.holdersMask=1;phone.wiredCpFlag=1;
+            DanpungPendingSwitch.selectionStart(phone.service);
+            DanpungPendingSwitch.selected(phone.service,AA1,AA1.address);
+            phone.onWired=new Runnable() {public void run() {
+                if(change==1)phone.user=1;
+                if(change==2)phone.paired=false;
+                if(change==3)phone.lookupPeer=AA2;
+                if(change==4)phone.now+=60000;
+            }};
+            DanpungPendingSwitch.busy(phone.service,AA1.address,AA1.serial);
+            check("wired CP stop must still own the live selection "+change,
+                    phone.onWired==null && phone.endCalls==(i==0?1:0));
+        }
         // #38: HolderTable epoch-bound cooldown.
         HolderTable ht = new HolderTable();
         ht.report(CP1, 3, 1000L);
@@ -2203,6 +2415,48 @@ public final class WirelessSwitchRegressionTest {
             check("sw44-unrelated-stock-allowed-" + ev, DanpungPendingSwitch.beforeMessage(env.handler, unrelated));
         }
 
+        // Stop copies can outlive the bounded ticket list. The projection
+        // handler must never reinterpret a cancelled copy as a fresh tap.
+        env = new FakeSwitchEnv();
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
+        env.cpStopping = true;
+        Message oldest = null;
+        for (int i = 0; i < 10; i++) {
+            DanpungPendingSwitch.selectionStart(env.service);
+            Message m = Message.obtain(); m.what = 0; m.obj = AA1.messageText();
+            check("defer-queued-" + i, !DanpungPendingSwitch.beforeMessage(env.handler, m));
+            Message copy = env.popLast();
+            if (i == 0) oldest = copy;
+        }
+        env.cpStopping = false;
+        check("evicted-stop-copy-must-not-reopen-the-first-phone",
+                !DanpungPendingSwitch.beforeMessage(env.handler, oldest));
+        Message normal = Message.obtain(); normal.obj = oldest.obj;
+        check("eviction-keeps-an-unmarked-stock-message", DanpungPendingSwitch.beforeMessage(env.handler, normal));
+        for (int changed = 0; changed < 2; changed++) {
+            env.cpStopping = true;
+            Message m = Message.obtain(); m.what = 0; m.arg1 = 23; m.arg2 = 71; m.obj = AA1.messageText();
+            check("oem-args-queued", !DanpungPendingSwitch.beforeMessage(env.handler, m));
+            Message copy = env.popLast(), delivered = Message.obtain();
+            delivered.obj = copy.obj; delivered.arg1 = copy.arg1; delivered.arg2 = copy.arg2;
+            if (changed == 1) DanpungPendingSwitch.selectionStart(env.service);
+            env.cpStopping = false;
+            check("oem-args-copied-delivery-" + changed,
+                    DanpungPendingSwitch.beforeMessage(env.handler, delivered) == (changed == 0));
+            if (changed == 0) check("restore-both-oem-args", delivered.arg1 == 23 && delivered.arg2 == 71);
+            Message repeat = Message.obtain();
+            repeat.obj = copy.obj; repeat.arg1 = copy.arg1; repeat.arg2 = copy.arg2;
+            check("deferred-copy-must-be-single-use", !DanpungPendingSwitch.beforeMessage(env.handler, repeat));
+        }
+
+        env.queue.clear();
+        env.reselectOnStop = true;
+        env.cpStopping = true;
+        Message changedInside = Message.obtain(); changedInside.obj = AA1.messageText();
+        check("reentrant-selection-does-not-retag-old-go", !DanpungPendingSwitch.beforeMessage(env.handler, changedInside)
+                && env.queue.isEmpty());
+
         // #52: Real V039 tap order (c() queues what=4 BEFORE g() calls selectionStart() + selected()):
         // A's late final status does NOT cancel B's what=4; B's own final status cancels B's what=4!
         env = new FakeSwitchEnv();
@@ -2216,6 +2470,108 @@ public final class WirelessSwitchRegressionTest {
         check("sw52-foreign-A-blocked-from-cancelling-B", !DanpungPendingSwitch.allowFinalTimeoutCancel(env.service, AA1.address, 2));
         check("sw52-B-own-final-cancels-B", DanpungPendingSwitch.allowFinalTimeoutCancel(env.service, AA2.address, 2));
 
+        // A stale status can carry the same BT address under another user.
+        // Its status must not drop the current user's timeout ownership.
+        env = new FakeSwitchEnv();
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
+        t4 = Message.obtain(); t4.what = 4; t4.obj = AA2.address;
+        DanpungPendingSwitch.queued(env.service, t4);
+        DanpungPendingSwitch.selectionStart(env.service);
+        DanpungPendingSwitch.selected(env.service, AA2, AA2.address);
+        DanpungPendingSwitch.status(env.callback, new SwitchCore.Peer(AA2.address,"aa2",2,1,1), 3);
+        check("sw52-stale-user-same-address-keeps-original-timer",
+                !DanpungPendingSwitch.allowFinalTimeoutCancel(env.service, AA1.address, 2));
+        env.throwOnUser = true;
+        check("sw52-failed-user-lookup-keeps-known-timer",
+                !DanpungPendingSwitch.allowFinalTimeoutCancel(env.service, AA2.address, 2));
+        env.throwOnUser = false;
+        check("sw52-after-lookup-failed-foreign-user-still-cannot-finish",
+                !DanpungPendingSwitch.allowFinalTimeoutCancel(env.service, AA1.address, 2));
+        check("sw52-original-user-can-still-complete",
+                DanpungPendingSwitch.allowFinalTimeoutCancel(env.service, AA2.address, 2));
+
+        // A selection may queue the same String instance more than once.
+        // Its address cannot identify the actual 65-second timer.
+        final FakeSwitchEnv repeated = new FakeSwitchEnv();
+        SwitchFixture.useRuntime(repeated);
+        SwitchFixture.useProbe(repeated);
+        final Message firstTimer = Message.obtain(), secondTimer = Message.obtain();
+        firstTimer.what = secondTimer.what = 4;
+        firstTimer.obj = secondTimer.obj = AA2.address;
+        DanpungPendingSwitch.queued(repeated.service, firstTimer);
+        repeated.onUser = new Runnable() { public void run() {
+            DanpungPendingSwitch.queued(repeated.service, secondTimer);
+        }};
+        check("sw52-reentrant-same-address-final-cannot-cancel-new-timer",
+                !DanpungPendingSwitch.allowFinalTimeoutCancel(repeated.service, AA2.address, 2));
+        check("sw52-discard-same-address-prior-message",
+                !DanpungPendingSwitch.beforeMessage(repeated.handler, firstTimer));
+        check("sw52-keep-same-address-live-message",
+                DanpungPendingSwitch.beforeMessage(repeated.handler, secondTimer));
+        Message[] burst = new Message[5];
+        for (int i=0;i<burst.length;i++) {
+            Message m = burst[i] = Message.obtain(); m.what = 4; m.obj = new String(AA1.address);
+            DanpungPendingSwitch.queued(repeated.service, m);
+        }
+        for (int i=0;i<burst.length;i++) {
+            check("sw52-burst-timeout-" + i,
+                    DanpungPendingSwitch.beforeMessage(repeated.handler,burst[i]) == (i==burst.length-1));
+        }
+        Message unseen = Message.obtain(); unseen.what = 4; unseen.obj = new String(AA2.address);
+        check("sw52-unobserved-stock-timeout", DanpungPendingSwitch.beforeMessage(repeated.handler,unseen));
+        DanpungPendingSwitch.queued(repeated.service,firstTimer);
+        check("sw52-recycled-message-can-own-a-new-timer",
+                DanpungPendingSwitch.beforeMessage(repeated.handler, firstTimer));
+
+        // A real what=4 carries the projection type in arg1. A delayed CP
+        // terminal callback must not delete AA's timeout for the same peer.
+        env = new FakeSwitchEnv();
+        SwitchFixture.useRuntime(env);
+        SwitchFixture.useProbe(env);
+        t4 = Message.obtain(); t4.what = 4; t4.arg1 = 2; t4.obj = AA2.address;
+        DanpungPendingSwitch.queued(env.service,t4);
+        DanpungPendingSwitch.selectionStart(env.service);
+        DanpungPendingSwitch.selected(env.service,AA2,AA2.address);
+        check("sw52-cross-protocol-final", !DanpungPendingSwitch.allowFinalTimeoutCancel(env.service,AA2.address,1));
+        check("sw52-own-protocol-final", DanpungPendingSwitch.allowFinalTimeoutCancel(env.service,AA2.address,2));
+
+        DanpungPendingSwitch.queued(env.service,t4);
+        DanpungPendingSwitch.status(env.callback,new SwitchCore.Peer(AA2.address,"cp",1,1,0),3);
+        check("sw52-cross-protocol-status", !DanpungPendingSwitch.allowFinalTimeoutCancel(env.service,AA1.address,2));
+        check("sw52-own-protocol-status", DanpungPendingSwitch.allowFinalTimeoutCancel(env.service,AA2.address,2));
+
+        // Failed IUserService read at enqueue must not turn a known device's
+        // timer into an all-profile wildcard until the tap identifies the user.
+        env.throwOnUser = true;
+        DanpungPendingSwitch.queued(env.service,t4);
+        env.throwOnUser = false;
+        env.user = 1;
+        check("sw52-missing-registration-user", !DanpungPendingSwitch.allowFinalTimeoutCancel(env.service,AA2.address,2));
+        env.user = 0;
+        DanpungPendingSwitch.selectionStart(env.service);
+        DanpungPendingSwitch.selected(env.service,AA2,AA2.address);
+        check("sw52-identified-by-matching-tap", DanpungPendingSwitch.allowFinalTimeoutCancel(env.service,AA2.address,2));
+
+        DanpungPendingSwitch.queued(env.service,t4);
+        int revision=DanpungPendingSwitch.timeoutRevision();
+        check("sw52-no-cp-completion-for-aa", !DanpungPendingSwitch.allowConnectedTimeoutCancel(env.service,
+                new SwitchCore.Peer(AA2.address,"cp",1,1,0),revision));
+        check("sw52-no-wired-completion", !DanpungPendingSwitch.allowConnectedTimeoutCancel(env.service,
+                new SwitchCore.Peer(AA2.address,"aa",2,0,0),revision));
+        check("sw52-no-other-profile", !DanpungPendingSwitch.allowConnectedTimeoutCancel(env.service,
+                new SwitchCore.Peer(AA2.address,"aa",2,1,1),revision));
+        check("sw52-no-other-device", !DanpungPendingSwitch.allowConnectedTimeoutCancel(env.service,AA1,revision));
+        DanpungPendingSwitch.queued(env.service,t4);
+        check("sw52-same-phone-requeued-during-connected",
+                !DanpungPendingSwitch.allowConnectedTimeoutCancel(env.service,AA2,revision));
+        int current=DanpungPendingSwitch.timeoutRevision();
+        DanpungPendingSwitch.status(env.callback,AA2,3);
+        check("sw52-confirmed-still-awaiting-oem",
+                !DanpungPendingSwitch.allowFinalTimeoutCancel(env.service,AA1.address,2));
+        check("sw52-correct-connection-finishes",
+                DanpungPendingSwitch.allowConnectedTimeoutCancel(env.service,AA2,current));
+        check("sw52-no-owned-timer-stock", DanpungPendingSwitch.allowFinalTimeoutCancel(env.service,AA1.address,2));
         // #54: apWaitSet / apWaitConsume freshness across valid, selectionStart, resetAll, targetRemoved, user switch.
         env = new FakeSwitchEnv();
         SwitchFixture.useRuntime(env);
@@ -2256,6 +2612,43 @@ public final class WirelessSwitchRegressionTest {
         DanpungPendingSwitch.selected(env.service, AA1, AA1.address);
         DanpungPendingSwitch.busy(env.service, AA1.address, AA1.serial);
         check("sw53-confirmed-bitclear-stales-holder", env.endCalls == 1);
+
+        // Handler cancellation can race a profile, selection, holder or timeout change.
+        // Never issue an old screen launch or erase a replacement timer in the callback.
+        String stale="";
+        for (final SwitchCore.Peer selected:new SwitchCore.Peer[]{AA1,CP1}) {
+            for (final int action:new int[]{0,1,2,3,4,5,6}) {
+                final FakeSwitchEnv tap=new FakeSwitchEnv();
+                SwitchFixture.useRuntime(tap); SwitchFixture.useProbe(tap);
+                tap.holdersMask=selected.type;
+                tap.records.put(selected.address,new int[]{3,1});
+                DanpungPendingSwitch.status(tap.callback,selected,3);
+                if (selected==AA1) { tap.current=AA1; tap.currentStatus=3; }
+                DanpungPendingSwitch.selectionStart(tap.service);
+                tap.duringDrop=new Runnable() { public void run() {
+                    if (action==1) tap.user=1;
+                    if (action==2) DanpungPendingSwitch.selectionStart(tap.service);
+                    if (action==3) {
+                        tap.holdersMask=0;
+                        DanpungPendingSwitch.status(tap.callback,selected,4);
+                    }
+                    if (action==4) {
+                        Message timer=Message.obtain();timer.what=4;timer.obj=new String(selected.address);
+                        DanpungPendingSwitch.queued(tap.service,timer);
+                    }
+                    if (action==5) DanpungPendingSwitch.resetAll(tap.service);
+                    if (action==6) DanpungPendingSwitch.destroyed(tap.service);
+                }};
+                tap.hasTimer4=true;
+                boolean handled=DanpungPendingSwitch.selected(tap.service,selected,selected.address);
+                int count=tap.aaShows+tap.cpShows;
+                if (!handled || tap.hasTimer4) stale+=" resumed-after-removal:"+selected.type+"/"+action;
+                if (tap.duringDrop!=null || count!=(action==0?1:0)) stale+=" "+selected.type+"/"+action+"="+count;
+                if (action==4 && DanpungPendingSwitch.allowFinalTimeoutCancel(tap.service,AA2.address,2))
+                    stale+=" lost:"+selected.type;
+            }
+        }
+        check("live tap staleness"+stale,stale.isEmpty());
 
         // #58 & #59: Sole AA in slot & sole CP with empty slot open screen 1x with 0 self-termination;
         // connectionTimedOut never wipes live HolderTable entry.
@@ -2314,6 +2707,31 @@ public final class WirelessSwitchRegressionTest {
         check("sw61-still-queued-after-wrong-phone", env.queue.size() == 1);
         DanpungPendingSwitch.connectDelegated(env.service, 2, AA1.address, AA1.serial, 1);
         check("sw61-consumed-after-matching-delegation", env.queue.isEmpty());
+
+        // A retry can observe an old user/peer at entry and a different one after the pairing lookup.
+        String retried="";
+        for (final int action:new int[]{0,1,2,3,4,5}) {
+            final FakeSwitchEnv phone=new FakeSwitchEnv();
+            SwitchFixture.useRuntime(phone); SwitchFixture.useProbe(phone);
+            phone.now=0; phone.current=CP1; phone.currentStatus=3; phone.requested=AA1;
+            DanpungPendingSwitch.selectionStart(phone.service);
+            DanpungPendingSwitch.selected(phone.service,AA1,AA1.address);
+            DanpungPendingSwitch.sppRequest(phone.service,AA1.address,0);
+            Message retry=phone.popLast();
+            phone.now=3500L;
+            phone.onPaired=new Runnable() { public void run() {
+                if (action==1) phone.user=1;
+                if (action==2) phone.lookupPeer=AA2;
+                if (action==3) phone.requested=AA2;
+                if (action==4) DanpungPendingSwitch.selectionStart(phone.service);
+                if (action==5) phone.now=12001L;
+            }};
+            DanpungPendingSwitch.beforeMessage(phone.handler,retry);
+            if (phone.onPaired!=null || phone.sppCalls!=(action==0?1:0)
+                    || phone.queue.size()!=(action==0?1:0))
+                retried+=" "+action+"="+phone.sppCalls+"/"+phone.queue.size();
+        }
+        check("SPP retry after pairing changes (calls/queued)"+retried,retried.isEmpty());
 
         // #7, #18, #37, #51, #53 + obs A: SPP retry checks.
         env = new FakeSwitchEnv();

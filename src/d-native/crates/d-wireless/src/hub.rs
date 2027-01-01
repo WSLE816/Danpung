@@ -4,7 +4,7 @@
 use d_common::hub::{boot_ms, send_snapshot, Event, Grant};
 
 #[cfg(target_os = "android")]
-fn property(key: &core::ffi::CStr, dst: &mut [u8; 128]) -> usize {
+pub(super) fn property(key: &core::ffi::CStr, dst: &mut [u8; 128]) -> usize {
     extern "C" {
         fn __system_property_get(key: *const core::ffi::c_char, dst: *mut u8) -> i32;
     }
@@ -14,7 +14,7 @@ fn property(key: &core::ffi::CStr, dst: &mut [u8; 128]) -> usize {
 
 // Only host tests opt into a filesystem-backed stand-in for KitKat's property area.
 #[cfg(not(target_os = "android"))]
-fn property(key: &core::ffi::CStr, dst: &mut [u8; 128]) -> usize {
+pub(super) fn property(key: &core::ffi::CStr, dst: &mut [u8; 128]) -> usize {
     let Some(root) = std::env::var_os("DANPUNG_HUB_HOST_MOCK") else {
         return 0;
     };

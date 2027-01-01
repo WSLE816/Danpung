@@ -25,7 +25,7 @@ import refresh_pins as refresh  # noqa: E402
 NEEV, NEEV040 = (f"profiles/{fmt.OFFICIAL_PROFILES[key]}" for key in ("neev", "neev040"))
 PACK_FILES = [name.format(app) for app in fmt.PORTER_APPS
               for name in ("fp/{}.zip", "fp/{}.ids", "delta/{}.delta", "ref/{}.res")]
-JARS = ("dp-manager/DClimateBinder.jar", "dp-manager/DTbtBinder.jar", "dp-manager/pattern.jar", "dp-usbwifi/provider.jar")
+JARS = ("dp-manager/DClimateBinder.jar", "dp-manager/DEvBinder.jar", "dp-manager/DTbtBinder.jar", "dp-manager/pattern.jar", "dp-usbwifi/provider.jar")
 PRODUCTS = ("bin/DCore", "libDAA.so")
 LANES = ("HKMC_GPM", "HKMC_DiPO", "HKMC_Navi_ExSL", "Iap2ServerApp")
 OLD = "0" * 64
@@ -153,6 +153,14 @@ class RefreshTest(unittest.TestCase):
     def chain(self, signed=None):
         """package를 뺀 모든 단계를 마친 폴더와 그 영수증의 stages."""
         self.targets += 1
+        # A WSL wall-clock correction can leave this freshly created fixture
+        # ahead of the guest clock. Wait BEFORE assembly, never move its start
+        # past a later edit or relax refresh.write's source-change check.
+        deadline = time.monotonic() + 8
+        while refresh.edited_since(self.repo, time.time()):
+            if time.monotonic() >= deadline:
+                self.fail("fixture timestamps are still ahead of the build clock")
+            time.sleep(0.05)
         self.since = time.time()  # rebuild.py가 단계를 시작한 시각
         chain = self.base / f"chain{self.targets}"
         stages = {name: {"pass": True} for name in refresh.rebuild.STAGES if name != "package"}

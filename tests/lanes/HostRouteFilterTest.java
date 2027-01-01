@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
+import kr.danpung.test.RuntimeFixture;
+
 import android.os.Handler;
 import android.os.SystemClock;
 import android.os.SystemProperties;
@@ -29,19 +31,26 @@ public final class HostRouteFilterTest {
             DanpungNavBridge.released(this);
         }
         boolean fail;
+        Runnable onDeliveredTurn;
+        int distances;
         /** The HUD list hook of the patched GPM: right after the main, only for a changed arrow. */
         boolean lists;
         /** The name of the field that our GPM rules add. The bridge finds it by reflection. */
         private int mHudType = -1;
         public void onNextTurn(String road, int hand, int kind, int angle, int number) {
             if (!DanpungNavBridge.in(this, road, hand, kind, angle, number)
-                    || !DanpungTurn.in(this, road, hand, kind, angle, number)) return;
+                    || !DanpungTurn.onGpmTurn(this, road, hand, kind, angle, number)) return;
             if (kind < 0x20) {
                 event = kind;
                 side = hand;
+                if(onDeliveredTurn!=null){
+                    Runnable call=onDeliveredTurn;onDeliveredTurn=null;
+                    call.run();
+                }
             }
         }
         public void onNextTurnDistance(int value, int b, int unit) {
+            distances++;
             if (!DanpungNavBridge.distance(this, value, b, unit)
                     || !DanpungTurn.dist(this, value, b, unit) || !DanpungNavBridge.allowMain(this)) return;
             if (!fail) {
@@ -668,7 +677,7 @@ public final class HostRouteFilterTest {
                 check(DanpungNavBridge.nextIcon(m, expected) == 0, "no prior fork from mHudNext");
                 DanpungResend.f2Aa(new byte[]{(byte) 242, 1, 67, 0, 0});
                 DanpungNavBridge.unconfirmed(m);
-                check(DanpungResend.recordedForTest(0, 1) == 0, "unconfirmed drops HUD cache");
+                check(RuntimeFixture.recorded(0, 1) == 0, "unconfirmed drops HUD cache");
             }
             Manager m = right(p, 1000);
             DanpungResend.f2Aa(new byte[]{(byte) 242, 1, 67, 0, 0});
@@ -709,7 +718,7 @@ public final class HostRouteFilterTest {
         for (String p : new String[]{"", P1, P2}) {
             Manager m = halfState(p, 8);
             check(DanpungResend.tick(SystemClock.T), "refresh goes on");
-            check(DanpungResend.recordedForTest(0, REFRESH) == 5 && m.mClusterService.ahead.isEmpty(),
+            check(RuntimeFixture.recorded(0, REFRESH) == 5 && m.mClusterService.ahead.isEmpty(),
                     "list kept, nothing sent while the state is open");
             m.onNextTurn("", 2, 4, -1, -1);
             endState(m, 8);
@@ -721,44 +730,44 @@ public final class HostRouteFilterTest {
             check(m.mClusterService.ahead.size() == 2, "regular cadence");
 
             m = halfState(p, 7);
-            check(DanpungResend.recordedForTest(0, REFRESH) == 0, "a new step clears the old arrow at once");
+            check(RuntimeFixture.recorded(0, REFRESH) == 0, "a new step clears the old arrow at once");
             m = halfState(p, 8);
             endState(m, 8);
-            check(!DanpungResend.tick(SystemClock.T) && DanpungResend.recordedForTest(0, REFRESH) == 0,
+            check(!DanpungResend.tick(SystemClock.T) && RuntimeFixture.recorded(0, REFRESH) == 0,
                     "no turn callback for the state");
             m = halfState(p, 8);
             HostCpStandardTest.FakeCluster same = m.mClusterService;
             m.mClusterService = null; // the clear at END fails, so the main still counts as owned
             endState(m, 8);
             m.mClusterService = same;
-            check(!DanpungResend.tick(SystemClock.T) && DanpungResend.recordedForTest(0, REFRESH) == 0
+            check(!DanpungResend.tick(SystemClock.T) && RuntimeFixture.recorded(0, REFRESH) == 0
                     && same.ahead.isEmpty(), "failed clear");
             for (int status : new int[]{2, 3}) {
                 m = halfState(p, 8);
                 DanpungNavBridge.navStatus(status);
                 DanpungResend.tick(SystemClock.T);
-                check(DanpungResend.recordedForTest(0, REFRESH) == 0, "guidance end or new route " + status);
+                check(RuntimeFixture.recorded(0, REFRESH) == 0, "guidance end or new route " + status);
             }
             for (HostCpStandardTest.FakeCluster other : new HostCpStandardTest.FakeCluster[]{
                     null, new HostCpStandardTest.FakeCluster()}) {
                 m = halfState(p, 8);
                 m.mClusterService = other;
-                check(!DanpungResend.tick(SystemClock.T) && DanpungResend.recordedForTest(0, REFRESH) == 0
+                check(!DanpungResend.tick(SystemClock.T) && RuntimeFixture.recorded(0, REFRESH) == 0
                         && (other == null || other.ahead.isEmpty()), "changed cluster object");
             }
             m = halfState(p, 8);
             DanpungGuide.AA.cluster = null;
             DanpungResend.f2Aa(new byte[]{(byte) 242, 1, 67, 0, 0});
             m.mClusterService = null;
-            check(!DanpungResend.tick(SystemClock.T) && DanpungResend.recordedForTest(0, REFRESH) == 0,
+            check(!DanpungResend.tick(SystemClock.T) && RuntimeFixture.recorded(0, REFRESH) == 0,
                     "list without a cluster");
             m = halfState(p, 8);
             DanpungNavBridge.invalidate(m);
-            check(!DanpungResend.tick(SystemClock.T) && DanpungResend.recordedForTest(0, REFRESH) == 0, "rejected data");
+            check(!DanpungResend.tick(SystemClock.T) && RuntimeFixture.recorded(0, REFRESH) == 0, "rejected data");
             m = halfState(p, 8);
             DanpungAaLink.dropMain();
             DanpungResend.tick(SystemClock.T);
-            check(DanpungResend.recordedForTest(0, REFRESH) == 0, "dropped main");
+            check(RuntimeFixture.recorded(0, REFRESH) == 0, "dropped main");
             // The phone stops in the middle of a state: nothing is sent and the list goes with the old display.
             m = halfState(p, 8);
             for (int ms = 3000; ms <= 25000; ms += 1000) {
@@ -766,7 +775,7 @@ public final class HostRouteFilterTest {
                 if (ms % 5000 == 0) DanpungNavBridge.beat(SystemClock.T);
                 DanpungResend.tick(SystemClock.T);
             }
-            check(m.mClusterService.ahead.isEmpty() && DanpungResend.recordedForTest(0, REFRESH) == 0, "unfinished state");
+            check(m.mClusterService.ahead.isEmpty() && RuntimeFixture.recorded(0, REFRESH) == 0, "unfinished state");
         }
     }
 
@@ -1000,7 +1009,7 @@ public final class HostRouteFilterTest {
     // No real MICOM service exists on the host. Only the samples supplied by
     // each test may affect the stop clock, including failed reads.
     static void useSyntheticSpeed() throws Exception {
-        DanpungStandard.resetSpeed();
+        RuntimeFixture.resetSpeed();
         java.lang.reflect.Field running = DanpungStandard.class.getDeclaredField("samplerRunning");
         running.setAccessible(true);
         running.setBoolean(null, true);
@@ -1022,12 +1031,12 @@ public final class HostRouteFilterTest {
         DanpungNavBridge.released(m);
         android.content.Intent request = app.broadcasts.get(app.broadcasts.size() - 1);
         java.util.ArrayList<float[]> frames = m.mClusterService.tbt;
-        DanpungStockCluster.resetForTest();
+        StockPlayback.reset();
         java.util.ArrayList<Object[]> replay = new java.util.ArrayList<Object[]>();
-        DanpungStockCluster.replayForTest = replay;
+        StockPlayback.replay = replay;
         try {
-            DanpungStockCluster.data(HostRouteFilterTest.class, false, 0, new int[]{13,0,0,0,0,0,0,0}, null, null, null);
-            DanpungStockCluster.data(HostRouteFilterTest.class, false, 2, new int[]{1}, null, null, null);
+            DanpungStockCluster.data(StockPlayback.class, false, 0, new int[]{13,0,0,0,0,0,0,0}, null, null, null);
+            DanpungStockCluster.data(StockPlayback.class, false, 2, new int[]{1}, null, null, null);
             if (scenario == 1 || scenario == 3 || scenario == 5) useSyntheticSpeed();
             DanpungStockArrival.receive(request, m.mClusterService);
             if (scenario == 4) check(frames.get(0)[0] == 3, "confirmed zero metres even at rest");
@@ -1073,8 +1082,8 @@ public final class HostRouteFilterTest {
                 check(frames.size() == updates + (arrival ? 3 : 2), "no late resurrection");
             }
         } finally {
-            DanpungStockCluster.replayForTest = null;
-            DanpungStockCluster.resetForTest();
+            StockPlayback.replay = null;
+            StockPlayback.reset();
             DanpungStockArrival.cancel();
             DanpungArrival.cancel();
         }
@@ -1511,7 +1520,7 @@ public final class HostRouteFilterTest {
                 .putExtra("v", 1).putExtra("side", 1).putExtra("gen", 0).putExtra("seq", sequence)
                 .putExtra("sent", now).putExtra("epoch", START).putExtra("at", now).putExtra("state", state);
         ((DanpungTunnel) receiver.get(null)).onReceive(null, event);
-        check(DanpungTunnel.state(now) == state, "tunnel relay");
+        check(DanpungTunnel.projectionState(now) == state, "tunnel relay");
     }
 
     /** A missing module disables the filter. The GPM callback must still reach base guidance. */
@@ -1535,13 +1544,179 @@ public final class HostRouteFilterTest {
         System.out.println("HostRouteFilterTest missing DAA checks=" + checks);
     }
 
+    private static void interruptedDelivery() {
+        StringBuilder bad=new StringBuilder();
+        for (String policy:new String[]{P1,P2}) for(int i=0;i<5;i++) {
+            final int change=i;
+            final Manager m=right(policy,1000);
+            time(1000);m.turn(2,3,2);m.pos(300);
+            m.assertRight(1000);
+            final int before=m.distances;
+            m.onDeliveredTurn=new Runnable(){public void run(){
+                if(change==1)DanpungMainOwner.sent(2);
+                if(change==2)DanpungNavBridge.navStatus(2);
+                if(change==3)DanpungNavBridge.navStatus(3);
+                if(change==4)DanpungNavBridge.destroying(m);
+            }};
+            due(13000);
+            if(m.onDeliveredTurn!=null||m.distances!=before+(i==0?1:0)||m.sent!=(i==0?2:1)
+                    ||i==1&&!DanpungMainOwner.ownsActive(2))
+                bad.append(" c").append(i).append(" distances=").append(m.distances-before)
+                        .append(" sent=").append(m.sent).append(" cp=").append(DanpungMainOwner.ownsActive(2));
+        }
+        check(bad.length()==0,"retired turn delivered a distance:"+bad);
+    }
+
+    private static void interruptedInvalidation() {
+        StringBuilder bad = new StringBuilder();
+        for (String policy : new String[]{"",P1,P2}) for (final int test : new int[]{0,1,2,3}) {
+            final Manager m = right(policy, 1000);
+            m.mClusterService.duringMain = new Runnable() {
+                public void run() {
+                    if ((test & 2) != 0) time(1100);
+                    m.turn(8, 2, 4);
+                    m.pos(999);
+                }
+            };
+            if ((test & 1) == 0) DanpungNavBridge.invalidate(m);
+            else DanpungNavBridge.stopped(m, 1);
+            boolean kept = DanpungNavBridge.mainKept();
+            DanpungNav.Snapshot retained = DanpungNav.snapshot(m, DanpungGuide.now());
+            boolean fresh = retained != null && retained.fresh && retained.currentDistance == 999;
+            if (!kept || !fresh || m.mClusterService.duringMain != null || m.sent != 2)
+                bad.append(" test=").append(test).append(" sent=").append(m.sent).append(" kept=").append(kept).append(" fresh=").append(fresh);
+        }
+        check(bad.length() == 0, "old invalidation erased new navigation" + bad);
+    }
+    private static void interruptedClear() {
+        StringBuilder bad=new StringBuilder();
+        for(String p:new String[]{"",P1,P2})for (int i=0;i<=3;i++) {
+            final int role=i;
+            final Manager m=right(p,1000);
+            final String[] newer={null};
+            m.mClusterService.duringMain=new Runnable(){public void run(){
+                if(role==3) {
+                    m.turn(8,2,4);m.pos(999);
+                } else if(role!=0) DanpungMainOwner.sent(role);
+                if(role!=0)newer[0]=DanpungMainOwner.activeToken(role==3?1:role);
+            }};
+            DanpungNavBridge.dropMain();
+            if(m.mClusterService.duringMain!=null||m.mClusterService.tbt.size()!=1||
+                    (role==0?!DanpungMainOwner.ownsClear(1):newer[0]==null
+                    ||!newer[0].equals(SystemProperties.get(DanpungMainOwner.KEY,""))
+                    ||role==3&&!DanpungNavBridge.mainKept()))
+                bad.append(" role=").append(role).append(" new=").append(newer[0]!=null)
+                    .append(" cleared=").append(DanpungMainOwner.ownsClear(1));
+        }
+        check(bad.length()==0,"old clear took new write:"+bad);
+    }
+
+    private static void fencedDelivery() throws Exception {
+        StringBuilder bad=new StringBuilder();
+        App context=new App();
+        java.lang.reflect.Field app=DanpungTrapBar.class.getDeclaredField("application");
+        app.setAccessible(true);
+        Object previous=app.get(null);
+        app.set(null,context);
+        try {
+            for(int i=0;i<6;i++) for(int r=1;r<=2;r++){
+                final int mode=i,role=r;
+                arrivalManager(P1);
+                if(r==1)DanpungMainOwner.sent(1);
+                else DanpungMainOwner.cleared(2);
+                String token=SystemProperties.get(DanpungMainOwner.KEY,"");
+                int n=context.broadcasts.size();
+                SystemProperties.afterArrival=new Runnable(){public void run(){
+                    if(mode==1)DanpungMainOwner.sent(3-role);
+                    if(mode==2)SystemProperties.set("sys.danpung.accstop","1");
+                    if(mode==3)SystemProperties.set("persist.danpung.arrival","0");
+                    if(mode==4)SystemProperties.set(DanpungMainOwner.ARRIVAL,"newer");
+                    if(mode==5)SystemProperties.set("sys.danpung.accgen","8420");
+                }};
+                boolean sent=DanpungMainOwner.publishArrival(r,DanpungMapTheme.generation(),20,20,112,0,token);
+                if(SystemProperties.afterArrival!=null || sent!=(i==0)||context.broadcasts.size()!=n+(i==0?1:0)
+                        ||!(i==0?token:i==4?"newer":"").equals(SystemProperties.get(DanpungMainOwner.ARRIVAL,"")))
+                    bad.append(" receipt").append(i).append('/').append(r).append(" sent=").append(sent);
+            }
+        }finally{SystemProperties.afterArrival=null;app.set(null,previous);}
+        byte[] row=new Wire().message(1,new Wire().integer(1,1).integer(2,1).bytes()).bytes();
+        for(String policy:new String[]{P1,P2})for(int i=0;i<3;i++){
+            final int mode=i;
+            final Manager m=right(policy,1000);
+            time(1000);m.input(state(step(2,"step2",row,row)),false,3,2,-1);m.pos(300);
+            m.assertRight(1000);
+            final int before=m.distances;
+            m.mClusterService.duringLane=new Runnable(){public void run(){
+                if(mode==1)DanpungMainOwner.sent(2);
+                if(mode==2)DanpungMainOwner.sent(1);
+            }};
+            due(13000);
+            if(m.mClusterService.duringLane!=null||m.distances!=before+(i==0?1:0)||m.event!=(i==0?2:4)
+                    ||i==1&&!DanpungMainOwner.ownsActive(2))
+                bad.append(" draw").append(i).append(" hook=").append(m.mClusterService.duringLane==null)
+                        .append(" ev=").append(m.event).append(" dist=").append(m.distances-before);
+        }
+        check(bad.length()==0,"obsolete notification or callback:"+bad);
+    }
+
+    private static void brokenTurnBridge() throws Exception {
+        java.lang.reflect.Field slot = DanpungAaLink.class.getDeclaredField("port");
+        slot.setAccessible(true);
+        final int[] calls = new int[1];
+        Object prior = DanpungAaLink.port();
+        Object missing = java.lang.reflect.Proxy.newProxyInstance(DanpungAaLink.Port.class.getClassLoader(),
+                new Class<?>[] { DanpungAaLink.Port.class }, new java.lang.reflect.InvocationHandler() {
+            public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args) {
+                calls[0]++;
+                throw new NoClassDefFoundError("receiver class no longer linked");
+            }
+        });
+        slot.set(null, missing);
+        try {
+            check(DanpungAaLink.turn(1, new int[0], 0, 0) == -1, "broken turn port rejects sample");
+            check(DanpungAaLink.turn(1, new int[0], 0, 0) == -1 && !DanpungAaLink.mainKept()
+                    && calls[0] == 1 && DanpungAaLink.port() == null, "broken turn port latched once");
+        } finally {
+            slot.set(null, prior);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length==1 && "--clear".equals(args[0])) {
+            useSyntheticSpeed();interruptedClear();
+            System.out.println("AA clear callback: 12 trials passed");return;
+        }
+        if (args.length==1 && "--fenced".equals(args[0])) {
+            useSyntheticSpeed();fencedDelivery();
+            System.out.println("AA and CP publication changes: 18 trials passed");return;
+        }
         if (args.length == 1 && "--no-native".equals(args[0])) {
             withoutNative();
             return;
         }
+        if (args.length == 1 && "--delivery".equals(args[0])) {
+            useSyntheticSpeed();interruptedDelivery();
+            System.out.println("AA delayed callbacks: 10 trials passed");return;
+        }
         if (args.length > 0) System.load(args[0]);
         useSyntheticSpeed();
+        interruptedDelivery();
+        fencedDelivery();
+        interruptedClear();
+        DanpungRoutePolicy row = DanpungRoutePolicy.decode(
+                "1.fedcba9876543210.1,8,40,1000,100,1500,12000,1,30,0,-120,80,1");
+        int[] filter = new int[28];
+        row.fill(filter);
+        check(row.trace == 0xfedcba && row.revision.equals("fedcba9876543210") && row.alternateFork
+                && row.paired && !row.confirm && row.minDelta == -120 && row.maxDelta == 80
+                && java.util.Arrays.equals(java.util.Arrays.copyOfRange(filter,17,28),
+                    new int[]{1,0,8,40,1000,100,1500,12000,1,30,1}), "decoded native policy");
+        DanpungRoutePolicy disabled = DanpungRoutePolicy.decode(null);
+        disabled.fill(filter);
+        check(disabled == DanpungRoutePolicy.OFF && disabled.trace == 0 && !disabled.alternateFork
+                && disabled.minDelta == -120 && disabled.maxDelta == 80
+                && java.util.Arrays.equals(java.util.Arrays.copyOfRange(filter,17,28),
+                    new int[]{0,0,8,40,1000,100,1500,12000,0,30,0}), "native defaults");
         Manager off = right("", 677);
         time(1000); off.turn(2, 3, 2); off.pos(348);
         check(off.event == 2 && off.meters == 348, "off uses base guidance");
@@ -1569,8 +1744,23 @@ public final class HostRouteFilterTest {
         arrivalAck(3, -1, false);
         arrivalAck(112, -2, false);
         arrival();
-        DanpungStandard.resetSpeed();
+        RuntimeFixture.resetSpeed();
         diagnostics();
+        interruptedInvalidation();
+        brokenTurnBridge();
+        RuntimeFixture.resetTurn();
+        DanpungTurn.noteEmitted(3, 2, 22);
+        int exit = DanpungTurn.hudIcon(66, 3, 2, 30);
+        check(exit == 81 || exit == 164, "live right exit uses its HUD variant");
+        DanpungTurn.tunnelMeters = 175;
+        DanpungTurn.reset("navstatus-3");
+        check(DanpungTurn.hudIcon(66, 3, 2, 30) == exit, "delayed drawing must keep the old symbol");
+        DanpungTurn.noteEmitted(3, 2, 6);
+        int ordinary = DanpungTurn.hudIcon(66, 3, 2, 30);
+        check(ordinary == 66, "retired right exit must not affect a later HUD icon, got " + ordinary);
+        int unknown = DanpungTurn.hudIcon(66, 3, 0, 30);
+        check(unknown == 66, "side zero is not an exit receipt, got " + unknown);
+        check(DanpungTurn.tunnelMeters == -1, "retired tunnel distance must be empty");
         System.out.println("HostRouteFilterTest checks=" + checks);
     }
 }

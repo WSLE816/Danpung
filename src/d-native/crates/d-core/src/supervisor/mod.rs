@@ -3,7 +3,7 @@ mod auxiliary;
 mod barrier;
 mod storage;
 pub(crate) use sample::scenario_snap;
-pub(crate) use storage::free_mib;
+pub(crate) use storage::{available_mib, free_mib};
 mod conn;
 mod pcm;
 pub(crate) use pcm::Xrun;
@@ -632,6 +632,8 @@ fn segment(
     }
     result
 }
+// Separate the daemon loop and argument parsing from applet dispatch on ARM.
+#[inline(never)]
 fn supervise(rt: &Runtime, owner: &Owner<'_>, pipe: bool) -> io::Result<End> {
     detail_mode(rt, false)?;
     if let Some(reason) = until_ready(rt, owner)? {
@@ -786,6 +788,7 @@ fn service(pipe: bool) -> io::Result<i32> {
         });
     }
 }
+#[inline(never)]
 pub(crate) fn run(args: &[String]) -> i32 {
     if args == ["--probe"] {
         return logger::probe();

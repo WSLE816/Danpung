@@ -41,7 +41,9 @@ LABELS = {"aa_play_sent", "aa_play_off", "aa_play_already", "aa_play_retry", "aa
 class AutoPlayRoundTripTest(LogRoundTrip):
     def test_every_outcome_reaches_usb_and_the_audio_timeline(self):
         rows = java_rows("AutoPlaySeed", SEED, [ROOT / "src/kr-lanes/DanpungAutoProjection.java",
-                                                ROOT / "tests/core/HostAutoProjectionTest.java"])
+                                                ROOT / "tests/core/HostAutoProjectionTest.java",
+                                                ROOT / "tests/lanes/HostNativeRunner.java",
+                                                ROOT / "tests/lanes/HostLaneLibrary.java", ROOT / "tests/lanes/RuntimeFixture.java"], lane_jni=True)
         rows = [row for row in rows if "aaplay" in row[2]]
         self.assertEqual([int(text.split(" res=")[1].split()[0]) for _, _, text in rows], RESULTS * 2)
         self.assertTrue(all(text.startswith("dp src=aa aaplay v=1 gen=") for _, _, text in rows[:9]), rows[0])

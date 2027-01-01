@@ -179,7 +179,8 @@ class Neev040(unittest.TestCase):
     def test_phone_layout_with_legacy_resume_and_v040_status(self):
         """A public dg()V can coexist with V040 BTCM, handler owner and status getters."""
         from common import ToolEnv, default_cache_dir
-        from tools.build import compile_java, jdk
+        from tools.build import compile_java, jdk, ensure_wireless_host
+        ensure_wireless_host()
         ev = reflection.CVEV_V040
         self.assertEqual(reflection.phone_member_names(ev), {
             "dg": "dg", "xy": "xz", "Gv": "Gw", "lN": "lN", "lO": "lO", "lP": "lP", "lQ": "lQ",
@@ -254,6 +255,8 @@ class Neev040(unittest.TestCase):
         env = os.environ
         if not all(env.get(k) for k in ("DANPUNG_CP_TEST_ARCHIVE", "DANPUNG_HISTORY_CHAIN_OUT", "DANPUNG_STOCK_DIR")):
             self.skipTest("Native ZIP, 대응 체인, 순정 PhoneProjection ODEX 필요")
+        from tools.build import ensure_wireless_host
+        ensure_wireless_host()
         from common import ToolEnv, default_cache_dir, baksmali_d
         from porter_stage import _smali_methods_by_class
         tools = ToolEnv(default_cache_dir())
@@ -286,7 +289,7 @@ class Neev040(unittest.TestCase):
             prefix + "DanpungPendingSwitch;": (
                 "<clinit>()V", "ppMatches(Ljava/lang/ClassLoader;I)Z",
                 "ppLayoutOf(Ljava/lang/ClassLoader;)I", "ppLayout(Ljava/lang/Object;)I",
-                "ppEvidence(Ljava/lang/ClassLoader;I)I", "ppReport(II)V",
+                "ppEvidence(Ljava/lang/ClassLoader;I)I", "ppReport(II)V", "ppPlan(Ljava/lang/ClassLoader;)I",
                 "boundReader([Ljava/lang/String;)Z", "ppMember([Ljava/lang/String;I)Ljava/lang/String;",
                 "ppInt(Ljava/lang/Object;Ljava/lang/String;)I",
                 "ppName(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;",

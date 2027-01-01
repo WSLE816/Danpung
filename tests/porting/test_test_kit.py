@@ -48,6 +48,22 @@ class KitFolder(unittest.TestCase):
 
 
 class KitCheckTests(KitFolder):
+    def test_linux_assembly_compiles_smali_but_qualification_only_unpacks(self):
+        self.using()
+        output, stubs = self.work / "second", self.work / "stubs"
+        with patch("tools.build.compile_smali") as compile_smali:
+            test_kit.build_second_smali(output, stubs)
+            compile_smali.assert_called_once_with(output, stubs)
+            compile_smali.reset_mock()
+            with self.assertRaisesRegex(SystemExit, "묶음이 없습니다"):
+                test_kit.second_smali(output, stubs)
+            with patch.object(test_kit, "take", return_value="packed") as take, \
+                    patch.object(test_kit, "unpack") as unpack:
+                test_kit.second_smali(output, stubs)
+                take.assert_called_once_with(test_kit.SECOND_SMALI)
+                unpack.assert_called_once_with("packed", output)
+            compile_smali.assert_not_called()
+
     @unittest.skipUnless(os.name == "posix", "POSIX executable permissions")
     def test_standalone_guest_firmware_is_executable_after_copy(self):
         source = self.work / "firmware-test"

@@ -16,16 +16,16 @@ public final class HostProjectionNightTest {
     static int why(int raw, int dim, int illum, int ui, int theme, int clock, int sensor) {
         return DanpungProjectionNight.reason(raw, dim, illum, ui, theme, clock, 1, sensor);
     }
-    static int auto(DanpungProjectionNight state, long now, String key, int raw, int illum) {
+    static int auto(DanpungProjectionNight.Session state, long now, String key, int raw, int illum) {
         return state.accept(state.begin(),now,key,16,0,illum,why(raw,0,illum,16,3,1,-1));
     }
     static void tunnel() {
-        DanpungProjectionNight aa = DanpungProjectionNight.AA, cp = DanpungProjectionNight.CP;
+        DanpungProjectionNight.Session aa = DanpungProjectionNight.Session.AA, cp = DanpungProjectionNight.Session.CP;
         SystemProperties.set("ro.build.product","NEEV.KOR.0000.V040.001.261103");
         SystemProperties.set("ro.mobis.targetdir","neev_kr");
         Intent night = new Intent(DanpungProjectionNight.MAP).putExtra(DanpungProjectionNight.STATUS, true);
         Intent day = new Intent(DanpungProjectionNight.MAP).putExtra(DanpungProjectionNight.STATUS, false);
-        for (DanpungProjectionNight state : new DanpungProjectionNight[] {aa, cp}) {
+        for (DanpungProjectionNight.Session state : new DanpungProjectionNight.Session[] {aa, cp}) {
             String key = DanpungProjectionNight.scope(state == aa ? 1 : 2);
             // A preceding day sample no longer turns every dark input into
             // a tunnel. A completed night map still overrides scheduled day.
@@ -60,7 +60,11 @@ public final class HostProjectionNightTest {
             long stale = state.begin();
             state.onReceive(null, night);
             check(auto(state,10,"next",1,0)==2);
-            state.accept(stale,9,key,16,0,1,0);
+            check(state.accept(stale,9,key,16,0,1,0) < 0);
+            long firstOrder = state.begin(), newest = state.begin();
+            check(state.accept(newest,10,"next",16,0,0,2) == 2);
+            check(state.accept(firstOrder,10,"next",32,2,1,0) < 0);
+            check(state.accept(newest,10,"next",32,2,1,0) < 0);
             check(auto(state,11,"next",1,0)==2);
         }
         String ak = DanpungProjectionNight.scope(1), ck = DanpungProjectionNight.scope(2);
@@ -70,7 +74,7 @@ public final class HostProjectionNightTest {
         check(auto(aa,7200020,ak,1,0)==6);
         long prior = aa.begin();
         DanpungProjectionNight.resetAa(null);
-        aa.accept(prior,7200021,ak,16,0,1,0);
+        check(aa.accept(prior,7200021,ak,16,0,1,0) < 0);
         check(auto(aa,7200022,ak,1,0)==2);
         cp.onReceive(null,night);
         check(auto(cp,50,ck,1,0)==6);
@@ -239,6 +243,15 @@ public final class HostProjectionNightTest {
         check(DanpungProjectionNight.testNight()==-1);
         SystemProperties.set("sys.danpung.accstop","0");
         check(DanpungProjectionNight.testNight()==0 && !DanpungProjectionNight.forAa(true));
+        check(DanpungProjectionNight.testDelay(2)==10000 && DanpungProjectionNight.testDelay(3)==1);
+        long start=SystemClock.T;
+        for (long age : new long[]{9999,10000,10001,1L<<32,(1L<<48)+5999,Long.MAX_VALUE-start}) {
+            SystemClock.T=start+age;
+            int timed=2+(int)((age/10000)&1);
+            check(DanpungProjectionNight.testNight()+2==timed);
+            check(DanpungProjectionNight.testDelay(timed)==10000-age%10000);
+        }
+        SystemClock.T=start;
         SystemClock.T += 9999L;
         check(DanpungProjectionNight.testNight()==0);
         SystemClock.T++;

@@ -7,7 +7,6 @@ import static kr.danpung.dnative.DCarPlayBridge.vehicle;
 import android.media.AudioManager;
 import java.io.File;
 import java.lang.reflect.Method;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,9 +27,6 @@ final class CpVehicleTelemetry {
     static final int UNSET = -1;
     private static final String HSCAN_CLASS = "com.hkmc.telematics.hscan.tm_interface.TM_HSCANAdapter";
     private static final String HSCAN_JAR = "/system/framework/com.hkmc.ext.hcan.jar";
-    private static final int[] SYSTEM_STREAMS = { 1, 11, 3 };
-    private static final int STREAM_MUSIC = 3;
-
     // TD-069: the level of the volume group that CarPlay music plays in. AudioManager ignores the
     // stream on these builds, takes the audio service's wider locks and reports 45 steps in a 75-step car.
     private static final Object[] MUSIC_LEVEL = { 4, 3 }, MUSIC_MAXIMUM = { 4, 7 };
@@ -38,13 +34,6 @@ final class CpVehicleTelemetry {
     // Steps of the last good regular sample. 0 after any failure, so a missing
     // service is asked again only by the next regular sample.
     private static volatile int musicSteps;
-
-    /** Telemetry characteristics removed from VehicleState.values whenever unmeasured. */
-    private static final Long[] TELEMETRY_IIDS = {
-            TELEMETRY_SUMMARY, FUEL_LEVEL, FUEL_RANGE_KM, FUEL_RANGE_MILES,
-            REMAINING_RANGE_KM, REMAINING_RANGE_MILES, SYSTEM_VOLUME, SYSTEM_MUTE, MEDIA_VOLUME };
-
-    private static final List<Long> VOLUMES = Arrays.asList(SYSTEM_VOLUME, SYSTEM_MUTE, MEDIA_VOLUME);
 
     interface Source {
         Readings read();
@@ -88,33 +77,20 @@ final class CpVehicleTelemetry {
 
     private CpVehicleTelemetry() { }
 
-    static void resetForTest() {
-        testSource = null;
-        musicSteps = 0;
-        synchronized (HSCAN_LOCK) {
-            cachedHscanClass = null;
-            hscanClassProbed = false;
-            lastHscanMonoMs = 0L;
-            cachedEv = null;
-        }
-    }
-
-    /** The caller owns the map, including the empty result after a read failure. */
-    static Map<Long, Object> collect() {
+    private static Readings read() {
         try {
             Source injected = testSource;
-            if (CarPlayPolicy.vehicleTelemetryOn()) {
-                return toValues(injected != null ? injected.read() : readProduction());
-            }
-        } catch (Throwable unavailable) {
-            // An unmeasured value must also clear a previous valid reading.
-        }
-        return new LinkedHashMap<Long, Object>(2);
+            if (CarPlayPolicy.vehicleTelemetryOn())
+                return injected != null ? injected.read() : readProduction();
+        } catch (Throwable unavailable) { }
+        return null;
     }
 
-    static Map<Long, Object> toValues(Readings r) {
+    static Map<Long, Object> collect() { return values(read(), null, 0); }
+
+    private static Map<Long, Object> values(Readings r, VehicleState session, int turn) {
         Map<Long, Object> out = new LinkedHashMap<Long, Object>(16);
-        if (r == null) return out;
+        if (r == null) r = Readings.EMPTY;
         // Six readings in. Rust returns at most eight IID/value pairs and
         // the summary as Unicode code points, preserving the OPACK types.
         int[] row = new int[64];
@@ -124,8 +100,9 @@ final class CpVehicleTelemetry {
         row[3] = r.systemVolumePct;
         row[4] = r.mediaVolumePct;
         row[5] = r.systemMuted == null ? -1 : r.systemMuted ? 1 : 0;
-        int count = vehicle(40, 0, 0, 0, row, 0, 0);
-        if (count < 0 || count > 8 || row[0] < 0 || row[0] > 47) return out;
+        int count = vehicle(40, session != null && session.volumeBusy() ? 1 : 0,
+                turn, session == null ? 0 : session.volumeTurn, row, 0, 0);
+        if (count < 0 || count > 8 || row[0] < 0 || row[0] > 35) return out;
         for (int i = 0; i < count; i++) {
             long iid = row[1 + 2 * i];
             int value = row[2 + 2 * i];
@@ -133,6 +110,14 @@ final class CpVehicleTelemetry {
             else out.put(iid, Long.valueOf(value));
         }
         if (row[0] > 0) out.put(TELEMETRY_SUMMARY, new String(row, 17, row[0]));
+        if (session != null) {
+            for (int i = 52; i < 61; i++) if (row[i] > 0) {
+                session.values.remove((long)row[i]);
+                if (row[i] == MEDIA_VOLUME) session.mediaDelivered(-1);
+            }
+            out.put(FUEL_RANGE_HIDDEN, row[61] != 0);
+            out.put(REMAINING_RANGE_HIDDEN, row[61] != 0);
+        }
         return out;
     }
 
@@ -150,19 +135,9 @@ final class CpVehicleTelemetry {
         if (session == null || session.themeOnly || (!session.live && testSource == null))
             return Collections.emptyList();
         int turn = session.volumeTurn;
-        Map<Long, Object> measured = collect();
-        Boolean hidden = !measured.containsKey(FUEL_RANGE_KM);
-        measured.put(FUEL_RANGE_HIDDEN, hidden);
-        measured.put(REMAINING_RANGE_HIDDEN, hidden);
+        Readings sample = read(); // Binder work must stay outside the session monitor.
         synchronized (session) {
-            // The phone's slider moved during these reads or still waits for the car. Its value stands.
-            boolean moving = session.volumeBusy() || turn != session.volumeTurn;
-            if (moving) measured.keySet().removeAll(VOLUMES);
-            for (Long iid : TELEMETRY_IIDS) {
-                if (measured.containsKey(iid) || (moving && VOLUMES.contains(iid))) continue;
-                session.values.remove(iid);
-                if (iid.longValue() == MEDIA_VOLUME) session.mediaDelivered(-1);
-            }
+            Map<Long, Object> measured = values(sample, session, turn);
             if (notify) return session.fromCar(measured);
             session.values.putAll(measured);
             return Collections.emptyList();
@@ -275,36 +250,22 @@ final class CpVehicleTelemetry {
     private static int[] readAudioVolumes() {
         boolean known = CpMusicPanel.supported(DanpungClimate.prop("ro.build.product"));
         musicSteps = known ? musicGroup(MUSIC_MAXIMUM) : 0;
-        int music = musicPercent();
-        if (music != UNSET) return new int[] { music, music, music == 0 ? 1 : 0 };
         int[] levels = { UNSET, UNSET, 0 };
+        int stream = vehicle(61, 0, 0, musicPercent(), levels, 0, 0);
+        if (stream <= 0) return levels;
+        Context app = DanpungClimate.application;
         AudioManager audio;
         try {
-            Context app = DanpungClimate.application;
             if (app == null) return levels;
             audio = (AudioManager)app.getSystemService(Context.AUDIO_SERVICE);
-        } catch (Throwable unavailable) {
-            return levels;
-        }
-        if (audio == null) return levels;
-        // The OEM system-volume fallback also ends at STREAM_MUSIC. Sample
-        // it only once, so both characteristics share that same measurement.
-        for (int stream : SYSTEM_STREAMS) {
-            if (levels[0] != UNSET && stream != STREAM_MUSIC) continue;
+        } catch (Throwable unavailable) { return levels; }
+        for (int n = 0; n < 3 && stream > 0 && audio != null; n++) {
+            int max = UNSET, volume = UNSET;
             try {
-                int max = audio.getStreamMaxVolume(stream);
-                if (max <= 0) continue;
-                int volume = audio.getStreamVolume(stream);
-                if (volume < 0) continue;
-                int percent = known ? CpVolumeLink.percent(volume, max) : vehicle(44, volume, max, 0, null, 0, 0);
-                if (stream == STREAM_MUSIC) levels[1] = percent;
-                if (levels[0] == UNSET) {
-                    levels[0] = percent;
-                    levels[2] = volume == 0 ? 1 : 0;
-                }
-            } catch (Throwable unavailable) {
-                // Optional streams may be missing. Keep measurements independent.
-            }
+                max = audio.getStreamMaxVolume(stream);
+                if (max > 0) volume = audio.getStreamVolume(stream);
+            } catch (Throwable unavailable) { /* This stream is optional. */ }
+            stream = vehicle(61, stream, max, volume, levels, known ? 1 : 0, CpVolumeLink.fingerPosition());
         }
         return levels;
     }

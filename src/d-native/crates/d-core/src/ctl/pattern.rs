@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! 정차 및 세션 검사는 첫 gate와 각 step에서 pattern.jar가 재확인한다.
+//! pattern.jar가 초기 확인과 개별 시험 표시 직전에 정차 및 세션 상태를 읽는다.
 use super::*;
 use crate::sys::toast;
 use std::{
@@ -11,21 +11,12 @@ use std::{
 };
 
 const MAIN: &str = "kr.danpung.clupat2.Main";
-const PIN: &str = "712e45421722d4138f29c5f01894c425";
-const CASES: [(&str, u8, &str); 12] = [
-    ("a", 11, "lane,tbt"),
-    ("b", 9, "lane,tbt"),
-    ("c", 9, "lane,tbt"),
-    ("d", 9, "lane,tbt,remain"),
-    ("f", 5, "lane,tbt,sub"),
-    ("g", 4, "lane,tbt"),
-    ("h", 17, "lane,tbt"),
-    ("i", 5, "lane,tbt"),
-    ("j", 4, "lane,tbt"),
-    ("k", 9, "lane,tbt,clunew"),
-    ("l", 8, "lane,tbt,trap"),
-    ("e", 7, "lane,tbt,clunew"),
-];
+const PIN: &str = "61567358d297b7b85d470e91d8c5ec7d";
+mod catalog;
+#[cfg(test)]
+mod program;
+use catalog::CASES;
+
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 extern "C" fn interrupt(_: i32) {
     INTERRUPTED.store(true, Ordering::Relaxed);

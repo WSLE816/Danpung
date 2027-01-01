@@ -223,6 +223,10 @@ def run_aanav_native(
     require(sha256_bytes(input_data) == wired_stage["sha256"] and md5_bytes(input_data) == wired_stage["md5"],
             "wired libautoreceiver_infobank.so hash mismatch")
 
+    from build_aa_fingerprints import media_sites
+    media, media_bindings = media_sites(stock_data)
+    require(all(input_data[pc:pc+4] == stock_data[pc:pc+4] for pc in media.values()),
+            "media worker changed before the AA stage")
     aa_spec = _source_build("aa-receiver")
     units = {u["output"]: u for u in aa_spec["units"]}
     env = tools.env_with_libs(tools.arm_lib_dir)
@@ -262,6 +266,7 @@ def run_aanav_native(
         state_end = addr["SESSION_HIGH"] + 4 + (int(nspec["raw_state_bytes"]) if raw_tap else 0)
         bindings["anchor"] = (state_end + 7) & ~7
         bindings.update({n + "_plt": v for n, v in all_plt.items()})
+        bindings.update(media_bindings)
         if raw_tap:
             write_json(out_dir / "transport-rel32.json", rels)
         return bind_transport(pic, rels, bindings, addr["APPEND_OFFSET"])
@@ -300,16 +305,16 @@ def run_aanav_native(
         footer_at = len(code) - 32
         require(footer_at >= 12 and footer_at % 8 == 0, "AA footer size/alignment")
         magic_abi, abi, target, build, host_rel, anchor_rel = struct.unpack_from("<8sII8sii", code, footer_at)
-        require((magic_abi, abi, target, build) == (b"DPTRMP02", 2, 3, b"DAA097r3"), "AA footer identity")
+        require((magic_abi, abi, target, build) == (b"DPTRMP02", 2, 3, b"DAA105i9"), "AA footer identity")
         host_at = footer_at + host_rel
         require(0 <= host_at <= footer_at - 4 and host_at % 4 == 0 and
                 all(h & 0xf800 == 0xe000 for h in struct.unpack_from("<2H", code, host_at)),
                 "AA host call table")
         entry_code = code[:footer_at]
-        raw_tap = entry_code[-36:-32] == b"LFE3"
-        count = 8 if raw_tap else 2
+        raw_tap = entry_code[-52:-48] == b"LFE4"
+        count = 12 if raw_tap else 2
         tsize = 4 + count * 4
-        magic = b"LFE3" if raw_tap else b"LFE1"
+        magic = b"LFE4" if raw_tap else b"LFE1"
         require(len(entry_code) >= tsize and entry_code[-tsize:-tsize + 4] == magic, "own code entry table missing")
         raw_entries = struct.unpack(f"<{count}I", entry_code[-tsize + 4:])
         require(all((x & 1) and 0 < x < len(entry_code) - tsize for x in raw_entries), "own entry table out of range")
@@ -350,6 +355,8 @@ def run_aanav_native(
             out[addr["TX_UNENC_BL"]:addr["TX_UNENC_BL"] + 4] = _thumb_bl(addr["TX_UNENC_BL"], entries[5])
             out[addr["TX_ENC_BL"]:addr["TX_ENC_BL"] + 4] = _thumb_bl(addr["TX_ENC_BL"], entries[6])
             out[addr["CTRL_BL"]:addr["CTRL_BL"] + 4] = _thumb_bl(addr["CTRL_BL"], entries[7])
+            for pc, dest in zip(media.values(), entries[8:], strict=True):
+                out[pc:pc+4] = _thumb_bl(pc, dest)
 
         load_size = len(out) - addr["RX_LOAD_BASE"]
         struct.pack_into("<II", out, header + 16, load_size, load_size)
@@ -369,6 +376,8 @@ def run_aanav_native(
             | set(range(rw + 20, rw + 24))
         )
         if raw_tap:
+            for pc in media.values():
+                allowed.update(range(pc, pc+4))
             for k in ("ROUTE_BL_OFFSET", "TX_UNENC_BL", "TX_ENC_BL", "CTRL_BL"):
                 allowed |= set(range(addr[k], addr[k] + 4))
         changed = [i for i, old_b in enumerate(input_data) if out[i] != old_b]
@@ -403,6 +412,7 @@ def run_aanav_native(
             ("send-priority", addr["PRIORITY_OFFSET"], 2), ("format-default", addr["SINK_DEFAULT_OFFSET"], 4),
             ("message-route", addr["ROUTE_BL_OFFSET"], 4), ("send-clear", addr["TX_UNENC_BL"], 4),
             ("send-protected", addr["TX_ENC_BL"], 4), ("control-channel", addr["CTRL_BL"], 4),
+            *((label, pc, 4) for label,pc in media.items()),
         ]
         records = [(name, at, result[at:at+n], at-8, n+16) for name, at, n in fields]
         boundary = addr["RX_LOAD_BASE"]

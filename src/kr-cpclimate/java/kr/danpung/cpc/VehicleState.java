@@ -40,9 +40,9 @@ final class VehicleState {
     static final long[][] LEVELLED = { { 1026, 1027 }, { 1030, 1031 }, { 1034, 1035 },
             {1038,1039}, {1042,1043}, {1046,1047}, { FAN_LEVEL, FAN_ON } };
     static final double TEMPERATURE_LO = 16.0;
-    static final long VOLUME = 2306, MUTE = 2309;
-    static final long HISTORY = 3584, TEMPORARY_ZONE = 3085, VERSION_LINE = 1281;
-    static final int HISTORY_SLOTS = 10;
+    static final long VOLUME = 2306, MUTE = 2309, GUIDANCE = 2311;
+    static final long TEMPORARY_ZONE = 3085, VERSION_LINE = 1281;
+    private static final int SEAT_LOG=16, OEM_CHECK=32, OBSERVE_LEGS=64, NOTE_VIEW=128, SEAT_PAIR=256;
 
     /** one message for the phone, and the lane it goes on */
     static final class Out {
@@ -75,19 +75,6 @@ final class VehicleState {
         void phoneWrote(VehicleState session,Map<Long, Object> written, Map<Long, Object> now);
     }
 
-    // S0 스냅샷이 소유하는 CAF 값. 알 수 없는 값은 초기 데모값이나 이전 연결 값으로 응답하지 않는다.
-    // Slots 0..21 match CpClimateCatalog.GROUPS. MAX AC has no independent
-    // OEM readback and uses fan and compressor observations. Remaining
-    // values are related properties cleaned on each update, never buttons.
-    private static final List<Long> DCORE_VALUES = Arrays.asList(
-            COMPRESSOR, FAN_ON, ClimateMap.MAX_DEFROST, DRIVER_TARGET, PASSENGER_TARGET,
-            ClimateMap.DRIVER_ZONE_ON, ClimateMap.PASSENGER_ZONE_ON, FAN_LEVEL, RECIRCULATION, AUTO_CLIMATE,
-            ZONES_SYNCED, ClimateMap.FRONT_WINDOW_HEATING, ClimateMap.REAR_WINDOW_HEATING,
-            ClimateMap.UPPER_ON, ClimateMap.LOWER_ON, ClimateMap.DRIVER_SEAT_LEVEL, ClimateMap.PASSENGER_SEAT_LEVEL,
-            ClimateMap.STEERING_LEVEL, ClimateMap.REAR_LEFT_LEVEL, ClimateMap.REAR_RIGHT_LEVEL,
-            ClimateMap.DRIVER_VENT_LEVEL, ClimateMap.PASSENGER_VENT_LEVEL,
-            HVAC_ON, FAN_AUTO, ClimateMap.DRIVER_ON, ClimateMap.PASSENGER_ON,
-            ClimateMap.UPPER_AUTO, ClimateMap.LOWER_AUTO, 1027L, 1031L, 1035L, 1039L, 1043L, 1047L);
     private int firstReadings = -1;
 
     /** how long a value the phone wrote wins over the car's old one, while the car catches up */
@@ -118,17 +105,19 @@ final class VehicleState {
     /** session generation and lane membership bitmask (bit 0 = lane 0, bit 1 = lane 1) for stream pairing */
     volatile int sessionGen;
     int boundLanes;
+    // Protected by VsChannel.VS_FILE_LOCK. Retry a failed rotation on the next update.
+    int recordedGen = -1;
     /** diagnostic message counters for danpung-cpc.vs (session-scoped) */
-    int rxMsgs, txMsgs, regCount, readCount, writeCount, ctrlCount;
-    private int vsLaneSequence;
+    // RX, TX, register, read, write, control and lane diagnostics. Guarded by this.
+    final int[] traffic = new int[7];
     /** when the session that made this state started (monotonic ms) */
     volatile long startedAt;
     private final Map<Long, Long> heldSince = new HashMap<Long, Long>();
-    private int pendingSeatReports;
     SeatSnapshot seatSnapshot;
-    private static final long SEAT_CONFIRM_MS = 1000;
-    private final Object[] requestedSeat = new Object[LEVELLED.length - 1];
-    private final long[] seatDeadline = new long[LEVELLED.length - 1];
+    // Rust holds a retry mask and six independent {target, time lo, time hi} entries.
+    private final int[] seatJournal = new int[19];
+    private final int[] observations = new int[19 + 7 * DCoreCpMap.SLOTS];
+    private final int[] snapshot = new int[DCoreCpMap.SLOTS];
     final TreeMap<Long, Object> values = new TreeMap<Long, Object>();
     final TreeSet<Long> followed = new TreeSet<Long>();
     // 2317 is the Vehicle media-volume characteristic. A request with
@@ -138,34 +127,39 @@ final class VehicleState {
     // What the phone was last told. A read request can replace the stored
     // value without a notification, so values alone cannot show a gap.
     volatile long toldLevel = -1;
-    private int levelsOpen;
-    private boolean levelsCrossed;
     final int nativeSession;
+    // One numeric snapshot per channel owner. Keep only the three volatile
+    // mirrors needed by the telemetry reader, panel and Binder worker.
+    volatile int volumeTurn;
+    private final int[] volume = {0,0,0,-1,-1,0,0,0,0,0,0};
 
-    // Same lane and another measured volume value need no owner or Binder query.
+    private int levelEvent(int event, int a, int b, long now, long value) {
+        int action = vehicle(103,event,a,b,volume,now,value);
+        if (action >= 0) {
+            toldLevel = volume[3];
+            mediaLane = volume[4];
+            volumeTurn = volume[0];
+        }
+        return action;
+    }
+
     synchronized void mediaDelivered(int lane) {
-        if (mediaLane == lane) return;
-        mediaLane = lane;
-        DanpungClimate.panelChanged();
+        if (levelEvent(1,lane,0,0,0)==1) DanpungClimate.panelChanged();
     }
 
     synchronized void mediaClosed(int lane) {
-        if (mediaLane == lane) mediaDelivered(-1);
+        if (levelEvent(2,lane,0,0,0)==1) DanpungClimate.panelChanged();
     }
 
-    private static boolean mediaLevel(Map<?, ?> values) {
-        Object value = values.get(MEDIA_LEVEL);
-        return value instanceof Long && (Long) value >= 0 && (Long) value <= 100;
-    }
-
-    private static long levelIn(Map<?, ?> values) {
-        return mediaLevel(values) ? (Long) values.get(MEDIA_LEVEL) : -1;
+    private static int levelIn(Map<?, ?> map) {
+        Object v = map.get(MEDIA_LEVEL);
+        return vehicle(104,v instanceof Long ? 1 : 0,0,0,null,v instanceof Long ? (Long)v : 0L,0);
     }
 
     /** TD-069: the car's current music level, for a phone that shows its gauge.
      * Both volume items and mute come from one level, as in the regular sample. */
     synchronized List<Out> musicLevel(int percent) {
-        if (percent == toldLevel || !mediaReady()) return Collections.emptyList();
+        if (levelEvent(13,levelFacts(),percent,0,levelIn(values)) != 1) return Collections.emptyList();
         Map<Long, Object> level = new LinkedHashMap<Long, Object>(8);
         level.put(VOLUME, Long.valueOf(percent));
         level.put(MUTE, percent == 0);
@@ -180,63 +174,65 @@ final class VehicleState {
 
     /** A reading of the car that started at this volumeTurn. The phone's own value wins while it is on its way. */
     synchronized List<Out> musicLevel(int percent, int turn) {
-        return volumeBusy() || turn != volumeTurn ? Collections.<Out>emptyList() : musicLevel(percent);
+        return levelEvent(12,turn,0,monoMs(),0)==1 ? musicLevel(percent) : Collections.<Out>emptyList();
     }
 
     /** After a regular sample: tell the level again if the phone may hold another one, whatever screen is in front. */
     synchronized List<Out> levelAgain() {
-        if (!live || themeOnly || volumeBusy() || heldSince.containsKey(MEDIA_LEVEL) || !followed.contains(MEDIA_LEVEL)
-                || !mediaLevel(values) || (mediaLane >= 0 && toldLevel == levelIn(values))) return Collections.emptyList();
+        if (levelEvent(7,levelFacts(),0,monoMs(),levelIn(values))!=1) return Collections.emptyList();
         Map<Object, Object> level = new LinkedHashMap<Object, Object>(8);
         for (Long iid : new Long[] { VOLUME, MUTE, MEDIA_LEVEL })
             if (followed.contains(iid) && values.containsKey(iid)) level.put(iid, values.get(iid));
         return Collections.singletonList(updateNotify(level));
     }
 
-    /** Called before a level is sent, and levelSent after it. Two threads can send at the same time. */
-    synchronized void levelSending() { levelsCrossed = levelsOpen++ > 0; }
+    synchronized void levelSending() { levelEvent(3,0,0,0,0); }
 
-    /** Nobody knows which of the sends that overlapped arrived last. When the last of them ends, tell the level again. */
     synchronized void levelSent(long level, boolean sent) {
-        if (--levelsOpen == 0 && levelsCrossed) toldLevel = -1;
-        else if (sent) toldLevel = level;
+        levelEvent(4,sent ? 1 : 0,0,0,level);
+    }
+
+    private int levelFacts() {
+        return (live?1:0) | (themeOnly?0:2) | (followed.contains(MEDIA_LEVEL)?4:0)
+                | (heldSince.containsKey(MEDIA_LEVEL)?8:0);
     }
 
     synchronized boolean mediaReady() {
-        return live && !themeOnly && mediaLane >= 0 && mediaLane <= 1
-                && followed.contains(MEDIA_LEVEL) && mediaLevel(values);
+        return levelEvent(6,levelFacts(),0,0,levelIn(values))==1;
     }
 
-    // TD-067. The phone's music slider. CpVolumeLink sets the car on its own thread and reports back here.
-    /** Changes with every value from the phone and when the car has answered the last one. */
-    volatile int volumeTurn;
-    private boolean volumePending, volumeRefused;
-    private long volumeAt, volumeRefusedAt, volumeStoodAt;
+    synchronized boolean volumeBusy() { return levelEvent(5,0,0,monoMs(),0)!=0; }
 
-    /** A value from the phone waits for the car. Ends with the hold, so a stock call that hangs cannot freeze the gauge. */
-    synchronized boolean volumeBusy() { return volumePending && monoMs() - volumeAt < HOLD_MS; }
+    private final int[] gainLog = new int[3];
+    private void logGuidance(boolean write, int level) {
+        int event = vehicle(141, write?1:0, level, nativeSession, gainLog, monoMs(), 0);
+        if (event >= 0) DanpungClimate.log("cpnavgain v=1 ev=" + (event & 3) + " level=" + level
+                + " store=" + (event >>> 2));
+    }
+
+    private int guidance(boolean write, Object value) {
+        Car client = car;
+        boolean active = client instanceof DCoreClimateClient && ((DCoreClimateClient)client).audioActive(this);
+        int facts = kr.danpung.usbexisting.WirelessPolicy.bits(live, !themeOnly,
+                sessionGen == VsChannel.sessionGen, active && client == car,
+                followed.contains(GUIDANCE), writable.contains(GUIDANCE), value instanceof Long);
+        return vehicle(138, nativeSession, facts, write?1:0, null, value instanceof Long ? (Long)value : 0L, GUIDANCE);
+    }
 
     /** True: the value is stored, told to the phone's other volume item and on its way to the car. */
     private boolean setMusic(Long iid, Object v, boolean allowed, Map<Object, Object> changed) {
-        if (allowed && CpVolumeLink.slider(iid) && v instanceof Long && (Long) v >= 0 && (Long) v <= 100
-                && car instanceof DCoreClimateClient && mediaReady()
+        int permit = (allowed ? 1:0) | (CpVolumeLink.slider(iid)?2:0)
+                | (car instanceof DCoreClimateClient?4:0) | (mediaReady()?8:0);
+        if (v instanceof Long && vehicle(80,permit,0,0,null,(Long)v,0)==1
                 && CpVolumeLink.offer(this, iid, ((Long) v).intValue(), volumeTurn + 1)) {
-            volumeTurn++;
-            volumePending = true;
-            volumeAt = monoMs();
-            // The car just refused. This value is still tried, but finger and car do not alternate on the screen.
-            if (volumeRefused && volumeAt - volumeRefusedAt < 1000) return false;
+            if (levelEvent(8,0,0,monoMs(),(Long)v)!=1) return false;
             carSets(VOLUME, v, changed);
             carSets(MUTE, (Long) v == 0, changed);
             carSets(MEDIA_LEVEL, v, changed);
-            toldLevel = (Long) v;
             return true;
         }
         // The car keeps its value. Tell the phone at once, at most once a second. The next sample repeats the level.
-        if (CpVolumeLink.slider(iid) || iid == MUTE) toldLevel = -1;
-        long now = monoMs();
-        if (now - volumeStoodAt >= 1000) {
-            volumeStoodAt = now;
+        if (levelEvent(9,CpVolumeLink.slider(iid)?1:0,0,monoMs(),iid)==1) {
             out.log("VS phone may not write value " + iid);
             if (followed.contains(iid) && values.containsKey(iid)) changed.put(iid, values.get(iid));
         }
@@ -245,20 +241,12 @@ final class VehicleState {
 
     /** The car has answered the value of this turn. percent: what the car has now, -1 if that is unknown. */
     synchronized List<Out> volumeSettled(int turn, int percent, boolean refused) {
-        volumeRefused = refused;
-        if (refused) volumeRefusedAt = monoMs();
-        if (turn != volumeTurn) return Collections.emptyList(); // A newer value gets its own answer.
-        volumeTurn++;
-        volumePending = false;
-        if (percent < 0) toldLevel = -1;
-        return percent < 0 ? Collections.<Out>emptyList() : musicLevel(percent);
+        return levelEvent(10,turn,refused?1:0,monoMs(),percent)==1
+                ? musicLevel(percent) : Collections.<Out>emptyList();
     }
 
-    /** The finger is up. again: the phone may have ignored a correction. */
     synchronized List<Out> volumeEnd(int percent, boolean again) {
-        if (volumePending) return Collections.emptyList();
-        if (again) toldLevel = -1;
-        return percent < 0 ? Collections.<Out>emptyList() : musicLevel(percent);
+        return levelEvent(11,again?1:0,0,0,percent)==1 ? musicLevel(percent) : Collections.<Out>emptyList();
     }
     private final Map<Long, Object> resume = new HashMap<Long, Object>();
     private List<Object[]> beforeMaxAc;
@@ -272,51 +260,7 @@ final class VehicleState {
 
     /** the vehicle variant the phone resolves a CarPlay theme's assets by (setting vehicle_variant), "" for LIVI's stock description */
     static volatile String variant = "";
-    static final long VARIANT_SERVICE = 769, INTERIOR_STYLE = 770, EXTERIOR_STYLE = 771, VEHICLE_LAYOUT = 772;
-    static final long THEMED_ACCESSORY = 768;
-    static final String THEMED_ACCESSORY_VERSION = "1.1";
-
-    /**
-     * LIVI vehicle_state.rs with_variant: the service holding interiorStyle gets the exterior style, interior style
-     * and vehicle layout, each a fixed string naming the model (a theme's variant, e.g. DB12Coupe); null if the
-     * accessory list has no such service.
-     */
-    @SuppressWarnings("unchecked")
-    static byte[] withVariant(byte[] accessories, String model, Map<Long, Object> values) {
-        Object list = OpackCodec.decode(accessories);
-        if (!(list instanceof List)) return null;
-        for (Object a : (List<Object>) list) {
-            Object services = a instanceof Map ? ((Map<Object, Object>) a).get("services") : null;
-            if (!(services instanceof List)) continue;
-            for (Object s : (List<Object>) services) {
-                if (!(s instanceof Map) || !(((Map<Object, Object>) s).get("characteristics") instanceof List)) continue;
-                List<Object> chars = (List<Object>) ((Map<Object, Object>) s).get("characteristics");
-                Map<Object, Object> style = null;
-                for (Object c : chars)
-                    if (c instanceof Map && Long.valueOf(INTERIOR_STYLE).equals(OpackCodec.asLong(((Map<Object, Object>) c).get("iid"))))
-                        style = (Map<Object, Object>) c;
-                if (style == null) continue;
-                List<Object> three = new ArrayList<Object>();
-                long[][] kinds = {{EXTERIOR_STYLE, 0x48000003L}, {INTERIOR_STYLE, 0x48000004L}, {VEHICLE_LAYOUT, 0x48000005L}};
-                for (long[] k : kinds) {
-                    Map<Object, Object> c = new java.util.LinkedHashMap<Object, Object>(style);
-                    c.put("iid", k[0]);
-                    c.put("type", k[1]);
-                    c.put("mutable", Boolean.FALSE);
-                    c.put("initialValue", model);
-                    three.add(c);
-                    values.put(k[0], model);
-                }
-                ((Map<Object, Object>) s).put("characteristics", three);
-                // The themed accessory 768 carries the catalog's ultra version (cp_catalog.ultra_catalog: "1.1").
-                Map<Object, Object> accessory = (Map<Object, Object>) a;
-                if (Long.valueOf(THEMED_ACCESSORY).equals(OpackCodec.asLong(accessory.get("iid"))))
-                    accessory.put("version", THEMED_ACCESSORY_VERSION);
-                return OpackCodec.encode(list);
-            }
-        }
-        return null;
-    }
+    private static final long INTERIOR_STYLE = 770, EXTERIOR_STYLE = 771, VEHICLE_LAYOUT = 772;
 
     VehicleState(VsChannel.Log out) {
         this(out, false, false);
@@ -339,6 +283,7 @@ final class VehicleState {
         this(out, live, themeOnly, mask, steps, demoGeneration, 0);
     }
 
+    @SuppressWarnings("unchecked")
     VehicleState(VsChannel.Log out, boolean live, boolean themeOnly, int mask, int steps, int demoGeneration, int nativeSession) {
         this.nativeSession = nativeSession;
         this.demoGeneration = demoGeneration;
@@ -347,62 +292,45 @@ final class VehicleState {
         this.themeOnly = themeOnly;
         this.climateMask = mask;
         this.climateSteps = steps;
-        Map<Object, Object> initial = (Map<Object, Object>) OpackCodec.decode(VsData.values());
-        for (Map.Entry<Object, Object> e : initial.entrySet()) values.put(OpackCodec.asLong(e.getKey()), e.getValue());
-        for (int iid : VsData.WRITABLE) writable.add((long) iid);
-        for (int iid : VsData.SHARED) shared.add((long) iid);
-        for (int i = 0; i < VsData.NOTIFIERS.length; i += 2) notifiers.put((long) VsData.NOTIFIERS[i], (long) VsData.NOTIFIERS[i + 1]);
-        for (int i = 0; i < VsData.NAME_IIDS.length; i++) names.put((long) VsData.NAME_IIDS[i], VsData.NAMES[i]);
-        for (int i = 0; i < VsData.CONTROL_IIDS.length; i++) controls.put((long) VsData.CONTROL_IIDS[i], VsData.CONTROL_NAMES[i]);
-        byte[] acc = VsData.accessories();
         String model = variant;
-        if (model != null && !model.isEmpty()) {
-            Map<Long, Object> styles = new HashMap<Long, Object>();
-            byte[] varied = withVariant(acc, model, styles);
-            if (varied != null) {
-                acc = varied;
-                values.putAll(styles);
-                names.put(EXTERIOR_STYLE, "exteriorStyle");
-                names.put(VEHICLE_LAYOUT, "vehicleLayout");
-                out.log("VS vehicle variant " + model + " (exteriorStyle, interiorStyle, vehicleLayout)");
-            } else {
-                out.log("VS vehicle variant " + model + " not set: no interiorStyle service");
-            }
+        int style = model == null || model.isEmpty() ? 0 : "DBX".equals(model) ? 2 : 1;
+        int plan = vehicle(126, style, themeOnly ? 1 : 0, live ? 1 : 0, null, demoGeneration, 0);
+        if (themeOnly ? (plan != 4 && plan != 5) : (plan != 0 && plan != 1 && plan != 3))
+            throw new IllegalStateException("vehicle catalogue");
+        demo = plan == 3 && CpDemoPage.requested() ? new CpDemoPage(this) : null;
+        String variantName = (plan & 1) == 0 ? null : model;
+        if (variantName != null) {
+            names.put(EXTERIOR_STYLE, "exteriorStyle");
+            names.put(VEHICLE_LAYOUT, "vehicleLayout");
+            out.log("VS vehicle variant " + variantName + " (exteriorStyle, interiorStyle, vehicleLayout)");
         }
-        demo = demoGeneration != 0 && live && !themeOnly && "DBX".equals(model) && CpDemoPage.requested()
-                ? new CpDemoPage(this) : null;
-        if (demo != null) {
-            acc = CpDemoPage.install(this, acc);
-            names.put(CpDemoPage.SYMBOL, "carView");
-            names.put(CpDemoPage.LABEL, "carViewAngle");
-            out.log("VS demo catalogue S2");
-        }
-        if (!themeOnly) {
-            // Front fans expose their single physical 0..N state, including OFF.
-            // Suppress the derived on IIDs at every entry point, including stale clients.
-            hiddenClimate.add(ClimateMap.DRIVER_VENT_LEVEL + 1);
-            hiddenClimate.add(ClimateMap.PASSENGER_VENT_LEVEL + 1);
-            acc = CpClimateCatalog.filter(acc,mask,steps,hiddenClimate,values,writable,shared,names);
-            int packed = ((steps & 511) << 22) | (mask & CpClimateCatalog.ALL);
-            acc = stampAccessoryVersions(acc, packed);
-            values.keySet().removeAll(hiddenClimate);
-            writable.removeAll(hiddenClimate);
-            shared.removeAll(hiddenClimate);
-            names.keySet().removeAll(hiddenClimate);
-            notifiers.keySet().removeAll(hiddenClimate);
-            if (live || CpVehicleTelemetry.testSource != null) {
-                CpVehicleTelemetry.sync(this);
-            }
+        if (themeOnly) {
+            names.put(INTERIOR_STYLE, "interiorStyle");
         } else {
-            acc = variantOnly(acc);
-            values.keySet().retainAll(Arrays.asList(INTERIOR_STYLE, EXTERIOR_STYLE, VEHICLE_LAYOUT));
-            writable.clear();
-            shared.clear();
-            notifiers.clear();
-            names.keySet().retainAll(values.keySet());
-            controls.clear();
+            // Neither the HVAC base nor its write permissions may enter the S1 session.
+            values.putAll((Map<Long,Object>) OpackCodec.decode(VsData.values()));
+            List<?> index = (List<?>) OpackCodec.decode(VsData.catalog(2));
+            writable.addAll((List<Long>) index.get(0));
+            shared.addAll((List<Long>) index.get(1));
+            notifiers.putAll((Map<Long, Long>) index.get(2));
+            names.putAll((Map<Long, String>) index.get(3));
+            controls.putAll((Map<Long, String>) index.get(4));
+            if (demo != null) {
+                names.put(CpDemoPage.SYMBOL, "carView");
+                names.put(CpDemoPage.LABEL, "carViewAngle");
+                out.log("VS demo catalogue S2");
+            }
         }
-        accessories = new OpackCodec.Raw(acc);
+        accessories = new OpackCodec.Raw(CpClimateCatalog.filter(
+                demo == null ? plan & ~2 : plan, style == 1 ? model : null, mask, steps,
+                hiddenClimate,values,writable,shared,names));
+        if (themeOnly) return;
+        values.keySet().removeAll(hiddenClimate);
+        writable.removeAll(hiddenClimate);
+        shared.removeAll(hiddenClimate);
+        names.keySet().removeAll(hiddenClimate);
+        notifiers.keySet().removeAll(hiddenClimate);
+        if (live || CpVehicleTelemetry.testSource != null) CpVehicleTelemetry.sync(this);
     }
 
     private static int revision(int iid, int caps) {
@@ -418,187 +346,117 @@ final class VehicleState {
         return (v >>> 16) + "." + (v & 65535);
     }
 
-    @SuppressWarnings("unchecked")
-    private static byte[] stampAccessoryVersions(byte[] accessories, int packedMaskAndSteps) {
-        Object decoded = OpackCodec.decode(accessories);
-        if (!(decoded instanceof List)) return accessories;
-        List<Object> list = (List<Object>) decoded;
-        for (int i = 0; i < list.size(); i++) {
-            Object entry = list.get(i);
-            if (!(entry instanceof Map)) continue;
-            Map<Object, Object> accessory = (Map<Object, Object>) entry;
-            Long aid = OpackCodec.asLong(accessory.get("iid"));
-            if (aid != null && (aid.longValue() == 512L || aid.longValue() == 1024L)) {
-                accessory.put("version", accessoryVersion(aid.intValue(), packedMaskAndSteps));
-            }
-        }
-        return OpackCodec.encode(list);
-    }
-
-    synchronized void noteRx() {
-        if (rxMsgs < 99999999) rxMsgs++;
+    synchronized int noteRx(int type, int prior) {
+        int plan = vehicle(129, 0, type, prior, traffic, 0, 0);
+        return plan < 0 ? 0 : plan;
     }
 
     synchronized void noteTx() {
-        if (txMsgs < 99999999) txMsgs++;
+        vehicle(129, 1, 0, 0, traffic, 0, 0);
     }
 
-    /** Only the public theme asset's style service, with no simulated HVAC state or controls. */
-    @SuppressWarnings("unchecked")
-    static byte[] variantOnly(byte[] accessories) {
-        List<Object> kept = new ArrayList<Object>();
-        Object decoded = OpackCodec.decode(accessories);
-        if (decoded instanceof List) for (Object value : (List<Object>)decoded) {
-            if (!(value instanceof Map)) continue;
-            Map<Object,Object> accessory = (Map<Object,Object>)value;
-            Object raw = accessory.get("services");
-            if (!(raw instanceof List)) continue;
-            List<Object> services = new ArrayList<Object>();
-            for (Object entry : (List<Object>)raw) {
-                if (!(entry instanceof Map)) continue;
-                Map<Object,Object> service = (Map<Object,Object>)entry;
-                Object chars = service.get("characteristics");
-                if (!(chars instanceof List)) continue;
-                for (Object ch : (List<Object>)chars) {
-                    if (ch instanceof Map && Long.valueOf(INTERIOR_STYLE).equals(OpackCodec.asLong(((Map<Object,Object>)ch).get("iid")))) {
-                        services.add(service);
-                        break;
-                    }
-                }
-            }
-            if (!services.isEmpty()) {
-                Map<Object,Object> copy = new LinkedHashMap<Object,Object>(accessory);
-                copy.put("services",services);
-                kept.add(copy);
-            }
-        }
-        return OpackCodec.encode(kept);
+    List<Out> handle(int lane, byte[] message) {
+        return handle(lane, message, 0, message.length);
     }
 
-    synchronized List<Out> handle(int lane, byte[] message) {
+    synchronized List<Out> handle(int lane, byte[] message, int offset, int length) {
         List<Out> answers = new ArrayList<Out>();
-        Object outer;
+        Object request;
+        int[] meta = {offset, length};
         try {
-            outer = OpackCodec.decode(message);
-        } catch (IllegalArgumentException e) {
-            out.log("VS a " + message.length + " B message is not OPACK");
+            request = OpackCodec.decode(message, meta);
+        } catch (IllegalArgumentException malformed) {
+            out.log("VS invalid envelope or plugin data, dropped");
             return answers;
         }
-        Long plugin = OpackCodec.asLong(get(outer, "pluginID"));
-        Object request = null;
-        if (get(outer, "pluginData") instanceof byte[]) {
-            try {
-                request = OpackCodec.decode((byte[]) get(outer, "pluginData"));
-            } catch (IllegalArgumentException e) {
-                // dropped below
-            }
-        }
-        if (request == null || plugin == null || plugin != PLUGIN_ID) {
-            out.log("VS message for plugin " + plugin + " without readable data, dropped");
-            return answers;
-        }
+        int facts = 1 | (live || CpVehicleTelemetry.testSource != null ? 2 : 0)
+                | (themeOnly ? 4 : 0);
+        int action = vehicle(129, 2, meta[1], facts, traffic, 0, 0);
+        if (action < 0) return answers;
         Object transaction = get(request, "transactionID");
         Object given = get(request, "values");
-        Object command = get(request, "command");
-        if (demo != null) demo.observe(lane, outer, request, command);
+        int kind = action & 255;
+        if (demo != null) demo.observe(lane, meta[0], meta[1]);
         if (car instanceof DCoreClimateClient && !((DCoreClimateClient)car).stateFresh())
-            values.keySet().removeAll(DCORE_VALUES);
-        if ("configRequest".equals(command)) {
+            expire(Collections.<Long,Object>emptyMap(), snapshot);
+        if (kind == 1) {
             out.log("VS phone reads the vehicle description");
-            Out reply = new Out(lane, wrap(dict("command", "configResponse", "transactionID", transaction,
-                    "values", dict("accessories", accessories))));
+            Out reply = new Out(lane, OpackCodec.reply(kind, transaction, accessories, null));
             answers.add(reply);
-            VsChannel.logCpDispStage4(lane, 1, 0, 1, 0, reply.message.length);
-        } else if ("registerRequest".equals(command)) {
-            if (regCount < 99999999) regCount++;
-            if ((live || CpVehicleTelemetry.testSource != null) && !themeOnly) CpVehicleTelemetry.sync(this);
+            CpLayoutDiag.cpDispStage4(lane, 1, 0, 1, 0, reply.message.length);
+        } else if (kind == 2 || kind == 3) {
+            boolean register = kind == 2;
+            if ((action & 256) != 0) CpVehicleTelemetry.sync(this);
             List<Object> iids = list(given);
-            int[] stats = new int[2];
-            Map<Object, Object> registration = follow(lane, iids, transaction, stats);
-            Out reply = new Out(lane, wrap(registration));
-            reply.mediaVolume = mediaLevel(map(registration.get("values")));
-            reply.mediaLevel = levelIn(map(registration.get("values")));
+            int[] stats = new int[3];
+            Out reply = query(lane, iids, transaction, stats, register);
             answers.add(reply);
-            if (demo != null && followed.contains(CpDemoPage.SYMBOL) && hasIid(iids, CpDemoPage.SYMBOL))
-                demo.note(lane, 2, 2, 0);
-            // Some phones request the symbol archive before the subscription.
-            if (demo != null && hasIid(iids, CpDemoPage.SYMBOL) && demo.hasArchive()) {
-                answers.add(updateNotify(dict(CpDemoPage.SYMBOL, values.get(CpDemoPage.SYMBOL))));
+            if (register) {
+                if (demo != null && (stats[2]&1)!=0) {
+                    if (followed.contains(CpDemoPage.SYMBOL)) demo.note(lane,2,2,0);
+                    if (demo.hasArchive()) answers.add(updateNotify(dict(CpDemoPage.SYMBOL,values.get(CpDemoPage.SYMBOL))));
+                }
+                if (!themeOnly && (stats[2]&2)!=0) answers.addAll(historyUpdate());
+                if ((stats[2]&4)!=0) out.log("VS phone is ready for notifications (not shown by M3)");
             }
-            if (!themeOnly && hasIid(iids, historySlot(0) + 1)) answers.addAll(historyUpdate());
-            if (hasIid(iids, TEMPORARY_ZONE + 1)) out.log("VS phone is ready for notifications (not shown by M3)");
-            VsChannel.logCpDispStage4(lane, 2, iids.size(), stats[0], stats[1], totalBytes(answers));
-        } else if ("readRequest".equals(command)) {
-            if (readCount < 99999999) readCount++;
-            if ((live || CpVehicleTelemetry.testSource != null) && !themeOnly) CpVehicleTelemetry.sync(this);
-            List<Object> iids = list(given);
-            int[] stats = new int[2];
-            Map<Object, Object> held = read(iids, transaction, stats);
-            Out reply = new Out(lane, wrap(held));
-            reply.mediaLevel = levelIn(map(held.get("values")));
-            answers.add(reply);
-            VsChannel.logCpDispStage4(lane, 3, iids.size(), stats[0], stats[1], reply.message.length);
-        } else if ("writeRequest".equals(command)) {
-            if (writeCount < 99999999) writeCount++;
+            CpLayoutDiag.cpDispStage4(lane,kind,iids.size(),stats[0],stats[1],totalBytes(answers));
+        } else if (kind == 4) {
             Map<Object, Object> writtenMap = map(given);
             int[] stats = new int[2];
             answers.addAll(write(lane, writtenMap, transaction, stats));
-            VsChannel.logCpDispStage4(lane, 4, writtenMap.size(), stats[0], stats[1], totalBytes(answers));
-        } else if ("controlRequest".equals(command)) {
-            if (ctrlCount < 99999999) ctrlCount++;
+            CpLayoutDiag.cpDispStage4(lane, 4, writtenMap.size(), stats[0], stats[1], totalBytes(answers));
+        } else if (kind == 5) {
             Map<Object, Object> commandsMap = map(given);
-            int[] stats = new int[2];
-            Map<Object, Object> response = control(commandsMap, transaction, stats);
-            Out reply = new Out(lane, wrap(response));
+            int[] stats = new int[3];
+            Out reply = control(lane, commandsMap, transaction, stats);
             answers.add(reply);
-            if (demo != null && map(response.get("values")).containsKey(CpDemoPage.IMAGE)) {
+            if (demo != null && stats[2] != 0) {
                 demo.note(lane, 3, 5, 0);
                 if (followed.contains(CpDemoPage.SYMBOL))
                     answers.add(updateNotify(dict(CpDemoPage.SYMBOL, values.get(CpDemoPage.SYMBOL))));
             }
-            VsChannel.logCpDispStage4(lane, 5, commandsMap.size(), stats[0], stats[1], reply.message.length);
+            CpLayoutDiag.cpDispStage4(lane, 5, commandsMap.size(), stats[0], stats[1], reply.message.length);
         } else {
-            if (demo == null) out.log("VS phone sent " + (command == null ? "no command" : "\"" + command + "\"") + ", not handled");
+            if (demo == null) out.log("VS unrecognized command");
         }
         return answers;
     }
 
     private static int totalBytes(List<Out> outs) {
-        int sum = 0;
-        for (int i = 0; i < outs.size(); i++) {
-            Out o = outs.get(i);
-            if (o != null && o.message != null) sum += o.message.length;
+        int[] lengths = new int[outs.size()];
+        for (int i = 0; i < lengths.length; i++) {
+            Out out = outs.get(i);
+            if (out != null && out.message != null) lengths[i] = out.message.length;
         }
-        return sum;
+        return vehicle(105,0,0,0,lengths,0,0);
     }
 
     private static final Long[] TARGETS = { DRIVER_TARGET, PASSENGER_TARGET };
 
+    private static long target(Object value) {
+        return Double.doubleToRawLongBits(value instanceof Double ? (Double)value : Double.NaN);
+    }
+
+    private int expire(Map<Long,Object> reported, int[] row) {
+        if (reported.size() > row.length) throw new IllegalStateException("VS snapshot");
+        int n = 0;
+        for (long id : reported.keySet()) if (id == (int)id) row[n++] = (int)id;
+        int known = vehicle(107,climateMask,climateSteps,n,row,
+                target(reported.get(DRIVER_TARGET)),target(reported.get(PASSENGER_TARGET)));
+        if (known < 0) throw new IllegalStateException("VS snapshot");
+        for (int i=0; i<row[2]; i++) values.remove((long)row[3+i]);
+        return known;
+    }
+
     synchronized List<Out> fromDcore(Map<Long, Object> reported) {
-        int range = (climateSteps >>> 7) & 3;
-        if (range != 0) {
-            // Clamp only this session's presentation. Both lanes may share
-            // a read-only measurement even after new limits become available.
-            Map<Long,Object> adjusted = null;
-            for (Long iid : TARGETS) {
-                Object raw = reported.get(iid);
-                if (raw instanceof Double && !CpClimateCatalog.inRange(range, raw)) {
-                    if (adjusted == null) adjusted = new TreeMap<Long,Object>(reported);
-                    double c = ((Double)raw).doubleValue();
-                    adjusted.put(iid, Math.max(CpClimateCatalog.minHalf(range) / 2.0,
-                            Math.min(CpClimateCatalog.maxHalf(range) / 2.0, c)));
-                }
-            }
-            if (adjusted != null) reported = adjusted;
+        int[] row = snapshot;
+        int known = expire(reported,row);
+        // The lanes may share one immutable observation with different display limits.
+        if (row[0] != 0 || row[1] != 0) {
+            reported = new TreeMap<Long,Object>(reported);
+            for (int i=0; i<TARGETS.length; i++)
+                if (row[i] != 0) reported.put(TARGETS[i],row[i]/2.0);
         }
-        int known = 0;
-        for (int i = 0; i < DCORE_VALUES.size(); i++) {
-            Long iid = DCORE_VALUES.get(i);
-            if (!reported.containsKey(iid)) values.remove(iid);
-            else if (i < 22) known |= 1 << i;
-        }
-        if ((known & 1) == 0) known &= ~2;
-        known &= climateMask & CpClimateCatalog.ALL;
         if (live && !themeOnly && car instanceof DCoreClimateClient) {
             if (firstReadings < 0) firstReadings = known;
             try {
@@ -615,161 +473,130 @@ final class VehicleState {
      */
     synchronized List<Out> fromCar(Map<Long, Object> reported) {
         if (themeOnly || reported.isEmpty()) return Collections.emptyList();
-        Map<Object, Object> changed = new LinkedHashMap<Object, Object>();
+        if (reported.size() > DCoreCpMap.SLOTS) throw new IllegalStateException("VS observation");
         long now = monoMs();
-        // TD-070. 이어 누른 값을 다 보내기 전에 우연히 맞는 중간 값은 확인이 아니다. 보류를 끝내지 않는다.
         boolean commanding = car instanceof DCoreClimateClient && ((DCoreClimateClient)car).commanding();
-        boolean seats = false;
-        for (Map.Entry<Long, Object> e : reported.entrySet()) {
-            if (live && seatPair(e.getKey()) >= 0) {
-                seats = true;
-                continue;
-            }
-            Long since = heldSince.get(e.getKey());
-            if (since != null) {
-                if (vehicle(50, commanding ? 1 : 0, same(values.get(e.getKey()), e.getValue()) ? 1 : 0,
-                        0, null, now - since, 0) != 1) continue;
-                heldSince.remove(e.getKey());
-            }
-            carSets(e.getKey(), e.getValue(), changed);
+        // The monitor protects this reusable numeric frame. Copy only accepted
+        // actions before calling log / notification code that may re-enter.
+        int[] row = observations;
+        int at = seatJournal.length;
+        System.arraycopy(seatJournal, 0, row, 0, at);
+        for (Map.Entry<Long,Object> e : reported.entrySet()) {
+            Long id = e.getKey(), since = heldSince.get(id);
+            Object v = e.getValue(), prior = values.get(id);
+            long bits = DCoreCpMap.raw(v), age = since == null ? 0 : now - since;
+            row[at++] = id.intValue();
+            row[at++] = (int)(id >>> 32);
+            row[at++] = (hiddenClimate.contains(id) ? 1 : 0) | (same(prior,v) ? 2 : 0)
+                    | (prior != null || values.containsKey(id) ? 4 : 0)
+                    | (since == null ? 0 : 8) | (DCoreCpMap.type(v) << 4);
+            row[at++] = (int)bits;
+            row[at++] = (int)(bits >>> 32);
+            row[at++] = (int)age;
+            row[at++] = (int)(age >>> 32);
         }
-        if (seats) {
-            for (int i = 0; i < LEVELLED.length - 1; i++) {
-                Long level = LEVELLED[i][0], on = LEVELLED[i][1];
-                Object n = reported.get(level), active = reported.get(on);
-                if (hiddenClimate.contains(level) || !(n instanceof Long) || !(active instanceof Boolean)) continue;
-                Object request = requestedSeat[i];
-                int facts = ((Boolean)active ? 1 : 0)
-                        | (request != null && !same(request, request instanceof Boolean ? active : n) ? 2 : 0)
-                        | (commanding ? 4 : 0) | ((pendingSeatReports & (1 << i)) != 0 ? 8 : 0)
-                        | (same(values.get(level), n) && (hiddenClimate.contains(on) || same(values.get(on), active)) ? 16 : 0);
-                int next = vehicle(49, climateSteps, level.intValue(), facts, null, (Long)n, seatDeadline[i] - now);
-                if (next <= 0) continue;
-                if ((next & 1) != 0) requestedSeat[i] = null;
-                if ((next & 2) == 0) continue;
-                pendingSeatReports &= ~(1 << i);
-                carSets(level, n, changed);
-                carSets(on, active, changed);
-                if (followed.contains(level)) changed.put(level, n);
-                if (followed.contains(on)) changed.put(on, active);
-            }
+        int n = vehicle(151,climateSteps,(live ? 1 : 0) | (commanding ? 2 : 0),reported.size(),row,now,0);
+        if (n < 0) throw new IllegalStateException("VS observation");
+        System.arraycopy(row, 0, seatJournal, 0, seatJournal.length);
+        if (n == 0) return Collections.emptyList();
+        int[] plan = Arrays.copyOfRange(row, seatJournal.length, seatJournal.length + 3*n);
+        Map<Object,Object> changed = new LinkedHashMap<Object,Object>();
+        for (int i=0; i<plan.length; i+=3) {
+            Long id = (plan[i] & 0xffffffffL) | ((long)plan[i+1] << 32);
+            int action = plan[i+2];
+            if ((action & 1) != 0) heldSince.remove(id);
+            if ((action & 2) != 0) carSets(id, reported.get(id), changed);
+            if ((action & 4) != 0 && followed.contains(id)) changed.put(id, reported.get(id));
         }
         Out notify = updateNotify(changed);
         return notify == null ? Collections.<Out>emptyList() : Collections.singletonList(notify);
     }
 
-    private Map<Object, Object> follow(int lane, List<Object> iids, Object transaction, int[] stats) {
-        Map<Object, Object> held = new LinkedHashMap<Object, Object>();
-        Map<Object, Object> missing = new LinkedHashMap<Object, Object>();
-        List<String> named = new ArrayList<String>();
-        List<String> seatSubscriptions = new ArrayList<String>();
-        int registered = 0;
-        for (Object o : iids) {
-            Long iid = OpackCodec.asLong(o);
-            if (iid == null) continue;
-            int index = SeatSnapshot.index(iid);
-            if (!hiddenClimate.contains(iid) && values.containsKey(iid) && index >= 0) registered |= 1 << index;
-            if (!hiddenClimate.contains(iid) && followed.add(iid) && seatDiagnostic(iid))
-                seatSubscriptions.add(Long.toString(iid));
-            if (values.containsKey(iid)) held.put(iid, values.get(iid));
-            else missing.put(iid, NO_VALUE);
-            if (names.containsKey(iid)) named.add(names.get(iid));
+    // Bound the JNI call count even on a large registration. The first six
+    // words are cumulative counters, seat mask and special subscriptions.
+    private static final int CHUNK = 128;
+    private static void inspectIids(int[] row, List<Object> ids, int at, int n,
+            VehicleState owner, boolean register) {
+        for (int i=0; i<n; i++) {
+            Long id = OpackCodec.asLong(ids.get(at+i));
+            int p = 6+3*i;
+            row[p] = id==null ? 0 : id.intValue();
+            row[p+1] = id==null ? 0 : (int)(id >>> 32);
+            row[p+2] = id==null ? -1 : owner==null ? 0 : (owner.values.containsKey(id)?1:0)
+                    | (owner.hiddenClimate.contains(id)?2:0);
         }
-        if (stats != null) {
-            stats[0] = held.size();
-            stats[1] = missing.size();
-        }
-        out.log("VS phone follows " + iids.size() + " values (" + join(named) + "), " + held.size() + " of them set");
-        out.log(followSummary(iids));
-        if (!seatSubscriptions.isEmpty()) out.log("VS register lane=" + lane + " iids=" + join(seatSubscriptions));
-        if (registered != 0 && seatSnapshot != null) seatSnapshot.register(lane, registered);
-        Map<Object, Object> answer = dict("command", "registerResponse", "transactionID", transaction, "values", held);
-        if (!missing.isEmpty()) answer.put("errors", missing);
-        return answer;
+        if (vehicle(66,register?1:0,n,0,row,0,0)!=0) throw new IllegalStateException("VS query");
     }
 
-    /**
-     * vsfollow v=1: numbers only and at most 120 bytes, so the detail log's 512-character cut never hides it. c512,
-     * c768 and c1024 count the requested identifiers in [512,768), [768,1024) and [1024,1280).
-     */
-    static String followSummary(List<Object> iids) {
-        int total = 0, c512 = 0, c768 = 0, c1024 = 0;
-        for (Object o : iids) {
-            if (total < 99999) total++;
-            Long iid = OpackCodec.asLong(o);
-            if (iid == null || iid < 512 || iid >= 1280) continue;
-            if (iid < 768) {
-                if (c512 < 99999) c512++;
-            } else if (iid < 1024) {
-                if (c768 < 99999) c768++;
-            } else if (c1024 < 99999) {
-                c1024++;
+    private Out query(int lane, List<Object> ids, Object ticket, int[] stats, boolean register) {
+        Map<Object,Object> held = new LinkedHashMap<Object,Object>();
+        Map<Object,Object> missing = new LinkedHashMap<Object,Object>();
+        List<String> named = new ArrayList<String>();
+        List<String> seats = new ArrayList<String>();
+        if (live && ids.contains(GUIDANCE)) {
+            int level = guidance(false, null);
+            if (register) logGuidance(false, level);
+            if (level >= 0) values.put(GUIDANCE, (long)level);
+            else values.remove(GUIDANCE);
+        }
+        int[] row = new int[6+3*Math.min(CHUNK,ids.size())];
+        for (int at=0; at<ids.size(); at+=CHUNK) {
+            int n=Math.min(CHUNK,ids.size()-at);
+            inspectIids(row,ids,at,n,this,register);
+            for (int i=0;i<n;i++) {
+                int flags=row[8+3*i];
+                if (flags==0) continue;
+                Long iid=OpackCodec.asLong(ids.get(at+i));
+                if ((flags&4)!=0 && followed.add(iid) && (flags&8)!=0) seats.add(Long.toString(iid));
+                if ((flags&1)!=0) held.put(iid,values.get(iid));
+                if ((flags&2)!=0) missing.put(iid,NO_VALUE);
+                if (names.containsKey(iid)) named.add(names.get(iid));
             }
         }
-        return "vsfollow v=1 total=" + total + " c512=" + c512 + " c1024=" + c1024 + " c768=" + c768;
+        stats[0]=held.size();stats[1]=missing.size();stats[2]=row[5];
+        if (register) {
+            out.log("VS phone follows " + ids.size() + " values (" + join(named) + "), " + held.size() + " of them set");
+            out.log(summary(row));
+            if (!seats.isEmpty()) out.log("VS register lane=" + lane + " iids=" + join(seats));
+            if (row[4]!=0 && seatSnapshot!=null) seatSnapshot.register(lane,row[4]);
+        } else out.log("VS phone reads " + join(named));
+        Out out = new Out(lane, OpackCodec.reply(register ? 2 : 3, ticket, held, missing));
+        out.mediaLevel = levelIn(held);
+        out.mediaVolume = register && out.mediaLevel >= 0;
+        return out;
     }
 
-    private Map<Object, Object> read(List<Object> iids, Object transaction, int[] stats) {
-        Map<Object, Object> held = new LinkedHashMap<Object, Object>();
-        Map<Object, Object> missing = new LinkedHashMap<Object, Object>();
-        List<String> named = new ArrayList<String>();
-        for (Object o : iids) {
-            Long iid = OpackCodec.asLong(o);
-            if (iid == null) continue;
-            if (names.containsKey(iid)) named.add(names.get(iid));
-            if (values.containsKey(iid)) held.put(iid, values.get(iid));
-            else missing.put(iid, NO_VALUE);
-        }
-        if (stats != null) {
-            stats[0] = held.size();
-            stats[1] = missing.size();
-        }
-        out.log("VS phone reads " + join(named));
-        Map<Object, Object> answer = dict("command", "readResponse", "transactionID", transaction);
-        if (!held.isEmpty()) answer.put("values", held);
-        if (!missing.isEmpty()) answer.put("errors", missing);
-        return answer;
+    private static String summary(int[] row) {
+        return kr.danpung.dnative.DCarPlayBridge.vehicleReport(8, Arrays.copyOf(row, 4));
+    }
+
+    static String followSummary(List<Object> ids) {
+        int[] row = new int[6+3*CHUNK];
+        for (int at=0;at<ids.size();at+=CHUNK) inspectIids(row,ids,at,Math.min(CHUNK,ids.size()-at),null,false);
+        return summary(row);
     }
 
     // IID 260 is already decoded. Only inspect the named CPRouteSegment fields.
     // Public CarPlay names are a probe, not a guarantee about the VS wire schema.
     private void observeLegs(Object value) {
         try {
-            if (!"1".equals(Class.forName("android.os.SystemProperties")
-                    .getMethod("get", String.class, String.class)
-                    .invoke(null, "persist.danpung.log", ""))) return;
-            int shape = 0, lanes = 0, off = 0, good = 0, pref = 0;
-            if (value instanceof List) {
-                List<?> legs = (List<?>) value;
-                shape = 1;
-                // Multiple legs have no unambiguous current binding in this write.
-                if (legs.size() == 1) {
-                    Object leg = legs.get(0);
-                    if (get(leg, "laneGuidances") instanceof List) shape = 2;
-                    Object current = get(get(leg, "currentLaneGuidance"), "lanes");
-                    if (current instanceof List) {
-                        shape = 3;
-                        List<?> rows = (List<?>) current;
-                        if (rows.size() >= 1 && rows.size() <= 8) {
-                            lanes = rows.size();
-                            for (int i = 0; i < lanes; i++) {
-                                Object s = get(rows.get(i), "status");
-                                if (!(s instanceof Long) || (Long) s < 0 || (Long) s > 2) {
-                                    off = good = pref = 0;
-                                    break;
-                                }
-                                if ((Long) s == 0) off |= 1 << i;
-                                else if ((Long) s == 1) good |= 1 << i;
-                                else pref |= 1 << i;
-                            }
-                            if ((off | good | pref) == (1 << lanes) - 1) shape = 4;
-                        }
-                    }
-                }
+            if (!"1".equals(DanpungClimate.prop("persist.danpung.log"))) return;
+            List<Object> legs = list(value);
+            Object leg = legs.size()==1 ? legs.get(0) : null;
+            Object current = get(get(leg,"currentLaneGuidance"),"lanes");
+            List<Object> rows = list(current);
+            int[] view = new int[11];
+            view[0] = vehicle(129, 3, 0, 0, traffic, 0, 0);
+            view[1] = kr.danpung.usbexisting.WirelessPolicy.bits(value instanceof List,
+                    get(leg,"laneGuidances") instanceof List, current instanceof List);
+            view[2] = rows.size();
+            for (int i=0; i<rows.size() && i<8; i++) {
+                Object status = get(rows.get(i),"status");
+                view[3+i] = status instanceof Long && ((Long)status).intValue()==(Long)status
+                        ? ((Long)status).intValue() : -1;
             }
-            vsLaneSequence = vsLaneSequence >= 99999999 ? 1 : vsLaneSequence + 1;
-            String row = "cpdiag v=1 seq=" + vsLaneSequence + " stage=17 shape=" + shape
-                    + " lanes=" + lanes + " off=" + off + " good=" + good + " pref=" + pref;
+            String row = kr.danpung.dnative.DCarPlayBridge.vehicleReport(10, view);
+            if (row == null) return;
             if (live) android.util.Log.i("DanpungCpLanes", row);
             else out.log(row);
         } catch (Throwable ignored) { } // Diagnostics must not change VS acknowledgments.
@@ -778,50 +605,54 @@ final class VehicleState {
     private List<Out> write(int lane, Map<Object, Object> written, Object transaction, int[] stats) {
         Map<Object, Object> results = new LinkedHashMap<Object, Object>();
         Map<Object, Object> changed = new LinkedHashMap<Object, Object>();
-        Map<Object, Object> permitted = new LinkedHashMap<Object, Object>();
-        boolean enabled = !live || DanpungClimate.controlsOn(), volume = enabled;
+        Map<Long, Object> permitted = new LinkedHashMap<Long, Object>();
         Car c = car;
-        if (c instanceof DCoreClimateClient && !((DCoreClimateClient)c).stateFresh()) enabled = false;
+        int facts = (live ? 1 : 0) | (live && DanpungClimate.controlsOn() ? 2 : 0)
+                | (c instanceof DCoreClimateClient ? 4 : 0)
+                | (c instanceof DCoreClimateClient && ((DCoreClimateClient)c).stateFresh() ? 8 : 0)
+                | (themeOnly ? 16 : 0) | (c != null ? 32 : 0);
+        int plan = vehicle(112,facts,0,0,null,0,0);
+        if (plan < 0) throw new IllegalStateException("VS write");
+        boolean enabled = (plan & 1) != 0;
         int actions = 0;
         long viewClick = -1;
-        boolean mixedView = demo != null && written.size() != 1 && written.containsKey(CpDemoPage.VIEW);
+        int controls = (demo!=null?1:0)|(written.containsKey(CpDemoPage.VIEW)?2:0)|(live?4:0)
+                | (enabled ? 8 : 0) | (c instanceof DCoreClimateClient ? 32 : 0);
         for (Map.Entry<Object, Object> e : written.entrySet()) {
             Long iid = OpackCodec.asLong(e.getKey());
             if (iid == null) continue;
             Object v = e.getValue();
-            if (mixedView) {
-                results.put(iid, NO_VALUE);
-                continue;
-            }
-            if (demo != null && iid == CpDemoPage.VIEW) {
-                if (Long.valueOf(1L).equals(v)) demo.note(lane, 4, 4, 0);
-                if (enabled && CpDemoPage.requested()) viewClick = demo.acceptView(transaction, v);
-                results.put(iid, viewClick >= 0 ? WRITTEN : NO_VALUE);
-                if (viewClick >= 0) {
-                    changed.put(iid, 0L);
-                    actions++;
+            int action = DCoreCpMap.writePlan(controls | (writable.contains(iid) ? 16 : 0),
+                    written.size(), climateSteps, iid, v);
+            if (action < 0) throw new IllegalStateException("VS write plan");
+            if ((action & SEAT_LOG) != 0 && seatSnapshot != null) seatSnapshot.write(iid,v);
+            int route = action & 15;
+            if ((route >= 1 && route <= 5) || route == 7) {
+                boolean ok;
+                if (route == 7) {
+                    int level = (plan & 2) != 0 ? guidance(true, v) : -1;
+                    logGuidance(true, level);
+                    ok = level >= 0;
+                    if (ok) {
+                        carSets(iid, (long)level, changed);
+                        if (!Long.valueOf(level).equals(v)) changed.put(iid, (long)level);
+                    }
+                } else if (route == 5) {
+                    ok = setMusic(iid, v, (plan & 2) != 0, changed);
+                } else if (route == 1) {
+                    if ((action & NOTE_VIEW) != 0) demo.note(lane, 4, 4, 0);
+                    if (enabled && CpDemoPage.requested()) viewClick = demo.acceptView(transaction, v);
+                    ok = viewClick >= 0;
+                    if (ok) changed.put(iid, 0L);
+                } else {
+                    ok = enabled && CpDemoPage.requested() && demo.press(iid, v, changed);
+                    if (ok) demo.note(lane, 4, route-1, 0);
                 }
-                continue;
-            }
-            if (demo != null && demo.button(iid)) {
-                // This local, momentary UI action never enters the DCore command map.
-                boolean ok = enabled && written.size() == 1 && CpDemoPage.requested()
-                        && demo.press(iid, v, changed);
-                if (ok) demo.note(lane, 4, iid == CpDemoPage.TURN ? 1 : iid == CpDemoPage.NEXT ? 2 : 3, 0);
                 results.put(iid, ok ? WRITTEN : NO_VALUE);
                 if (ok) actions++;
                 continue;
             }
-            if (live && CpVolumeLink.item(iid)) {
-                // Only the music slider is connected. A stale climate connection says nothing about the volume.
-                boolean ok = setMusic(iid, v, volume, changed);
-                results.put(iid, ok ? WRITTEN : NO_VALUE);
-                if (ok) actions++;
-                continue;
-            }
-            if (seatSnapshot != null && SeatSnapshot.index(iid) >= 0) seatSnapshot.write(iid,v);
-            if (!writable.contains(iid) || !enabled || !DCoreCpMap.acceptable(climateSteps, iid, v)
-                    || (live && c instanceof DCoreClimateClient && !((DCoreClimateClient)c).canWrite(iid, v))) {
+            if (route != 6 || ((action & OEM_CHECK) != 0 && !((DCoreClimateClient)c).canWrite(iid,v))) {
                 out.log("VS phone may not write value " + iid);
                 results.put(iid, NO_VALUE);
                 continue;
@@ -830,43 +661,36 @@ final class VehicleState {
             else out.log("VS phone wrote " + names.get(iid));
             results.put(iid, WRITTEN);
             permitted.put(iid,v);
-            if (iid.longValue() == 260L) observeLegs(v);
+            if ((action & OBSERVE_LEGS) != 0) observeLegs(v);
             // The phone has requested a physical seat level. Its next complete OEM reading
             // supplies both characteristics, including when the actuator declines the request.
-            int seat = seatPair(iid);
-            if (live && seat >= 0) {
-                pendingSeatReports |= 1 << seat;
-                // A level and its on switch can occur in one transaction. Prefer
-                // the more specific level regardless of dictionary order.
-                if (iid == LEVELLED[seat][0] || !written.containsKey(LEVELLED[seat][0])) {
-                    requestedSeat[seat] = v;
-                    seatDeadline[seat] = monoMs() + SEAT_CONFIRM_MS;
-                }
+            if ((action & SEAT_PAIR) != 0) {
+                int seat = action >>> 9;
+                int withLevel = written.containsKey(LEVELLED[seat][0]) ? 1 : 0;
+                long value = DCoreCpMap.raw(v);
+                if (vehicle(108,climateSteps,iid.intValue(),withLevel,seatJournal,value,monoMs()) != 0)
+                    throw new IllegalStateException("VS seat");
                 continue;
             }
             // LIVI hides a notification history entry here; M3 keeps no history, so nothing to hide
             Object before = values.put(iid, v);
             if (!same(before, v) && followed.contains(iid)) changed.put(iid, v);
         }
-        if (c == null && !live && !themeOnly) {
+        if ((plan & 4) != 0) {
             settle(permitted, changed);
-        } else if (c != null && enabled) {
+        } else if ((plan & 8) != 0) {
             // a real car: it does what LIVI's rules do itself, and the reader shows the result
-            Map<Long, Object> sent = new LinkedHashMap<Long, Object>();
             long now = monoMs();
-            for (Map.Entry<Object, Object> e : permitted.entrySet()) {
-                Long iid = OpackCodec.asLong(e.getKey());
-                sent.put(iid, e.getValue());
+            for (Long iid : permitted.keySet())
                 if (!live || seatPair(iid) < 0) heldSince.put(iid, now);
-            }
-            if (!sent.isEmpty()) c.phoneWrote(this, sent, new TreeMap<Long, Object>(values));
+            if (!permitted.isEmpty()) c.phoneWrote(this, permitted, new TreeMap<Long, Object>(values));
         }
         if (stats != null) {
             stats[0] = permitted.size() + actions;
             stats[1] = results.size() - stats[0];
         }
         List<Out> answers = new ArrayList<Out>();
-        Out reply = new Out(lane, wrap(dict("command", "writeResponse", "transactionID", transaction, "errors", results)));
+        Out reply = new Out(lane, OpackCodec.reply(4, transaction, null, results));
         reply.viewClick = viewClick;
         answers.add(reply);
         Out notify = updateNotify(changed);
@@ -874,224 +698,142 @@ final class VehicleState {
         return answers;
     }
 
-    private Map<Object, Object> control(Map<Object, Object> commands, Object transaction, int[] stats) {
+    private Out control(int lane, Map<Object, Object> commands, Object transaction, int[] stats) {
         Map<Object, Object> answered = new LinkedHashMap<Object, Object>();
         Map<Object, Object> refused = new LinkedHashMap<Object, Object>();
         for (Map.Entry<Object, Object> e : commands.entrySet()) {
             Long iid = OpackCodec.asLong(e.getKey());
-            if (demo != null && Long.valueOf(CpDemoPage.IMAGE).equals(iid)) {
-                Object args = e.getValue();
-                boolean empty = args == null || (args instanceof Map && ((Map<?, ?>)args).isEmpty());
-                byte[] data = commands.size() == 1 && empty && CpDemoPage.requested()
-                        ? demo.archive(monoMs()) : null;
+            String name = iid == null ? null : controls.get(iid);
+            Object args = e.getValue();
+            int facts = kr.danpung.usbexisting.WirelessPolicy.bits(demo != null,
+                    args == null || (args instanceof Map && ((Map<?,?>)args).isEmpty()),
+                    demo != null && CpDemoPage.requested(), name != null, live,
+                    name != null && live && DanpungClimate.controlsOn());
+            int route = vehicle(140, facts, commands.size(), 0, null, iid == null ? -1 : iid, 0);
+            if (route == 2 || route == 3) {
+                byte[] data = route == 2 ? demo.archive(monoMs()) : null;
                 if (data == null) refused.put(iid, NO_VALUE);
                 else answered.put(iid, dict("imageArchive", data));
                 continue;
             }
-            String name = iid == null ? null : controls.get(iid);
-            if (name == null || (live && !DanpungClimate.controlsOn())) {
-                out.log("VS phone sent command " + shown(e.getKey()) + ", the car has none such");
+            if (route != 1) {
+                out.log("VS unknown control");
                 refused.put(e.getKey(), NO_SUCH_COMMAND);
                 continue;
             }
             // LIVI's radio controls; the car has no radio hooked up, so they are only logged
-            out.log("VS phone pressed " + name + " " + shown(e.getValue()));
+            out.log("VS phone pressed " + name);
             answered.put(e.getKey(), null);
         }
-        if (stats != null) {
-            stats[0] = answered.size();
-            stats[1] = refused.size();
-        }
-        Map<Object, Object> answer = dict("command", "controlResponse", "transactionID", transaction);
-        if (!answered.isEmpty()) answer.put("values", answered);
-        if (!refused.isEmpty()) answer.put("errors", refused);
-        return answer;
+        stats[0] = answered.size();
+        stats[1] = refused.size();
+        stats[2] = answered.containsKey(CpDemoPage.IMAGE) ? 1 : 0;
+        return new Out(lane, OpackCodec.reply(5, transaction, answered, refused));
     }
 
-    /** the empty notification history LIVI sends when the phone follows it */
     private List<Out> historyUpdate() {
         List<Out> answers = new ArrayList<Out>();
-        for (int n = 0; n < HISTORY_SLOTS; n++) {
-            long iid = historySlot(n);
-            Object[] group = { iid + 1, "", iid + 2, "", iid + 3, 0L, iid + 4, "", iid + 5, 0L, iid + 6, true, iid + 7, true };
+        int[] rows = new int[140];
+        int count = vehicle(136,0,0,0,rows,0,0);
+        Object[] types = { "", 0L, true };
+        for (int start = 0; start < count * 14; start += 14) {
             Map<Object, Object> pairs = new LinkedHashMap<Object, Object>();
-            for (int i = 0; i < group.length; i += 2) {
-                values.put((Long) group[i], group[i + 1]);
-                pairs.put(group[i], group[i + 1]);
+            for (int i = start; i < start + 14; i += 2) {
+                Long id = (long)rows[i];
+                Object value = types[rows[i+1]];
+                values.put(id, value);
+                pairs.put(id, value);
             }
             answers.add(updateNotify(pairs));
         }
         return answers;
     }
 
-    static long historySlot(int n) {
-        return HISTORY + 1 + 8 * n;
-    }
-
     // ---- LIVI rules.rs ----
 
-    private void settle(Map<Object, Object> written, Map<Object, Object> changed) {
-        keepZonesSynced(written, changed);
-        switchByLevel(written, changed);
-        followAuto(written, changed);
-        runMaxAc(written, changed);
-        muteByVolume(written, changed);
-    }
-
-    /** the value written for iid, or NONE */
-    private static Object find(Map<Object, Object> written, long iid) {
-        for (Map.Entry<Object, Object> e : written.entrySet()) {
-            Long k = OpackCodec.asLong(e.getKey());
-            if (k != null && k == iid) return e.getValue();
+    // Only the detached preview uses the LIVI rules. Apply the native plan
+    // in order so all retained snapshots hold the original OPACK values.
+    private void settle(Map<Long, Object> written, Map<Object, Object> changed) {
+        int[] row = new int[26 * 7];
+        int size = vehicle(63, 0, 0, 0, row, 0, 0);
+        if (size <= 0 || size > row.length / 7) return;
+        for (int i = 0; i < size; i++) {
+            Long id = (long)row[i];
+            DCoreCpMap.capture(written, id, row, size + 6*i);
+            DCoreCpMap.capture(values, id, row, size + 6*i + 3);
         }
-        return NONE;
-    }
-
-    private static final Object NONE = new Object();
-
-    private void muteByVolume(Map<Object, Object> written, Map<Object, Object> changed) {
-        Long volume = OpackCodec.asLong(values.get(VOLUME));
-        long level = volume == null ? 0 : volume;
-        Object mute = find(written, MUTE), loud = find(written, VOLUME);
-        if (Boolean.TRUE.equals(mute) && level > 0) {
-            resume.put(VOLUME, level);
-            carSets(VOLUME, 0L, changed);
-        } else if (Boolean.FALSE.equals(mute) && level == 0) {
-            Object back = resume.containsKey(VOLUME) ? resume.get(VOLUME) : (Object) 50L;
-            carSets(VOLUME, back, changed);
-        } else if (mute == NONE && loud instanceof Long && (Long) loud > 0) {
-            carSets(MUTE, false, changed);
-        }
-    }
-
-    private void keepZonesSynced(Map<Object, Object> written, Map<Object, Object> changed) {
-        if (!Boolean.TRUE.equals(values.get(ZONES_SYNCED))) return;
-        if (find(written, PASSENGER_TARGET) != NONE && find(written, ZONES_SYNCED) == NONE) {
-            carSets(ZONES_SYNCED, false, changed);
-        } else if (values.containsKey(DRIVER_TARGET)) {
-            carSets(PASSENGER_TARGET, values.get(DRIVER_TARGET), changed);
-        }
-    }
-
-    private void switchByLevel(Map<Object, Object> written, Map<Object, Object> changed) {
-        for (long[] pair : LEVELLED) {
-            long levelIid = pair[0], onIid = pair[1];
-            Object level = find(written, levelIid), on = find(written, onIid);
-            if (level instanceof Long) {
-                carSets(onIid, (Long) level > 0, changed);
-            } else if (on instanceof Boolean) {
-                boolean isOn = (Boolean) on;
-                boolean held = values.containsKey(levelIid);
-                Object now = values.get(levelIid);
-                boolean zero = held && Long.valueOf(0).equals(now);
-                if (!isOn && !zero) {
-                    if (held) resume.put(levelIid, now);
-                    carSets(levelIid, 0L, changed);
-                } else if (isOn && zero) {
-                    Object back = resume.containsKey(levelIid) ? resume.get(levelIid) : (Object) 1L;
-                    carSets(levelIid, back, changed);
-                }
+        int count = vehicle(106, beforeMaxAc != null ? 1 : 0, 0, 0, row, 0, 0);
+        for (int i = 0; i < count * 3; i += 3) {
+            Long id = (long)row[i + 1];
+            long value = row[i + 2];
+            switch (row[i]) {
+                case 1: carSets(id, value != 0, changed); break;
+                case 2: carSets(id, value, changed); break;
+                case 3: carSets(id, (double)value, changed); break;
+                case 4: carSets(id, values.get(value), changed); break;
+                case 5: resume.put(id, values.get(id)); break;
+                case 6: carSets(id, resume.containsKey(id) ? resume.get(id) : (Object)value, changed); break;
+                case 7: beforeMaxAc = new ArrayList<Object[]>(); break;
+                case 8: if (values.containsKey(id)) beforeMaxAc.add(new Object[]{id, values.get(id)}); break;
+                case 9:
+                    if (beforeMaxAc != null)
+                        for (Object[] pair : beforeMaxAc) carSets((Long)pair[0], pair[1], changed);
+                    beforeMaxAc = null;
+                    break;
+                case 10: beforeMaxAc = null; break;
+                default: throw new IllegalStateException("preview operation");
             }
         }
     }
 
-    private void followAuto(Map<Object, Object> written, Map<Object, Object> changed) {
-        Object auto = find(written, AUTO_CLIMATE);
-        if (auto instanceof Boolean) {
-            carSets(FAN_AUTO, auto, changed);
-            for (long vent : VENTS) carSets(vent + 2, auto, changed);
-            return;
-        }
-        boolean fanByHand = find(written, FAN_LEVEL) != NONE || find(written, FAN_ON) != NONE;
-        boolean ventsByHand = false;
-        for (long vent : VENTS) ventsByHand |= find(written, vent + 1) != NONE;
-        if (fanByHand) carSets(FAN_AUTO, false, changed);
-        if (ventsByHand) for (long vent : VENTS) carSets(vent + 2, false, changed);
-        if (fanByHand || ventsByHand) carSets(AUTO_CLIMATE, false, changed);
-    }
-
-    private void runMaxAc(Map<Object, Object> written, Map<Object, Object> changed) {
-        Object[][] takes = { { DRIVER_TARGET, TEMPERATURE_LO }, { PASSENGER_TARGET, TEMPERATURE_LO },
-                { COMPRESSOR, true }, { RECIRCULATION, true }, { FAN_LEVEL, 7L }, { FAN_ON, true },
-                { FAN_AUTO, false }, { AUTO_CLIMATE, false } };
-        Object max = find(written, MAX_AC);
-        boolean tookWritten = false;
-        for (Object[] t : takes) tookWritten |= find(written, (Long) t[0]) != NONE;
-        if (Boolean.TRUE.equals(max) && beforeMaxAc == null) {
-            beforeMaxAc = new ArrayList<Object[]>();
-            for (Object[] t : takes) if (values.containsKey(t[0])) beforeMaxAc.add(new Object[] { t[0], values.get(t[0]) });
-            for (Object[] t : takes) carSets((Long) t[0], t[1], changed);
-        } else if (Boolean.FALSE.equals(max)) {
-            List<Object[]> before = beforeMaxAc;
-            beforeMaxAc = null;
-            if (before != null) for (Object[] t : before) carSets((Long) t[0], t[1], changed);
-        } else if (beforeMaxAc != null && tookWritten) {
-            beforeMaxAc = null;
-            carSets(MAX_AC, false, changed);
-        }
-    }
-
     private void carSets(Long iid, Object v, Map<Object, Object> changed) {
-        if (hiddenClimate.contains(iid)) return;
         Object prior = values.get(iid);
-        if ((prior != null || values.containsKey(iid)) && same(prior, v)) return;
-        // Volumes can change ten times a second. cpvoltx records when they were sent, not the level.
-        if (names.containsKey(iid) && iid != VOLUME && iid != MUTE && iid != MEDIA_LEVEL)
-            out.log("VS car set " + names.get(iid) + " to " + shown(v));
-        values.put(iid, v);
-        if (followed.contains(iid)) changed.put(iid, v);
         Long notifier = notifiers.get(iid);
-        if (notifier != null && names.containsKey(iid)) {
-            Long count = OpackCodec.asLong(values.get(notifier));
-            long next = ((count == null ? 0 : count) + 1) % 256;
+        Long count = notifier == null ? null : OpackCodec.asLong(values.get(notifier));
+        int facts = (hiddenClimate.contains(iid) ? 1 : 0)
+                | ((prior != null || values.containsKey(iid)) && same(prior,v) ? 2 : 0)
+                | (followed.contains(iid) ? 4 : 0) | (names.containsKey(iid) ? 8 : 0)
+                | (notifier == null ? 0 : 16 | (followed.contains(notifier) ? 32 : 0));
+        int action = vehicle(111,facts,0,0,null,iid,count == null ? 0 : count);
+        if (action <= 0) return;
+        if ((action & 2) != 0) out.log("VS car set " + names.get(iid) + " to " + shown(v));
+        values.put(iid, v);
+        if ((action & 4) != 0) changed.put(iid, v);
+        if ((action & 8) != 0) {
+            long next = action >>> 8;
             values.put(notifier, next);
-            if (followed.contains(notifier)) changed.put(notifier, next);
+            if ((action & 16) != 0) changed.put(notifier, next);
         }
     }
-
-    // ---- LIVI wire.rs ----
 
     private static int seatPair(long iid) {
         return vehicle(51, 0, 0, 0, null, iid, 0);
     }
 
-    private static boolean seatDiagnostic(long iid) {
-        return iid == 571 || seatPair(iid) >= 0;
-    }
-
     synchronized void retrySeatReports(int pairs) {
-        pendingSeatReports |= pairs;
+        vehicle(110,0,0,pairs,seatJournal,0,0);
     }
 
     private static Out updateNotify(Map<Object, Object> changed) {
         if (changed.isEmpty()) return null;
-        List<String> seats = new ArrayList<String>();
-        int pairs = 0;
-        for (Map.Entry<Object,Object> entry : changed.entrySet()) {
-            Long iid = OpackCodec.asLong(entry.getKey());
-            Object value = entry.getValue();
-            if (iid == null || !seatDiagnostic(iid) || !(value instanceof Boolean || value instanceof Long)) continue;
-            seats.add(iid + "=" + value);
-            int pair = seatPair(iid);
-            if (pair >= 0) pairs |= 1 << pair;
-        }
-        Out reply = new Out(HIGH, wrap(dict("command", "updateNotify", "values", changed)), join(seats), pairs,
-                seats.isEmpty() ? null : SeatSnapshot.sentValues(changed));
-        reply.mediaVolume = mediaLevel(changed);
+        int[] row = new int[52];
+        String summary = SeatSnapshot.report(changed, row);
+        Out reply = new Out(HIGH, OpackCodec.reply(6, null, changed, null),
+                summary == null ? "" : summary, summary == null ? 0 : row[13],
+                summary == null ? null : Arrays.copyOf(row,13));
         reply.mediaLevel = levelIn(changed);
+        reply.mediaVolume = reply.mediaLevel >= 0;
         return reply;
     }
 
     static byte[] wrap(Object inner) {
-        return OpackCodec.encode(dict("pluginID", PLUGIN_ID, "pluginData", OpackCodec.encode(inner)));
+        return OpackCodec.encode(inner, true);
     }
 
     static String shown(Object v) {
-        if (v instanceof byte[]) return ((byte[]) v).length + " B";
-        if (v instanceof List && ((List<?>) v).size() > 4) return ((List<?>) v).size() + " items";
-        if (v == null) return "null";
-        if (v instanceof Map || v instanceof List) return Opack.show(v);
-        return String.valueOf(v);
+        if (v == null || v instanceof String || v instanceof Number || v instanceof Boolean)
+            return String.valueOf(v);
+        return Opack.text(OpackCodec.describe(v, true));
     }
 
     // ---- small helpers ----
@@ -1116,36 +858,8 @@ final class VehicleState {
         return v instanceof Map ? (Map<Object, Object>) v : new LinkedHashMap<Object, Object>();
     }
 
-    static boolean hasIid(List<Object> iids, long iid) {
-        for (Object o : iids) {
-            Long n = OpackCodec.asLong(o);
-            if (n != null && n == iid) return true;
-        }
-        return false;
-    }
-
     /** OPACK value equality, as LIVI's Value compares (data by content) */
-    static boolean same(Object a, Object b) {
-        if (a == b) return true;
-        if (a == null || b == null) return false;
-        if (a instanceof byte[] && b instanceof byte[]) return Arrays.equals((byte[]) a, (byte[]) b);
-        if (a instanceof List && b instanceof List) {
-            List<?> x = (List<?>) a, y = (List<?>) b;
-            if (x.size() != y.size()) return false;
-            for (int i = 0; i < x.size(); i++) if (!same(x.get(i), y.get(i))) return false;
-            return true;
-        }
-        if (a instanceof Map && b instanceof Map) {
-            List<?> x = new ArrayList<Object>(((Map<?, ?>) a).entrySet()), y = new ArrayList<Object>(((Map<?, ?>) b).entrySet());
-            if (x.size() != y.size()) return false;
-            for (int i = 0; i < x.size(); i++) {
-                Map.Entry<?, ?> p = (Map.Entry<?, ?>) x.get(i), q = (Map.Entry<?, ?>) y.get(i);
-                if (!same(p.getKey(), q.getKey()) || !same(p.getValue(), q.getValue())) return false;
-            }
-            return true;
-        }
-        return a.equals(b);
-    }
+    static boolean same(Object a, Object b) { return OpackCodec.same(a, b); }
 
     static String join(List<String> parts) {
         StringBuilder s = new StringBuilder();

@@ -14,10 +14,12 @@ fn selected(mask: i32, id: i32) -> bool {
         .is_none_or(|i| mask & 1i32.wrapping_shl(i as u32) != 0)
 }
 
-fn pair(id: i32) -> Option<usize> {
-    HEAT.into_iter()
-        .chain(VENT)
-        .position(|level| id == level || id == level.wrapping_add(1))
+pub(super) fn pair(id: i32) -> Option<usize> {
+    // Each four-IID seat block contains the level and then the switch.
+    // Reject both gaps and unsigned underflow before selecting a journal slot.
+    const SPAN: u32 = 4 * (HEAT.len() + VENT.len()) as u32;
+    let offset = id.wrapping_sub(HEAT[0]) as u32;
+    (offset < SPAN && offset & 2 == 0).then_some((offset >> 2) as usize)
 }
 
 pub(super) fn bounds(range: i32) -> (i32, i32) {
@@ -28,7 +30,7 @@ pub(super) fn bounds(range: i32) -> (i32, i32) {
     }
 }
 
-fn acceptable(steps: i32, id: i32, kind: i32, raw: i64) -> bool {
+pub(super) fn acceptable(steps: i32, id: i32, kind: i32, raw: i64) -> bool {
     if matches!(id, DRIVER_TEMP | PASS_TEMP) {
         return in_range((steps >> 7) & 3, kind, raw);
     }
@@ -45,7 +47,7 @@ fn acceptable(steps: i32, id: i32, kind: i32, raw: i64) -> bool {
 // Another sample can arrive between writing the two parts of a seat
 // request. Wait for an internally consistent pair, independent of order.
 // Bit 0 retires the request. Bit 1 publishes both values atomically.
-fn seat(steps: i32, id: i32, facts: i32, value: i64, until: i64) -> i32 {
+pub(super) fn seat(steps: i32, id: i32, facts: i32, value: i64, until: i64) -> i32 {
     if pair(id).is_none()
         || !(0..=i64::from(maximum(steps, id))).contains(&value)
         || (value > 0) != (facts & 1 != 0)
@@ -54,6 +56,12 @@ fn seat(steps: i32, id: i32, facts: i32, value: i64, until: i64) -> i32 {
         return 0;
     }
     i32::from(facts & 4 == 0) | (i32::from(facts & 8 != 0 || facts & 16 == 0) << 1)
+}
+
+// A coincidentally matching sample in the middle of a button burst is
+// not a confirmation. A backwards clock, as before, expires the hold.
+pub(super) fn release(commanding: bool, equal: bool, age: i64) -> bool {
+    !(0..super::HOLD).contains(&age) || (!commanding && equal)
 }
 
 pub(super) fn dispatch(
@@ -80,7 +88,6 @@ pub(super) fn dispatch(
         47 => (a & !(3 << 29)) | (profile(<&Words>::try_from(data).ok()?).min(3) << 29),
         48 => i32::from(acceptable(a, b, c, x)),
         49 => seat(a, b, c, x, y),
-        50 => i32::from(!(0..super::HOLD).contains(&x) || a == 0 && b == 1),
         51 => pair(i32::try_from(x).ok()?)? as i32,
         _ => return None,
     })
@@ -89,6 +96,17 @@ pub(super) fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seat_blocks_match_the_catalogue_including_gaps() {
+        for id in (-1024..=4096).chain([i32::MIN, i32::MAX]) {
+            let expected = HEAT
+                .into_iter()
+                .chain(VENT)
+                .position(|key| id == key || id == key + 1);
+            assert_eq!(pair(id), expected);
+        }
+    }
 
     #[test]
     fn one_mask_drives_the_service_and_characteristic() {

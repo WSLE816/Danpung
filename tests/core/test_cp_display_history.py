@@ -14,7 +14,7 @@ import unittest
 from tests.core.candidate_artifacts import verified_image
 from tests.core.carplay_host_fixture import compile_host
 from tests.core.logd_archive_fixture import logd_members, qemu_arm
-from tools.build import host_library, javac, jdk
+from tools.build import ensure_wireless_host, host_library, javac, jdk
 
 import zipfile
 
@@ -86,10 +86,13 @@ class DisplayHistory(unittest.TestCase):
     def compile_ui_sync(self, tmp):
         cp=ROOT/"src/kr-cpclimate/java/kr/danpung/cpc"
         dnative=ROOT/"src/kr-cpclimate/java/kr/danpung/dnative"
+        ensure_wireless_host()
         javac(["-encoding","UTF-8","-d",tmp,cp/"OpackCodec.java",
+                        ROOT/"src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java",
                         ROOT/"src/kr-lanes/NativeFiles.java",
                         cp/"CpAppearance.java",dnative/"DCarPlayBridge.java",
-                        CLIMATE/"CpStreamBridgeFixture.java",
+                        ROOT/"tests/lanes/RuntimeFixture.java",
+                        CLIMATE/"CpStreamBridgeFixture.java", CLIMATE/"HostDCarPlayBridgeTest.java",
                         CLIMATE/"UiSyncPanelHistory.java"], check=True,timeout=45)
         return [jdk("java"), "-Xcheck:jni", "-Dtest.dcarplay=" + str(host_library("d-carplay", "DCarPlay"))]
 

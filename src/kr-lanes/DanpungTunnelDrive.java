@@ -2,6 +2,7 @@
 package kr.danpung;
 
 import android.os.SystemProperties;
+import kr.danpung.dnative.DLanesBridge;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 
@@ -16,12 +17,23 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
     private final DanpungTunnelDistance motion = new DanpungTunnelDistance();
     private WeakReference<Object> manager, service;
     private String owner;
-    private int cycle, raw, published, lastMode = -1, uncertainMeters = -1;
-    private long measured, source, lastRun, lastPaint, lastTrace, lastHud, cleared;
-    /** The last tick at which the successor of the passed turn was still coming, or 0. ended: how its estimate ended. */
-    private long waited;
-    private int ended;
-    private boolean scheduled, running, preparing, spent, approach, clearedNear;
+    // One frame per receiver, shared by the formatter and its Handler.
+    // The only references retained here are the owner's handles and timer.
+    private static final int RAW=0, SENT=1, UNKNOWN=2, RUN=3, PREPARING=4, APPROACH=5,
+            SPENT=6, REV=8, ENDED=9, MEASURED=10, PAINT=12;
+    private final int[] state=new int[29];
+    private int cycle;
+    private long source,cleared;
+    private boolean scheduled,clearedNear;
+
+    private int update(int op,int a,int b,int c,long now,long at) {
+        state[22]=a; state[23]=b; state[24]=c;
+        return DLanesBridge.guidance(op,state,now,at);
+    }
+
+    private long time(int field) {
+        return (state[field]&0xffffffffL) | ((long)state[field+1]<<32);
+    }
     int pending = -1;
     int error;
 
@@ -36,7 +48,7 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
     abstract void forget();
     void hudPainted(Object cluster) { }
     /** {metres, arrival time} of the phone's newest distance, even when the display does not follow it. */
-    long[] phone(Object receiver, long now) { return new long[]{raw, measured}; }
+    long[] phone(Object receiver, long now) { return new long[]{state[RAW],time(MEASURED)}; }
 
     // AA alone can reuse this output path for the final ordinary turn.
     // This never sets a tunnel pulse, holds a lease or extends parser age.
@@ -59,336 +71,289 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
                 && DanpungMainOwner.current(role, owner, now) && owns(receiver, cluster);
     }
 
-    final boolean overdue(long now, int speed) {
-        // A stale or lost sample cannot justify another extension at a
-        // crawl. Leave the ordinary fresh-packet and stopped windows intact.
-        return spent && speed != 0 && now >= measured && now - measured > 30000L;
+    final boolean overdue(long now,int speed) {
+        return update(136,1,speed,0,now,0)==1;
     }
 
     final boolean holding(long now) {
-        return !approach && motion.inside() && live(now);
+        return update(209,3,motion.inside()?1:0,0,now,0)==1 && current(now);
     }
 
-    private boolean live(long now) {
-        return running && !preparing && now >= lastRun && now - lastRun <= 1000L
-                && cycle == DanpungMapTheme.generation() && DanpungMainOwner.current(role, owner, now);
+    private boolean current(long now) {
+        return cycle==DanpungMapTheme.generation()
+                && DanpungMainOwner.current(role,owner,now);
     }
 
-    /** The formatter can override a distance, but the timer stays disarmed
-     * until the following real main write succeeds. */
-    final int preview(Object receiver, boolean same, int meters, long at, int code, long now) throws Exception {
-        if (meters <= 0 || meters > 1000000 || at <= 0 || at > now || (!enabled() && role != 1)) {
-            cancel();
-            return -1;
-        }
-        // A queued redraw of the same AA fix carries the original timestamp.
-        // Keep the measured displacement and its timer, even past SEED_MS.
-        if (approach && same && meters == raw && at == measured && matches(receiver) && live(now)
-                && valid(receiver, service.get(), now) && allowApproach(meters, now)) {
-            preparing = true;
-            error = code;
-            pending = published;
-            return pending;
-        }
-        // An actual position always supersedes the short-turn projection.
-        if (approach || preparing || !same || !matches(receiver) || !valid(receiver, service.get(), now)) cancel();
-        preparing = true;
-        error = code;
-        pending = -1;
-        if (running) {
+    // Only sent() can seed the timer. A redraw with the same phone timestamp
+    // reuses its measured displacement without advancing the position clock.
+    final int preview(Object receiver,boolean same,int meters,long at,int code,long now) throws Exception {
+        boolean current=same && matches(receiver) && valid(receiver,service.get(),now);
+        int flags=(role==1 ? 1 : 0) | (enabled() ? 2 : 0) | (current ? 4 : 0);
+        int plan=update(130,meters,flags,0,now,at);
+        if (plan<=0) { cancel();return -1; }
+        if (plan==3 && !allowApproach(meters,now)) plan=1;
+        if (plan==1) cancel();
+        int repeat=update(131,plan,0,0,now,at);
+        if (repeat<0) {cancel();return -1;}
+        error=code;
+        pending=repeat>0 ? repeat : -1;
+        if (plan==2 && state[RUN]!=0) {
             advance(now);
-            if (running) {
-                pending = motion.fix(meters, at, now);
-                int mode = motion.mode(now);
-                if (motion.terminal()) finish(mode, now);
-                else trace(mode, now);
+            if (state[RUN]!=0) {
+                pending=motion.fix(meters,at,now);
+                int mode=motion.mode(now);
+                if (motion.terminal()) finish(mode,now);
+                else trace(mode,now);
             }
         }
         return pending;
     }
 
-    /** The bridge records the real receipt and geometry before calling this. */
-    final void sent(Object receiver, Object cluster, int meters, long at, long now) throws Exception {
-        if (!preparing || receiver == null || cluster == null || meters <= 0 || meters > 1000000
-                || at <= 0 || at > now || !enabled() && !allowApproach(meters, now)) { cancel(); return; }
-        preparing = false;
-        cycle = DanpungMapTheme.generation();
-        owner = DanpungMainOwner.activeToken(role);
-        if (cycle < 0 || owner == null) { cancel(); return; }
-        if (!matches(receiver)) manager = new WeakReference<Object>(receiver);
-        if (service == null || service.get() != cluster) service = new WeakReference<Object>(cluster);
-        if (raw != meters && at >= measured) {
-            measured = at;
-            raw = meters;
-            spent = false;
-            waited = 0;
-        }
-        uncertainMeters = -1;
-        published = pending > 0 ? pending : meters;
-        if (!approach || pending < 0) lastPaint = now;
-        pending = -1;
-        DanpungTunnel.listener = this;
-        if (running) pulse(now);
+    final void sent(Object receiver,Object cluster,int meters,long at,long now) throws Exception {
+        if (receiver==null || cluster==null) {cancel();return;}
+        cycle=DanpungMapTheme.generation();
+        owner=DanpungMainOwner.activeToken(role);
+        boolean use=cycle>=0 && owner!=null && (enabled() || allowApproach(meters,now));
+        int plan=update(132,meters,pending,use?1:0,now,at);
+        if (plan<=0) {cancel();return;}
+        if (!matches(receiver)) manager=new WeakReference<Object>(receiver);
+        if (service==null || service.get()!=cluster) service=new WeakReference<Object>(cluster);
+        pending=-1;
+        DanpungTunnel.listener=this;
+        if (plan==2) pulse(now);
         else arm(now);
     }
 
     /** OEM receiver calls this after releasing DanpungTunnel.class. */
     public final void changed(int side) {
-        if (side != role) return;
-        synchronized (lock) {
+        if (side!=role) return;
+        synchronized(lock) {
             try {
-                if (manager == null || preparing) return;
-                long now = DanpungGuide.now();
-                if (approach) {
-                    if (DanpungTunnel.state(now) != 1) return;
-                    // Real OEM entry takes precedence. Preserve the wheel
-                    // integral when the last phone update is already old.
-                    if (!enabled()) { cancel(); return; }
-                    approach = false;
-                    source = DanpungTunnel.sourceEpoch();
+                if (manager==null || state[PREPARING]!=0) return;
+                long now=DanpungGuide.now();
+                if (state[APPROACH]!=0) {
+                    if (DanpungTunnel.projectionState(now)!=1) return;
+                    if (!enabled() || update(134,0,0,0,now,0)!=1) {cancel();return;}
+                    source=DanpungTunnel.sourceEpoch();
                 }
-                if (!running) {
+                if (state[RUN]==0) {
                     arm(now);
-                    // No estimate from a passed turn: the next distance may still wait and will need the speed at once.
-                    if (!running && waited == 0 && manager != null && enabled() && DanpungTunnel.state(now) == 1)
-                        completed(manager.get(), service.get(), DanpungTunnelDistance.MISSING, now);
+                    if (state[RUN]==0 && update(209,1,(manager!=null?1:0)|(enabled()?2:0)
+                            |(DanpungTunnel.projectionState(now)==1?4:0),0,now,0)==1)
+                        completed(manager.get(),service.get(),DanpungTunnelDistance.MISSING,now);
                     return;
                 }
-                Object receiver = manager.get(), cluster = service.get();
-                if (!enabled() || !valid(receiver, cluster, now)) { cancel(); return; }
-                int mode = advance(now);
-                if (!running) completed(receiver, cluster, mode, now);
-            } catch (Throwable unavailable) { cancel(); }
+                Object receiver=manager.get(),cluster=service.get();
+                if (!enabled() || !valid(receiver,cluster,now)) {cancel();return;}
+                int mode=advance(now);
+                if (state[RUN]==0) completed(receiver,cluster,mode,now);
+            } catch (Throwable unavailable) {cancel();}
         }
     }
 
     private void arm(long now) throws Exception {
-        if (spent || now < measured || now - measured > DanpungTunnelDistance.SEED_MS) return;
-        synchronized (DanpungTunnel.class) {
-            approach = DanpungTunnel.state(now) != 1;
-            source = DanpungTunnel.sourceEpoch();
+        if (update(133,0,0,0,now,0)!=1) return;
+        boolean outside;
+        synchronized(DanpungTunnel.class) {
+            outside=DanpungTunnel.projectionState(now)!=1;
+            source=DanpungTunnel.sourceEpoch();
         }
-        if (approach && !allowApproach(raw, now)) { approach = false; return; }
-        if (!approach && !enabled() || !valid(manager.get(), service.get(), now)) { cancel(); return; }
-        motion.start(raw, measured);
-        if (motion.terminal()) { cancel(); return; }
-        running = true;
-        lastMode = -1;
-        int mode = advance(now);
-        if (!running) return;
-        trace(mode, now);
-        pulse(now);
-    }
-
-    private int advanceApproach(long now) {
-        int gear = DanpungStandard.nearSamples(motion, measured, now);
-        int target = allowApproach(raw, now)
-                ? nearTarget(raw, motion.moved(), (int)(now - measured), motion.kmh(), gear) : -2;
-        int mode = motion.approach(target, measured, now);
-        if (mode >= DanpungTunnelDistance.MISSING) finish(mode, now);
-        return mode;
+        if (outside && !allowApproach(state[RAW],now)) return;
+        if (!outside && !enabled() || !valid(manager.get(),service.get(),now)) {cancel();return;}
+        motion.start(state[RAW],time(MEASURED));
+        if (motion.terminal() || update(134,outside?1:0,0,0,now,0)!=1) {cancel();return;}
+        int mode=advance(now);
+        if (state[RUN]!=0) {trace(mode,now);pulse(now);}
     }
 
     private int advance(long now) {
-        if (approach) return advanceApproach(now);
-        long exit;
-        synchronized (DanpungTunnel.class) {
-            int status = DanpungTunnel.state(now);
-            exit = status == 0 ? DanpungTunnel.exitedAt(now) : -1;
-            if (status < 0 || status == 0 && exit < 0 || source != DanpungTunnel.sourceEpoch()) {
-                finish(DanpungTunnelDistance.CANCEL, now);
+        int mode;
+        if (state[APPROACH]!=0) {
+            long measured=time(MEASURED);
+            int gear=DanpungStandard.nearSamples(motion,measured,now);
+            int meters=state[RAW];
+            int target=allowApproach(meters,now)
+                    ? nearTarget(meters,motion.moved(),(int)(now-measured),motion.kmh(),gear) : -2;
+            mode=motion.approach(target,measured,now);
+        } else {
+            long exit;
+            int status;
+            boolean same;
+            synchronized(DanpungTunnel.class) {
+                status=DanpungTunnel.projectionState(now);
+                exit=status==0 ? DanpungTunnel.exitedAt(now) : -1;
+                same=source==DanpungTunnel.sourceEpoch();
+            }
+            if (update(143,status,same?1:0,0,now,exit)!=1) {
+                finish(DanpungTunnelDistance.CANCEL,now);
                 return DanpungTunnelDistance.CANCEL;
             }
+            motion.edge(exit);
+            if (!motion.inside()) DanpungTunnel.pulse(role,0);
+            DanpungStandard.tunnelSamples(motion,now);
+            mode=motion.mode(now);
         }
-        motion.edge(exit);
-        if (!motion.inside()) DanpungTunnel.pulse(role, 0);
-        DanpungStandard.tunnelSamples(motion, now);
-        int mode = motion.mode(now);
-        if (motion.terminal()) finish(mode, now);
+        // The wheel estimator may report a missing speed before its grace
+        // window expires. Only its terminal bit ends a real tunnel sample.
+        if (update(209,2,mode,motion.terminal()?1:0,now,0)==1) finish(mode,now);
         return mode;
     }
 
     private void pulse(long now) {
-        lastRun = now;
-        if (!approach && motion.inside()) DanpungTunnel.pulse(role, now);
-        if (!scheduled) scheduled = DanpungGuide.post(this, 250L);
-        if (!scheduled) cancel();
+        int delay=update(137,0,0,0,now,0);
+        if (state[APPROACH]==0 && motion.inside()) DanpungTunnel.pulse(role,now);
+        if (!scheduled && delay>0) scheduled=DanpungGuide.post(this,delay);
+        if (delay<=0 || !scheduled) cancel();
     }
 
     public final void run() {
-        synchronized (lock) {
+        synchronized(lock) {
             if (!scheduled) return;
-            scheduled = false;
+            scheduled=false;
+            int rev=state[REV];
             try {
-                long now = DanpungGuide.now();
-                if (!running) {
-                    if (waited != 0 && enabled() && manager != null)
-                        completed(manager.get(), service.get(), ended, now);
-                    return;
+                long now=DanpungGuide.now();
+                int task = update(209,0,(manager==null?0:1)|(enabled()?2:0),0,now,0);
+                if (task==0) return;
+                if (task==1) {completed(manager.get(),service.get(),state[ENDED],now);return;}
+                if (task!=3) {cancel();return;}
+                Object receiver=manager.get(),cluster=service.get();
+                if (!valid(receiver,cluster,now)) {cancel();return;}
+                int mode=advance(now);
+                if (state[RUN]==0) {completed(receiver,cluster,mode,now);return;}
+                trace(mode,now);
+                int action=motion.display(mode,state[SENT],time(PAINT),now);
+                if (action<0) {cancel();return;}
+                int d=motion.left();
+                if ((action & DanpungTunnelDistance.PAINT)!=0) {
+                    boolean ok=paint(receiver,cluster,d,now,rev);
+                    if (rev!=state[REV]) return;
+                    if (!ok) {cancel();return;}
                 }
-                if (preparing || manager == null) { cancel(); return; }
-                Object receiver = manager.get(), cluster = service.get();
-                if (!approach && !enabled() || !valid(receiver, cluster, now)) { cancel(); return; }
-                int mode = advance(now);
-                if (!running) { completed(receiver, cluster, mode, now); return; }
-                trace(mode, now);
-                int action = motion.display(mode, published, lastPaint, now);
-                if (action < 0) { cancel(); return; }
-                if ((action & DanpungTunnelDistance.PAINT) != 0) {
-                    int d = motion.left();
-                    if (!paint(receiver, cluster, d, now)) { cancel(); return; }
-                    if (uncertainMeters < 0) published = d;
-                }
-                if ((action & DanpungTunnelDistance.ADVANCE_CLOCK) != 0) lastPaint = now;
+                if (update(140,action,d,0,now,0)!=1) {cancel();return;}
                 pulse(now);
-            } catch (Throwable unavailable) { cancel(); }
+            } catch (Throwable unavailable) {
+                if (rev==state[REV]) cancel();
+            }
         }
     }
 
-    private void completed(Object receiver, Object cluster, int mode, long now) throws Exception {
-        if (!valid(receiver, cluster, now) || waits(mode, now) || mode != DanpungTunnelDistance.PASSAGE) return;
-        // finish() leaves only a tunnel estimate spent. The clear below forgets the phone's values: read them first.
-        boolean near = !spent;
-        String phone = phoneFields(receiver, measured, now);
-        int[] done = new int[3];
-        try { passage(receiver, cluster, done); }
+    private void completed(Object receiver,Object cluster,int mode,long now) throws Exception {
+        if (!valid(receiver,cluster,now)) return;
+        int plan=update(138,mode,replaced()?1:0,0,now,0);
+        if (plan>1) {
+            DanpungStandard.tunnelSamples(motion,now);
+            if (!scheduled) scheduled=DanpungGuide.post(this,plan);
+            if (!scheduled) cancel();
+            return;
+        }
+        if (plan!=1) return;
+        boolean near=state[SPENT]==0;
+        int[] row=phoneFields(receiver,2,near,0,now);
+        long since=time(MEASURED);
+        int[] done=new int[3];
+        try { passage(receiver,cluster,done); }
         finally {
-            cleared = done[0] == 1 ? now : 0;
-            clearedNear = near;
-            hudLine(2, near, 0, phone, done[0], done[1], done[2]);
+            cleared=done[0]==1 ? now : 0;
+            clearedNear=near;
+            hudLine(row,now,since,done[0],done[1],done[2]);
         }
     }
 
-    /**
-     * The next distance may still not be shown, because the phone contradicts it or falls back to the old one. Then the
-     * passed turn has to go after all. Its successor's main can be on the way when the wait ends: allow it one more tick.
-     * Until then keep the quick speed readings, or no estimate could start from the next distance and it would stand still.
-     */
-    private boolean waits(int mode, long now) {
-        if (preparing || replaced()) waited = now;
-        else if (now - waited >= 500L) waited = 0;
-        if (waited == 0) return false;
-        ended = mode;
-        DanpungStandard.tunnelSamples(motion, now);
-        if (!scheduled) scheduled = DanpungGuide.post(this, 250L);
-        return scheduled;
+    final void shownAgain(Object receiver,boolean same,boolean list,int d,long now) {
+        if (cleared==0) return;
+        if (same) hudLine(phoneFields(receiver,3,clearedNear,d,now),now,cleared,list?1:0,0,1);
+        cleared=0;
     }
 
-    /**
-     * The first main after a clear. same: still that turn. list: an arrow was sent since the clear. GPM sends it again
-     * with this main unless less than three seconds are left to the turn.
-     */
-    final void shownAgain(Object receiver, boolean same, boolean list, int d, long now) {
-        if (cleared == 0) return;
-        if (same) hudLine(3, clearedNear, d, phoneFields(receiver, cleared, now), list ? 1 : 0, 0, 1);
-        cleared = 0;
-    }
-
-    private static long bounded(long value, long max) { return Math.max(0L, Math.min(max, value)); }
-
-    private String phoneFields(Object receiver, long since, long now) {
+    private int[] phoneFields(Object receiver,int event,boolean near,int d,long now) {
         try {
             if (!DanpungLog.metrics()) return null;
-            long[] last = phone(receiver, now);
-            return " raw=" + bounded(last[0], 1000000L) + " age=" + bounded(now - since, 600000L)
-                    + " heard=" + bounded(now - last[1], 600000L);
-        } catch (Throwable ignored) { return null; }
+            long[] last=phone(receiver,now);
+            int[] row=new int[128];
+            row[0]=role;row[1]=event;row[2]=near?1:0;row[3]=d;
+            row[4]=(int)last[0];row[5]=(int)last[1];row[6]=(int)(last[1]>>>32);
+            return row;
+        } catch (Throwable unavailable) {return null;}
     }
 
-    /**
-     * ev 1: this estimate sent a HUD distance (d as the HUD got it), 2: the computed distance reached 0 and the turn was
-     * cleared, 3: its main came back, d is the HUD distance that follows. raw and heard: the phone's newest distance and
-     * its age. age: since the followed distance last changed, for ev 3 since the clear.
-     */
-    private void hudLine(int ev, boolean near, int d, String phone, int list, int dist, int main) {
-        if (phone == null) return;
+    private void hudLine(int[] row,long now,long since,int list,int dist,int main) {
+        if (row==null) return;
+        row[7]=list;row[8]=dist;row[9]=main;
+        log(144,row,now,since);
+    }
+
+    private static void log(int op,int[] row,long now,long since) {
         try {
-            android.util.Log.i("DanpungTheme", "tunnelhud v=1 role=" + role + " ev=" + ev + " near=" + (near ? 1 : 0)
-                    + " d=" + bounded(d, 1000000L) + phone + " list=" + list + " dist=" + dist + " main=" + main);
+            String line = DLanesBridge.line(op,row,now,since);
+            if (line != null) android.util.Log.i("DanpungTheme", line);
         } catch (Throwable ignored) { }
     }
 
-    private boolean paint(Object receiver, Object cluster, int meters, long now) throws Exception {
+    private boolean ownsRevision(Object receiver, Object cluster, int rev) throws Exception {
+        return rev == state[REV] && valid(receiver,cluster,DanpungGuide.now()) && rev == state[REV];
+    }
+
+    private boolean paint(Object receiver,Object cluster,int meters,long now,int rev) throws Exception {
         int[] turn = format(meters);
-        if (turn == null || turn.length != 4 || turn[0] <= 0 || turn[0] == 3) return false;
-        int[] shown = DanpungStandard.shown(meters, 0, DanpungStandard.rounding());
-        int unit = shown == null ? 0 : shown[0];
-        float distance = unit == 1 ? shown[1] / 10f : shown == null || shown[1] == 0 ? meters : shown[1];
-        if (!valid(receiver, cluster, now)) return false;
-        // A lost ACK may follow a successful Binder transaction. Do not replay
-        // it, including when nearby samples quantize to the same display value.
-        // Keep the original receipt and wait for the next distinct distance.
-        int wireMeters = unit == 1 ? shown[1] * 100 : (int) distance;
-        if (uncertainMeters == wireMeters) return true;
-        int result = submit(cluster, turn, distance, unit, error);
-        if (!valid(receiver, cluster, DanpungGuide.now())) return false;
-        if (result < 0) {
-            if (result != -1) return false;
-            if (uncertainMeters < 0) lastMode = -1;
-            uncertainMeters = wireMeters;
-            trace(motion.mode(now), now);
-            return true;
-        }
-        uncertainMeters = -1;
-        if (result > 0) {
+        if (rev!=state[REV]) return false;
+        if (turn == null || turn.length != 4) return false;
+        int display = update(208,meters,turn[0],DanpungStandard.rounding()?1:0,now,0);
+        if (display <= 0) return false;
+        int unit = state[22], wireMeters = state[24];
+        float distance = Float.intBitsToFloat(state[23]);
+        int hudUnit = state[25], fraction = state[26], whole = state[27], hudMeters = state[28];
+        if (!valid(receiver,cluster,now) || rev!=state[REV]) return false;
+        if (display==1) return true;
+        int result=submit(cluster,turn,distance,unit,error);
+        if (!ownsRevision(receiver,cluster,rev)) return false;
+        int plan=update(139,wireMeters,result,0,now,0);
+        if (plan<=0) return false;
+        if (plan==1) {trace(motion.mode(now),now);return true;}
+        if (plan==3) {
             Method local = DanpungStandard.localClearTarget(cluster);
-            if (!valid(receiver, cluster, DanpungGuide.now())) return false;
-            local.invoke(cluster, turn[0], turn[3], (float) turn[1], distance, 0, 0, unit, turn[2], error);
+            if (!ownsRevision(receiver,cluster,rev)) return false;
+            DanpungStandard.writeTurn(local, cluster, turn[0], turn[3], turn[1], distance, unit, turn[2], error);
         }
-        if (!valid(receiver, cluster, DanpungGuide.now())) return false;
-        if (role == 1) {
-            DanpungStandard.tbtAa(turn[0], turn[3], turn[1], distance, 0, 0, unit, turn[2], error);
-            DanpungStandard.barAa(turn[0], turn[2]);
-        } else {
-            DanpungStandard.tbtCp(turn[0], turn[3], turn[1], distance, 0, 0, unit, turn[2], error);
-            DanpungStandard.barCp(turn[0], turn[2]);
-        }
-        if (!valid(receiver, cluster, DanpungGuide.now())) return false;
-        int[] hud = hud(meters);
-        Class<?> n = Integer.TYPE;
+        if (!ownsRevision(receiver,cluster,rev)) return false;
+        DanpungStandard.tunnelTurn(role, turn, distance, unit, error);
+        if (!ownsRevision(receiver,cluster,rev)) return false;
         int sent = -1;
         try {
-            cluster.getClass().getMethod("updateTBTSubInfo2C", n, n, n, n, n, n, n, n, n)
-                    .invoke(cluster, hud[0], hud[1], hud[2], 0, 0, 0, 0, 0, 0);
+            DanpungStandard.hudRange(cluster, hudUnit, fraction, whole);
             sent = 1;
         } finally {
             // Every failure, but at most one ordinary line per second.
-            if (sent < 0 || now < lastHud || now - lastHud >= 1000L) {
-                lastHud = now;
-                hudLine(1, approach, metres(hud), phoneFields(receiver, measured, now), 0, sent, 1);
-            }
+            if (rev==state[REV] && update(142,sent,0,0,now,0)==1)
+                hudLine(phoneFields(receiver,1,state[APPROACH]!=0,hudMeters,now),now,time(MEASURED),0,sent,1);
         }
-        if (valid(receiver, cluster, DanpungGuide.now())) hudPainted(cluster);
+        if (ownsRevision(receiver,cluster,rev)) hudPainted(cluster);
         return true;
     }
 
     final int override(long now) {
-        return live(now) && published > 0 ? published : -1;
+        int distance = update(209,4,0,0,now,0);
+        return distance>0 && current(now) ? distance : -1;
     }
 
-    static int metres(int[] hud) { return hud[0] == 0 ? hud[2] : hud[2] * 1000 + hud[1] * 100; }
+    static int metres(int[] hud) { return DLanesBridge.guidance(149,hud,0,0); }
 
     static int[] hud(int meters) {
-        int[] value = DanpungStandard.hud(meters, 0);
-        return value == null ? new int[]{0, 0, meters} : value;
+        int[] value = {meters,0,0};
+        return DLanesBridge.guidance(211,value,0,0)==1 ? value : null;
     }
 
     private void trace(int mode, long now) {
-        if (lastMode == mode && now >= lastTrace && now - lastTrace < 5000L) return;
-        lastMode = mode;
-        lastTrace = now;
-        try {
-            if (DanpungLog.metrics())
-                android.util.Log.i("DanpungTheme", (approach ? "nearturn v=1 role=" : "tunnelmotion v=1 role=")
-                        + role + " mode=" + mode
-                        + " kmh=" + motion.kmh() + " raw=" + motion.raw() + " left=" + Math.max(0, motion.left())
-                        + " travel=" + motion.moved() + " inside=" + (!approach && motion.inside() ? 1 : 0)
-                        + " unconfirmed=" + uncertainMeters);
-        } catch (Throwable ignored) { }
+        if (update(141,mode,0,0,now,0)!=1 || !DanpungLog.metrics()) return;
+        int[] row=new int[128];
+        row[0]=role;row[1]=mode;row[2]=state[APPROACH];row[3]=motion.kmh();
+        row[4]=motion.raw();row[5]=motion.left();row[6]=motion.moved();
+        row[7]=motion.inside()?1:0;row[8]=state[UNKNOWN];
+        log(145,row,now,0);
     }
 
-    private void finish(int reason, long now) {
-        if (running) trace(reason, now);
+    private void finish(int reason,long now) {
+        if (state[RUN]!=0) trace(reason,now);
         if (scheduled) {
             scheduled = false;
             try {
@@ -396,20 +361,14 @@ abstract class DanpungTunnelDrive implements DanpungTunnel.Listener, Runnable {
             } catch (Throwable ignored) { }
         }
         DanpungTunnel.pulse(role, 0);
-        running = false;
-        spent = !approach;
-        approach = false;
-        pending = -1;
+        update(135,0,0,0,now,0);
+        pending=-1;
     }
 
     final void cancel() {
-        if (DanpungTunnel.listener == this) DanpungTunnel.listener = null;
-        finish(DanpungTunnelDistance.CANCEL, DanpungGuide.now());
-        preparing = spent = false;
-        raw = 0;
-        waited = 0;
-        uncertainMeters = -1;
-        measured = 0;
+        if (DanpungTunnel.listener==this) DanpungTunnel.listener=null;
+        finish(DanpungTunnelDistance.CANCEL,DanpungGuide.now());
+        update(210,0,0,0,0,0);
         manager = service = null;
         owner = null;
         forget();

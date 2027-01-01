@@ -80,7 +80,7 @@ PhoneProjection은 같은 프로세스에서 서비스가 교체돼도 수신기
 | **`HolderTable` (프로토콜별 실보유자 표)** | 무선 전화의 실제 콜백 `status=2/3`으로 `cp`/`aa` 항목을 갱신. 같은 전화의 재통보(`Connect Status re-update`)는 **동일 `epoch`를 유지**. 해당 보유자 본인의 `0/1/4`가 올 때만 해제(`CLEARED`). | 제삼자 전화의 종료 통지로 현재 보유자를 지우거나, 같은 전화의 상태 재통보를 새 연결로 오인하는 오류 |
 | **`SwitchCore` 선택 세대 & `DanpungProjectionOwner` CP 세대** | `SwitchCore.generation`은 사용자 탭·예약 메시지(`MARKER=0x4c535704`)·기한을, `DanpungProjectionOwner.generation`은 DiPO 네이티브 세션·명시적 연결/해제 작업(`Work`)의 수명을 각각 격리한다. | `A → B` 전환 도중 사용자가 `C`를 다시 탭했을 때 큐에 늦게 남아 있던 `B` 작업이 `C`를 덮어쓰는 오류 |
 
-> **콜백 규칙의 엄격한 차이**: 일반 단일 슬롯 전환의 `SwitchCore.confirmScheduled()`는 반드시 **`status == 4`, 직전 전화(`previous`) 일치, 순정 요청 슬롯(`lQ`)의 목표 전화(`target`) 일치**를 모두 요구한다. 반면 `HolderTable.report()`와 이중 보유자 경로의 `DanpungPendingSwitch.status()`는 실제 보유자의 종료를 `0`, `1`, `4` 중 하나로 관찰한다.
+> **콜백 규칙의 엄격한 차이**: 일반 단일 슬롯 전환의 `SwitchCore.reserveEnd()`는 반드시 **`status == 4`, 직전 전화(`previous`) 일치, 순정 요청 슬롯(`lQ`)의 목표 전화(`target`) 일치**를 모두 요구한다. 반면 `HolderTable.report()`와 이중 보유자 경로의 `DanpungPendingSwitch.status()`는 실제 보유자의 종료를 `0`, `1`, `4` 중 하나로 관찰한다.
 
 > **통지를 판정하는 시점**: `status()`는 순정 상태 메서드의 진입부에서, 종료 예약 훅은 같은 메서드의 중간에서 실행된다. 그때 기기 기록은 통지 전의 값이고 슬롯도 연결 통지에서는 이전 값이다. 두 번 이상 선택한 뒤의 통지는 GPM·DiPO의 현재 상태로 판정한다. 연결(`3`)은 그 프로토콜이 활성이고 순정 슬롯과 진행 중인 선택이 같은 프로토콜의 다른 전화를 가리키지 않을 때 받는다. 선택 처리가 끝나고 슬롯도 비어 있을 때 온 늦은 연결 통지는 가려낼 수 없으며, 새 전화의 연결 통지가 오면 보유 기록을 그 전화로 고친다. 종료(`0`, `1`, `4`)는 그 프로토콜이 활성이 아닐 때 받는다. AA의 연결 중(`2`)은 GPM 활성 전에 오므로 증명할 수 없어 받지 않는다. SPP 재시도는 이 메서드 밖에서 실행되므로 저장된 슬롯과 기록까지 대조한다. 근거는 실차 기록의 순서를 재생한 PC 시험이다.
 
@@ -91,7 +91,7 @@ stateDiagram-v2
     [*] --> Idle: phase 0 (target == null)
     Idle --> Selected: phase 1 (select / selectDual)
     Idle --> Confirmed: phase 2 (selectEmpty / selectWiredCp)
-    Selected --> Confirmed: phase 2 (confirmScheduled: status==4, previous & lQ 일치)
+    Selected --> Confirmed: phase 2 (reserveEnd: status==4, previous & lQ 일치)
     Confirmed --> Queued: phase 3 (busy() -> markQueued 500ms, max 20)
     Confirmed --> OtherEnding: phase 4 (dual: endOther() -> endProtocol 요청)
     Queued --> OtherEnding: phase 4 (busy() 중 상대 보유자 종료 요청)
@@ -136,10 +136,10 @@ sequenceDiagram
     alt 반환값 == OK (0)
         Native-->>Owner: 정상 종료 진행 -> onSessionFinalized(1)
     else 반환값 == NOT_FOUND (15) [Bonjour 탐색 유실]
-        Owner->>Owner: stopArmed=true (최대 3회 / 3초 시한)
+        Owner->>Owner: 종료 시한부터 예약 (최초 포함 3회, 3초)
         Note over Owner: +0.5s 재시도 -> +1.0s reregisterBonjourRecord() -> +2.0s 마지막 재시도
     else 반환값 == 0x11 (NOT_INITIALIZED=17) [AirPlay :7000 선행 직결]
-        Owner->>Owner: stopArmed=false, stopLine(op=1, ret=17)
+        Owner->>Owner: 재시도 해제, stopLine(op=1, ret=17)
         Owner->>DipoSvc: stopDipoFallback(): DipoService.at.b(0x1c, 0L) 1회 호출
         Note over Owner: Bonjour 재등록·컨트롤러 재시도 예약 안 함, 성공(0) 시 3초 시한(op=13) 예약
         DipoSvc->>DipoSvc: synchronized bQ() -> sys.danpung.cp.stopping = "1"
@@ -161,9 +161,11 @@ sequenceDiagram
 | 반환값 (`code(result)`) | 발동 전제 조건 | 후속 실행 동작 | 시한 및 실패/완료 처리 |
 |---|---|---|---|
 | **`OK (0)`** | 활성 무선 CP 또는 명시적 대상 | 별도 사다리나 대체 정지를 시작하지 않고 통상 종료 흐름 유지 | 실제 `finalized(1)` 후 `!activated()` 장벽 통과 시 `status=4` 게시 |
-| **`NOT_FOUND (15)`** | `stopPeer == null && active == peer && nativeStarted && !nativeFinalized && !sUsb && !nativeWired` | 동일 상대·세대에 한해 **Bonjour 재등록 사다리** 가동: `+500 ms` 재시도(`op=11`) → `+1,000 ms` `reregisterBonjourRecord()`(`op=14`) → `controllerAdded` 수신 시 남은 회차 조기 재시도 → `+2,000 ms` 최종 재시도(최초 포함 총 `STOP_TRIES = 3회`) | 중간에 `NOT_FOUND` 이외의 결과를 받으면 `stopArmed = false`로 추가 재시도 중단. `STOP_DEADLINE_MS = 3,000 ms` 초과 시 `stopDeadline()`이 `disconnectRequested = false` 및 `stopClearLocked()`로 해제(가짜 `status=4` 미발행) |
-| **`NOT_INITIALIZED (17 / 0x11)`** | 위와 동일한 활성 무선 세션 조건 (`abortUnsolicitedAa()`에도 동일 적용) | **`stopDipoFallback()`**이 리플렉션으로 `DipoService.at.b(0x1c, 0L)` (`STOP_DIPO_MSG`)을 **정확히 1회** 요청(`cpstop op=4`). `stopArmed = false`이므로 Bonjour 재등록이나 `controllerAdded` 재시도를 예약하지 않음 | `sret == 0`이면 `3,000 ms` 시한(`op=13`)만 예약하고 실제 `onSessionFinalized(1)`을 대기. 서비스 부재/예외(`sret == -1`) 시 즉시 `disconnectRequested = false` + `stopClearLocked()`. 어느 경로에서도 가짜 `status=4`를 합성하지 않음 |
+| **`NOT_FOUND (15)`** | `stopPeer == null && active == peer && nativeStarted && !nativeFinalized && !sUsb && !nativeWired` | 동일 상대·세대에 한해 **Bonjour 재등록 사다리** 가동: `+500 ms` 재시도(`op=11`) → `+1,000 ms` `reregisterBonjourRecord()`(`op=14`) → `controllerAdded` 수신 시 남은 회차 조기 재시도 → `+2,000 ms` 최종 재시도(최초 포함 총 `LIMIT = 3`회) | 중간에 `NOT_FOUND` 이외의 결과를 받으면 추가 재시도 중단. 3,000 ms 초과 시 `stopDeadline()`이 `disconnectRequested = false` 및 `stopClearLocked()`로 해제(가짜 `status=4` 미발행) |
+| **`NOT_INITIALIZED (17 / 0x11)`** | 위와 동일한 활성 무선 세션 조건 (`abortUnsolicitedAa()`에도 동일 적용) | **`stopDipoFallback()`**이 리플렉션으로 `DipoService.at.b(0x1c, 0L)` (`STOP_DIPO_MSG`)을 **정확히 1회** 요청(`cpstop op=4`). Bonjour 재등록이나 `controllerAdded` 재시도를 예약하지 않음 | `sret == 0`이면 `3,000 ms` 시한(`op=13`)만 예약하고 실제 `onSessionFinalized(1)`을 대기. 서비스 부재/예외(`sret == -1`) 시 즉시 `disconnectRequested = false` + `stopClearLocked()`. 어느 경로에서도 가짜 `status=4`를 합성하지 않음 |
 | **기타 오류 / 유선 / 세대 불일치** | 활성 무선 조건 미충족 | 대체 정지 및 사다리 생략, `disconnectRequested = false` 복원 | 정상 콜백 또는 사용자의 다음 선택 대기 |
+
+1.0.5-r1의 무선 CarPlay 선택·취소·재시도는 [연결 확인](../../src/d-native/crates/d-wireless/src/cp_bootstrap.rs)과 [종료 처리](../../src/d-native/crates/d-wireless/src/cp_stop.rs)에서 결정합니다. 순정 조회 도중 프로필·서비스·선택·USB 상태가 바뀔 수 있으므로 Android가 조회 직후 다시 비교합니다. 분리 대기는 같은 블루투스 연결의 상태만 해제합니다. 종료 요청은 기한부터 예약합니다. 기한 예약이 거절되거나 서비스가 사라져도 기존 예약은 이후 사용자 조작을 막지 않습니다. 실제 종료 콜백을 받기 전에는 완료로 알리지 않습니다.
 
 ### 2.2 `cpstop v=2` 및 `connattach v=1` 숫자 진단 스키마
 
@@ -195,9 +197,9 @@ sequenceDiagram
 - `why=1`에서 PhoneProjection이 전환을 시작한 이유는 같은 시각의 `switchdiag`와 `conncancel`에서 찾습니다.
 - 연결할 때 협상한 공조·테마 기능은 `cptheme_neg`의 `setup_of`(제안)와 `setup_en`(승인)에서 확인합니다. 아이폰에 테마 지원을 알렸는지는 `themegate`의 `ok`와 `why`에 있습니다. `why0`은 시동 후 첫 판정입니다. 두 행은 기록 중인 연결에만 남으며 연결 이력에는 저장하지 않습니다.
 
-DiPO 소유자의 고정 문장은 `ppowner v=1 event=N`으로 저장합니다. 95번부터는 이전 버전에서 `<WITHHELD>`로 가려지던 문장입니다. 95는 해제한 기기의 재연결 차단, 96과 97은 Android Auto 사용 중의 차단, 98은 유선 종료 요청입니다. 99는 기기 정보 처리, 100은 연결 게시가 중단된 내부 분기입니다. 전체 순서는 [DCore 기본 필터](../../src/d-native/crates/d-core/src/logd/basic.rs)의 `owner_line`에 있습니다. 새 문장은 끝에만 추가합니다. 문장에 붙은 세대 번호는 저장하지 않습니다.
+DiPO 소유자의 고정 문장은 `ppowner v=1 event=N`으로 저장합니다. 95번부터는 이전 버전에서 `<WITHHELD>`로 가려지던 문장입니다. 95는 해제한 기기의 재연결 차단, 96과 97은 Android Auto 사용 중의 차단, 98은 유선 종료 요청입니다. 99는 기기 정보 처리, 100은 연결 게시가 중단된 내부 분기입니다. 125는 이전 버전의 무선 종료 재시도 예약 문구에 해당합니다. 142는 무선 종료 요청에 실패했다는 뜻입니다. 이 번호만으로 재시도가 예약됐는지 알 수 없습니다. 전체 순서는 [DCore 기본 필터](../../src/d-native/crates/d-core/src/logd/basic.rs)의 `owner_line`에 있습니다. 새 문장은 끝에만 추가합니다. 문장에 붙은 세대 번호는 저장하지 않습니다.
 
-> **두 타이머의 독립성 및 `0.9.5-r5` 무선 CarPlay 화면 유예 우선순위**: `PhoneProjection`의 `beforeMessage()` 유예(`CP_STOPPING_DEFER_MS = 250 ms × CP_STOPPING_MAX_DEFERS = 3회 = 최대 750 ms`)는 `sys.danpung.cp.stopping == "1"` 동안 일반·표시된 `what=0` AA 연결 메시지가 `TccCarPlay_Stop()`과 정면 충돌하지 않게 지연시키는 **fail-open 장벽**이며, DiPO의 `STOP_DEADLINE_MS = 3,000 ms` 종료 시한과는 완전히 독립적이다. 또한 `0.9.5-r5`에서 추가된 무선 CarPlay 화면 이어읽기 유예(`danpung.cp_screen_link_095r5`, 프레임 헤더·본문 합산 최대 `0.6초` 1회 유예) 도중에도 **사용자의 종료·전환 요청이 항상 우선**하여 순정 정리 경로로 즉시 반환하며, 화면 오류와 세션 종료 구분은 일반 로그 OFF 상태에서도 `cp.link.*` / `cp.link.prev.*`(`danpung-cpc.link{,.prev}`) 요약으로 남긴다([연결 장애 색인](connection-fixes.md)).
+> **두 타이머의 독립성 및 `0.9.5-r5` 무선 CarPlay 화면 유예 우선순위**: `PhoneProjection`의 `beforeMessage()` 유예(`CP_STOPPING_DEFER_MS = 250 ms × CP_STOPPING_MAX_DEFERS = 3회 = 최대 750 ms`)는 `sys.danpung.cp.stopping == "1"` 동안 일반·표시된 `what=0` AA 연결 메시지가 `TccCarPlay_Stop()`과 정면 충돌하지 않게 지연시키는 **fail-open 장벽**이며, DiPO의 3,000 ms 종료 시한과는 완전히 독립적이다. 또한 `0.9.5-r5`에서 추가된 무선 CarPlay 화면 이어읽기 유예(`danpung.cp_screen_link_095r5`, 프레임 헤더·본문 합산 최대 `0.6초` 1회 유예) 도중에도 **사용자의 종료·전환 요청이 항상 우선**하여 순정 정리 경로로 즉시 반환하며, 화면 오류와 세션 종료 구분은 일반 로그 OFF 상태에서도 `cp.link.*` / `cp.link.prev.*`(`danpung-cpc.link{,.prev}`) 요약으로 남긴다([연결 장애 색인](connection-fixes.md)).
 
 ---
 
@@ -240,7 +242,7 @@ PC에서 `python -B tools/wireless_replay.py <로그.zip>`을 실행하면 [판�
 
 | 전환 시나리오 | `selected()` 판정 `reason` | 핵심 상태 및 처리 순서 | 적용 시간 상수 (`SwitchCore`) |
 |---|---:|---|---|
-| **일반 단일 슬롯 전환** (`AA → CP`, `CP → AA`) | `0` | `select()` 추적 시작 → 직전 보유자 종료 확인(`confirmScheduled`, `status=4`) → 순정 busy 시 `500 ms` 재시도(`MAX_ATTEMPTS=20`) | `WAIT_END_MS = 10,000 ms`, `TICKET_MAX_MS = 10,000 ms`, `RETRY_DELAY_MS = 500 ms` |
+| **일반 단일 슬롯 전환** (`AA → CP`, `CP → AA`) | `0` | `select()` 추적 시작 → 직전 보유자 종료 확인(`reserveEnd`, `status=4`) → 순정 busy 시 `500 ms` 재시도(`MAX_ATTEMPTS=20`) | `WAIT_END_MS = 10,000 ms`, `TICKET_MAX_MS = 10,000 ms`, `RETRY_DELAY_MS = 500 ms` |
 | **양립(`mask=3`) 중 `AA → CP` (`switch_keep=1`)** | `22` | `dualWhy() == 0` 검증 → 순정 65초 타임아웃(`what=4`) 제거 → **AA 백그라운드 유지한 채 `showActiveCp()` 즉시 화면 전환** | `0 ms` 즉시 전환 |
 | **양립(`mask=3`) 중 `CP → AA` (`S4`)** | `23` | `dualWhy() == 0` 검증 → 순정 65초 타임아웃 제거 → **백그라운드 `endProtocol(CP)` 1회 요청 + `showActiveAa()` `0 ms` 즉시 화면 전환** | `0 ms` 화면 복귀 + `OTHER_END_MS = 8,000 ms` 중복 종료 억제 |
 | **빈 슬롯 뒤 상대 프로토콜 보유 (`AA → CP`)** | `18` | `selectEmpty()` → `endOther()`가 **목표 CP의 순정 `ready == 1` 확인** 후에만 AA 종료 요청(준비 안 된 CP 때문에 멀쩡한 AA를 먼저 끊지 않음) | `OTHER_END_MS = 8,000 ms` (프로토콜별 쿨다운, 재탭 후에도 `HolderTable`에 유지) |

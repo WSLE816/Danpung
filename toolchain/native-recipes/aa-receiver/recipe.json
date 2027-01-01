@@ -3,7 +3,7 @@
   "feature": "aa-receiver",
   "soname": "libautoreceiver_infobank.so",
   "upstream_bytes": 5546,
-  "transport_bytes": 4472,
+  "transport_bytes": 5488,
   "reference_feature": {
     "helper_offset": 288,
     "transport_offset": 5888
@@ -15,249 +15,319 @@
       4294967286
     ],
     [
-      172,
+      176,
       "session_high",
-      4294967126
-    ],
-    [
-      256,
-      "session_high",
-      4294967040
+      4294967124
     ],
     [
       260,
-      "original_navbridge",
+      "session_high",
       4294967036
     ],
     [
-      360,
+      264,
+      "original_navbridge",
+      4294967032
+    ],
+    [
+      364,
       "original_string_init",
-      4294966936
+      4294966932
     ],
     [
-      396,
+      400,
       "open_plt",
-      4294966902
+      4294966898
     ],
     [
-      420,
+      424,
       "read_plt",
-      4294966878
+      4294966874
     ],
     [
-      440,
+      444,
       "close_plt",
-      4294966860
+      4294966856
     ],
     [
-      576,
+      580,
       "log_plt",
-      4294966722
+      4294966718
     ],
     [
-      588,
-      "raw_state",
-      4294966708
-    ],
-    [
-      612,
-      "session_high",
-      4294966748
-    ],
-    [
-      744,
-      "raw_state",
-      4294966552
-    ],
-    [
-      768,
+      596,
       "anchor",
-      4294966532
+      4294966704
     ],
     [
-      788,
+      632,
+      "raw_state",
+      4294966666
+    ],
+    [
+      656,
       "session_high",
-      4294966510
+      4294966744
     ],
     [
-      828,
+      792,
+      "raw_state",
+      4294966504
+    ],
+    [
+      816,
+      "anchor",
+      4294966484
+    ],
+    [
+      836,
       "session_high",
-      4294966470
+      4294966462
     ],
     [
-      856,
+      876,
+      "session_high",
+      4294966422
+    ],
+    [
+      904,
       "sink_continue",
-      4294966442
+      4294966394
     ],
     [
-      1000,
-      "raw_state",
-      4294966298
+      920,
+      "anchor",
+      4294966378
     ],
     [
-      1076,
-      "clock_gettime_plt",
-      4294966222
+      968,
+      "video_queue",
+      4294966330
     ],
     [
-      1224,
-      "memcpy_plt",
-      4294966076
+      984,
+      "anchor",
+      4294966314
     ],
     [
-      1280,
-      "phone_status_route",
-      4294966326
+      1036,
+      "video_release",
+      4294966260
     ],
     [
-      1284,
-      "route_original",
-      4294966016
-    ],
-    [
-      1312,
-      "clock_gettime_plt",
-      4294965986
-    ],
-    [
-      1360,
-      "stat_plt",
-      4294965938
-    ],
-    [
-      1404,
-      "malloc_plt",
-      4294965896
-    ],
-    [
-      1440,
-      "pthread_create_plt",
-      4294965858
-    ],
-    [
-      1484,
+      1040,
       "usleep_plt",
-      4294965816
+      4294966272
     ],
     [
-      1508,
+      1056,
+      "anchor",
+      4294966242
+    ],
+    [
+      1144,
+      "track_write_plt",
+      4294966152
+    ],
+    [
+      1160,
+      "anchor",
+      4294966138
+    ],
+    [
+      1248,
+      "track_write_plt",
+      4294966048
+    ],
+    [
+      1352,
+      "anchor",
+      4294965946
+    ],
+    [
+      1444,
+      "session_high",
+      4294965856
+    ],
+    [
+      1556,
       "raw_state",
-      4294965790
+      4294965740
     ],
     [
-      1528,
+      1632,
+      "clock_gettime_plt",
+      4294965666
+    ],
+    [
+      1780,
+      "memcpy_plt",
+      4294965520
+    ],
+    [
+      1836,
+      "phone_status_route",
+      4294965768
+    ],
+    [
+      1840,
+      "route_original",
+      4294965460
+    ],
+    [
+      1868,
+      "clock_gettime_plt",
+      4294965430
+    ],
+    [
+      1916,
       "stat_plt",
-      4294965770
+      4294965382
     ],
     [
-      1648,
+      1960,
+      "malloc_plt",
+      4294965340
+    ],
+    [
+      1996,
+      "pthread_create_plt",
+      4294965302
+    ],
+    [
+      2040,
+      "usleep_plt",
+      4294965260
+    ],
+    [
+      2064,
+      "raw_state",
+      4294965234
+    ],
+    [
+      2084,
+      "stat_plt",
+      4294965214
+    ],
+    [
+      2204,
       "close_plt",
-      4294965650
+      4294965094
     ],
     [
-      1744,
+      2300,
       "write_plt",
-      4294965556
+      4294965000
     ],
     [
-      1816,
+      2372,
       "close_plt",
-      4294965484
+      4294964928
     ],
     [
-      1936,
+      2492,
       "log_plt",
-      4294965364
+      4294964808
     ],
     [
-      1964,
+      2520,
       "errno_plt",
-      4294965334
-    ],
-    [
-      2004,
-      "stat_plt",
-      4294965296
-    ],
-    [
-      2032,
-      "stat_plt",
-      4294965268
-    ],
-    [
-      2096,
-      "open_plt",
-      4294965204
-    ],
-    [
-      2124,
-      "fstat_plt",
-      4294965174
-    ],
-    [
-      2176,
-      "close_plt",
-      4294965122
-    ],
-    [
-      2212,
-      "close_plt",
-      4294965086
-    ],
-    [
-      2396,
-      "raw_state",
-      4294964900
-    ],
-    [
-      2476,
-      "log_plt",
-      4294964822
+      4294964778
     ],
     [
       2560,
-      "clock_gettime_plt",
-      4294964738
+      "stat_plt",
+      4294964740
     ],
     [
-      2708,
-      "memcpy_plt",
-      4294964590
+      2588,
+      "stat_plt",
+      4294964712
     ],
     [
-      2816,
+      2652,
+      "open_plt",
+      4294964648
+    ],
+    [
+      2680,
+      "fstat_plt",
+      4294964618
+    ],
+    [
+      2732,
+      "close_plt",
+      4294964566
+    ],
+    [
+      2768,
+      "close_plt",
+      4294964530
+    ],
+    [
+      2952,
       "raw_state",
-      4294964482
+      4294964344
     ],
     [
       3032,
-      "raw_state",
-      4294964264
-    ],
-    [
-      3128,
-      "queue_outgoing",
-      4294964276
-    ],
-    [
-      3132,
-      "route_channel_control",
-      4294964168
-    ],
-    [
-      3136,
-      "nav_status_route",
-      4294964334
-    ],
-    [
-      3908,
       "log_plt",
-      4294963392
+      4294964266
     ],
     [
-      4468,
+      3116,
+      "clock_gettime_plt",
+      4294964182
+    ],
+    [
+      3264,
+      "memcpy_plt",
+      4294964034
+    ],
+    [
+      3372,
+      "raw_state",
+      4294963926
+    ],
+    [
+      3588,
+      "raw_state",
+      4294963708
+    ],
+    [
+      3684,
+      "queue_outgoing",
+      4294963720
+    ],
+    [
+      3688,
+      "route_channel_control",
+      4294963612
+    ],
+    [
+      3692,
+      "nav_status_route",
+      4294963778
+    ],
+    [
+      4160,
       "anchor",
-      4294962856
+      4294963140
+    ],
+    [
+      4236,
+      "anchor",
+      4294963064
+    ],
+    [
+      4624,
+      "log_plt",
+      4294962676
+    ],
+    [
+      5484,
+      "anchor",
+      4294961840
     ]
   ],
   "anchors": [
@@ -474,6 +544,66 @@
       "required_matches": 1
     },
     {
+      "name": "video-input",
+      "symbol": "_ZN17DecodeInputThread3runEv",
+      "section": ".text",
+      "width": 24,
+      "site_in_window": 12,
+      "masked_bytes": [
+        12,
+        13,
+        14,
+        15
+      ],
+      "sha256": "9d5c24725732be3d962542e784cf2d1b05c4cc9fff9480cc09a2e92b20e86f32",
+      "required_matches": 1
+    },
+    {
+      "name": "video-output",
+      "symbol": "_ZN18DecodeOutputThread3runEv",
+      "section": ".text",
+      "width": 24,
+      "site_in_window": 12,
+      "masked_bytes": [
+        12,
+        13,
+        14,
+        15
+      ],
+      "sha256": "38576313ca4d68d8ffda8cc51467daf27940cd8e2102ce1b6c0a424eb5a90bfd",
+      "required_matches": 1
+    },
+    {
+      "name": "aac-output",
+      "symbol": "_ZN13AacPlayThread3runEv",
+      "section": ".text",
+      "width": 24,
+      "site_in_window": 12,
+      "masked_bytes": [
+        12,
+        13,
+        14,
+        15
+      ],
+      "sha256": "f0aad33de86d2d1877122ed22d45c0409abd7def4c94edeafb548fdd07bbc35d",
+      "required_matches": 1
+    },
+    {
+      "name": "pcm-output",
+      "symbol": "_ZN13PcmPlayThread3runEv",
+      "section": ".text",
+      "width": 24,
+      "site_in_window": 12,
+      "masked_bytes": [
+        12,
+        13,
+        14,
+        15
+      ],
+      "sha256": "cc94cb14f62013fbe8500addd1d4cf644355b08d191c4ecbfc1768cdd177d78d",
+      "required_matches": 1
+    },
+    {
       "name": "upstream string assign",
       "symbol": "_ZN24NavigationStatusEndpoint29handleNavigationNextTurnEventERK23NavigationNextTurnEvent",
       "section": ".text",
@@ -522,6 +652,59 @@
       "masked_bytes": [],
       "sha256": "d0fa3f0e51799fd06f4b6363143b8db1b4869ef05fd81f7d5b76897c44156a3c",
       "required_matches": 1
+    },
+    {
+      "name": "AA ABI _ZN7android13GalMediaCodec16queueInputBufferEjjjxjPNS_7AStringE",
+      "symbol": "_ZN7android13GalMediaCodec16queueInputBufferEjjjxjPNS_7AStringE",
+      "section": ".text",
+      "width": 14,
+      "site_in_window": 0,
+      "masked_bytes": [
+        10,
+        11,
+        12,
+        13
+      ],
+      "sha256": "c09fb57509cb7260043b03cd5a1777ab21715feb6f366c4f72765fcfe115a78a",
+      "required_matches": 1,
+      "imports": [
+        {
+          "site_offset": 10,
+          "instruction": "B.W + veneer",
+          "destination": "veneer:_ZN7android10MediaCodec16queueInputBufferEjjjxjPNS_7AStringE"
+        }
+      ]
+    },
+    {
+      "name": "AA ABI _ZN7android13GalMediaCodec19releaseOutputBufferEjb",
+      "symbol": "_ZN7android13GalMediaCodec19releaseOutputBufferEjb",
+      "section": ".text",
+      "width": 12,
+      "site_in_window": 0,
+      "masked_bytes": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "sha256": "7e3fc8cbcf5ae010b0f3e91c3659f0926db17f08f4e9fc6de6174fdf4dc4da53",
+      "required_matches": 1,
+      "imports": [
+        {
+          "site_offset": 4,
+          "instruction": "B.W + veneer",
+          "destination": "veneer:_ZN7android10MediaCodec28renderOutputBufferAndReleaseEj"
+        },
+        {
+          "site_offset": 8,
+          "instruction": "B.W + veneer",
+          "destination": "veneer:_ZN7android10MediaCodec19releaseOutputBufferEj"
+        }
+      ]
     },
     {
       "name": "AA ABI _ZN13MessageRouter12routeMessageEhRK10shared_ptrI8IoBufferE",
@@ -604,6 +787,46 @@
       "masked_bytes": [],
       "sha256": "68086ef55064cf85f7cdfc184b1c0f8def954e13cef51b8fa9c5f92348948683",
       "required_matches": 1
+    },
+    {
+      "name": "AA worker video-input",
+      "symbol": "_ZN17DecodeInputThread3runEv",
+      "section": ".text",
+      "width": 16,
+      "site_in_window": 0,
+      "masked_bytes": [],
+      "sha256": "aeef014397ee14621c415720f4f0ff83a1be87e6c3977c830301ec8fa6e4eeff",
+      "required_matches": 1
+    },
+    {
+      "name": "AA worker video-output",
+      "symbol": "_ZN18DecodeOutputThread3runEv",
+      "section": ".text",
+      "width": 16,
+      "site_in_window": 0,
+      "masked_bytes": [],
+      "sha256": "1ccacff02eab60e8401b75167b8dee65ae1d08e4677197b4e9d2d88e25f842c7",
+      "required_matches": 1
+    },
+    {
+      "name": "AA worker aac-output",
+      "symbol": "_ZN13AacPlayThread3runEv",
+      "section": ".text",
+      "width": 16,
+      "site_in_window": 0,
+      "masked_bytes": [],
+      "sha256": "4d37dd771f489aa2e6b5bf57e97c615ffbba26e5b9fa2d423bb7f39668053b94",
+      "required_matches": 1
+    },
+    {
+      "name": "AA worker pcm-output",
+      "symbol": "_ZN13PcmPlayThread3runEv",
+      "section": ".text",
+      "width": 16,
+      "site_in_window": 0,
+      "masked_bytes": [],
+      "sha256": "dd8bec7fe34aa418b906d8212f0eab36c5d739b0ade8dfb73d568c59f0dcd646",
+      "required_matches": 1
     }
   ],
   "inline_guards": [
@@ -670,7 +893,11 @@
     "48bca4d9fa88c0c676bb1c655a52339c4250575444fa599c08e84f5bb449ed91",
     "e8a64de7fe308eb452e2a74a0bcf77a8239878d96d431d87f65d3690ca1552ee",
     "56655ad5d1ed39cc00e2cea0b9d9eb579ea3aac0cb6c25945023d3624aea88d4",
-    "dbc1b4c900ffe48d575b5da5c638040125f65db0fe3e24494b76ea986457d986"
+    "dbc1b4c900ffe48d575b5da5c638040125f65db0fe3e24494b76ea986457d986",
+    "76eb3cec2adf27edb9c186dfc5cc8d5f585765933e0c1d1bc60d90fa88b244b5",
+    "61c51a461a276941314b56e064d9508f4cff0267063f79148b938d58909be438",
+    "0c00ac9dc6ff29ced3710228245408cf929f1769b2b0babdb2238f99a93ce532",
+    "4576c2fc4fc5415b1d5c2dcc5ee82df24cbb7c5f66227eef0c29806ae39b4888"
   ],
   "upstream_table": {
     "relative_to": 64,
@@ -850,7 +1077,7 @@
       ]
     }
   ],
-  "payload_sha256": "de60cbf4d610c28dd25ff6eac0f2b2b519924c8d4843cc908c0155708ac722f7",
+  "payload_sha256": "28a4663d48de6dfdf4671b690b035a89754b95d1078b7874f0d101bb989a1231",
   "aanav_table": [
     {
       "id": 0,
@@ -904,71 +1131,86 @@
     },
     {
       "id": 10,
-      "name": "clock_gettime_plt",
-      "binding": "Binding::Plt(\"clock_gettime\")"
+      "name": "video_queue",
+      "binding": "Binding::Symbol(\"_ZN7android13GalMediaCodec16queueInputBufferEjjjxjPNS_7AStringE\")"
     },
     {
       "id": 11,
-      "name": "memcpy_plt",
-      "binding": "Binding::Plt(\"memcpy\")"
+      "name": "video_release",
+      "binding": "Binding::Symbol(\"_ZN7android13GalMediaCodec19releaseOutputBufferEjb\")"
     },
     {
       "id": 12,
-      "name": "phone_status_route",
-      "binding": "Binding::Symbol(\"_ZN19PhoneStatusEndpoint12routeMessageEhtRK10shared_ptrI8IoBufferE\")"
-    },
-    {
-      "id": 13,
-      "name": "route_original",
-      "binding": "Binding::Symbol(\"_ZN13MessageRouter12routeMessageEhRK10shared_ptrI8IoBufferE\")"
-    },
-    {
-      "id": 14,
-      "name": "stat_plt",
-      "binding": "Binding::Plt(\"stat\")"
-    },
-    {
-      "id": 15,
-      "name": "malloc_plt",
-      "binding": "Binding::Plt(\"malloc\")"
-    },
-    {
-      "id": 16,
-      "name": "pthread_create_plt",
-      "binding": "Binding::Plt(\"pthread_create\")"
-    },
-    {
-      "id": 17,
       "name": "usleep_plt",
       "binding": "Binding::Plt(\"usleep\")"
     },
     {
+      "id": 13,
+      "name": "track_write_plt",
+      "binding": "Binding::Plt(\"_ZN7android10AudioTrack5writeEPKvj\")"
+    },
+    {
+      "id": 14,
+      "name": "clock_gettime_plt",
+      "binding": "Binding::Plt(\"clock_gettime\")"
+    },
+    {
+      "id": 15,
+      "name": "memcpy_plt",
+      "binding": "Binding::Plt(\"memcpy\")"
+    },
+    {
+      "id": 16,
+      "name": "phone_status_route",
+      "binding": "Binding::Symbol(\"_ZN19PhoneStatusEndpoint12routeMessageEhtRK10shared_ptrI8IoBufferE\")"
+    },
+    {
+      "id": 17,
+      "name": "route_original",
+      "binding": "Binding::Symbol(\"_ZN13MessageRouter12routeMessageEhRK10shared_ptrI8IoBufferE\")"
+    },
+    {
       "id": 18,
+      "name": "stat_plt",
+      "binding": "Binding::Plt(\"stat\")"
+    },
+    {
+      "id": 19,
+      "name": "malloc_plt",
+      "binding": "Binding::Plt(\"malloc\")"
+    },
+    {
+      "id": 20,
+      "name": "pthread_create_plt",
+      "binding": "Binding::Plt(\"pthread_create\")"
+    },
+    {
+      "id": 21,
       "name": "write_plt",
       "binding": "Binding::Plt(\"write\")"
     },
     {
-      "id": 19,
+      "id": 22,
       "name": "errno_plt",
       "binding": "Binding::Plt(\"__errno\")"
     },
     {
-      "id": 20,
+      "id": 23,
       "name": "fstat_plt",
       "binding": "Binding::Plt(\"fstat\")"
     },
     {
-      "id": 21,
+      "id": 24,
       "name": "queue_outgoing",
       "binding": "Binding::Symbol(\"_ZN14ChannelManager13queueOutgoingEibPvjb\")"
     },
     {
-      "id": 22,
+      "id": 25,
       "name": "route_channel_control",
       "binding": "Binding::Symbol(\"_ZN13MessageRouter22routeChannelControlMsgERK10shared_ptrI5FrameEPvj\")"
     },
     {
-      "id": 23,
+      "id": 26,
       "name": "nav_status_route",
       "binding": "Binding::Symbol(\"_ZN24NavigationStatusEndpoint12routeMessageEhtRK10shared_ptrI8IoBufferE\")"
     }

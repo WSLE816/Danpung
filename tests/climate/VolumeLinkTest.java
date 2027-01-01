@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.cpc;
 
+import kr.danpung.test.RuntimeFixture;
+
 import com.ev6.cpwl.DanpungProjectionOwner;
 import com.hkmc.media.MicomAudioManager;
 import java.io.File;
@@ -115,7 +117,9 @@ public final class VolumeLinkTest {
 
         String line() {
             String last = null;
-            for (String row : car.log) if (row.startsWith("cpvolset ")) last = row;
+            synchronized (car.log) {
+                for (String row : car.log) if (row.startsWith("cpvolset ")) last = row;
+            }
             return last;
         }
 
@@ -325,6 +329,54 @@ public final class VolumeLinkTest {
         check(MicomAudioManager.sets == 1 && MicomAudioManager.unmutes == 0 && p.shows == 80, "no sound behind the rear camera");
     }
 
+    static void newerZeroDuringFinalCheckSupersedesBothOperations() throws Exception {
+        for (int afterSet = 1; afterSet >= 0; afterSet--) {
+            final Phone p = new Phone(45);
+            final int sent = afterSet;
+            MicomAudioManager.muted = afterSet == 1;
+            MicomAudioManager.asking = new Runnable() {
+                public void run() {
+                    if (MicomAudioManager.sets != sent) return;
+                    MicomAudioManager.streamQuery = new Runnable() {
+                        public void run() {
+                            MicomAudioManager.asking = MicomAudioManager.streamQuery = null;
+                            check(p.moves(0), "newer zero delivered during OEM read");
+                        }
+                    };
+                }
+            };
+            check(p.moves(80), "first move admitted");
+            check(p.link.work(), "first pass");
+            check(MicomAudioManager.sets == sent && MicomAudioManager.unmutes == 0,
+                    "superseded operation afterSet=" + sent + " writes=" + MicomAudioManager.sets
+                    + " unmute=" + MicomAudioManager.unmutes);
+            p.settle();
+            check(MicomAudioManager.sets == sent + 1 && MicomAudioManager.level == 0
+                    && MicomAudioManager.unmutes == 0, "only latest zero remains");
+        }
+    }
+
+    static void screenChangesInsideLastAudioRead() throws Exception {
+        for (int operation = 0; operation <= 1; operation++) {
+            final Phone p = new Phone(45);
+            final boolean unmute = operation == 1;
+            MicomAudioManager.muted = unmute;
+            MicomAudioManager.asking = new Runnable() {
+                public void run() {
+                    if (unmute && MicomAudioManager.sets == 0) return;
+                    MicomAudioManager.streamQuery = new Runnable() {
+                        public void run() { DanpungProjectionOwner.gate = 5; }
+                    };
+                }
+            };
+            check(p.moves(80), "write starts while the phone is visible");
+            p.settle();
+            check(MicomAudioManager.sets == operation && MicomAudioManager.unmutes == 0,
+                    "camera opened during final audio read, operation=" + operation + " sets=" + MicomAudioManager.sets
+                    + " unmute=" + MicomAudioManager.unmutes);
+        }
+    }
+
     static void eachStockWriteStillOwnsTheSlider() throws Exception {
         Phone bad = new Phone(45);
         MicomAudioManager.minimum = 22;
@@ -529,6 +581,30 @@ public final class VolumeLinkTest {
         };
         p.sample();
         check(p.shows == 80, "a sample that began before the finger");
+        CpVehicleTelemetry.Source prior = CpVehicleTelemetry.testSource;
+        try {
+            // A stale level must not reach the phone hidden inside the text
+            // summary even if temperature and EV measurements are unavailable.
+            final int[] ambient = {AaClimateMap.AMBIENT_UNKNOWN}, range = {-1};
+            CpVehicleTelemetry.testSource = new CpVehicleTelemetry.Source() {
+                public CpVehicleTelemetry.Readings read() {
+                    return new CpVehicleTelemetry.Readings(ambient[0], -1, range[0], 56, 56, false);
+                }
+            };
+            p.sample();
+            check(!p.session.values.containsKey(1308L) && p.shows == 80,
+                    "stale volume summary " + p.session.values.get(1308L));
+            ambient[0] = 37;
+            p.sample();
+            check("외기 18.5°C".equals(p.session.values.get(1308L)) && p.shows == 80,
+                    "keep independent ambient reading during a drag");
+            range[0] = 277;
+            p.sample();
+            check("외기 18.5°C · 277km".equals(p.session.values.get(1308L))
+                    && Long.valueOf(277).equals(p.session.values.get(1794L))
+                    && Boolean.FALSE.equals(p.session.values.get(1796L)) && p.shows == 80,
+                    "range, visibility and pending volume are independent");
+        } finally { CpVehicleTelemetry.testSource = prior; }
         int turn = p.session.volumeTurn;
         check(p.session.musicLevel(56, turn).isEmpty(), "nor a fast reading while the value waits");
         p.settle();
@@ -695,7 +771,7 @@ public final class VolumeLinkTest {
         DanpungClimate.LogSink log = DanpungClimate.testLog;
         CpVehicleTelemetry.Source source = CpVehicleTelemetry.testSource;
         try {
-            CpVehicleTelemetry.resetForTest();
+            RuntimeFixture.resetTelemetry();
             DanpungClimate.rail = ClimateAuthority.DCORE;
             DanpungClimate.activeClimateFlag = file;
             DanpungClimate.carplayOverride = 1;
@@ -720,9 +796,11 @@ public final class VolumeLinkTest {
             onlyWithCarPlayInFront();
             muteWins();
             eachStockWriteStillOwnsTheSlider();
+            screenChangesInsideLastAudioRead();
+            newerZeroDuringFinalCheckSupersedesBothOperations();
             aCallThatFails();
             aCallThatHangs();
-        aReadingThatHangs();
+            aReadingThatHangs();
             anOldReadingNeverWins();
             theNextPhoneIsNotTouched();
             theClimateSwitchesStillCount();
@@ -737,7 +815,7 @@ public final class VolumeLinkTest {
             field(CpVolumeLink.class, "worker").set(null, null);
             field(CpVolumeLink.class, "slot").set(null, null);
             field(CpVolumeLink.class, "finger").setInt(null, -1);
-            CpVehicleTelemetry.resetForTest();
+            RuntimeFixture.resetTelemetry();
             CpVehicleTelemetry.testSource = source;
             VehicleState.clock = clock;
             DanpungClimate.application = application;

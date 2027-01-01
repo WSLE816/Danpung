@@ -32,6 +32,10 @@ enum AnchorId {
     ControlChannel,
     MessageRoute,
     ManeuverEnum,
+    VideoInput,
+    VideoOutput,
+    AacOutput,
+    PcmOutput,
     StringAssign,
     StringDestroy,
 }
@@ -48,6 +52,10 @@ impl AnchorId {
             "control-channel" => ControlChannel,
             "message-route" => MessageRoute,
             "upstream-maneuver-enum" => ManeuverEnum,
+            "video-input" => VideoInput,
+            "video-output" => VideoOutput,
+            "aac-output" => AacOutput,
+            "pcm-output" => PcmOutput,
             "upstream string assign" => StringAssign,
             "upstream string destructor" => StringDestroy,
             _ => return None,
@@ -65,9 +73,13 @@ enum EntryId {
     SendClear,
     SendProtected,
     Control,
+    VideoInput,
+    VideoOutput,
+    AacOutput,
+    PcmOutput,
 }
 impl EntryId {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 12] = [
         Self::VersionRequest,
         Self::SinkDefault,
         Self::RouteTap,
@@ -76,6 +88,10 @@ impl EntryId {
         Self::SendClear,
         Self::SendProtected,
         Self::Control,
+        Self::VideoInput,
+        Self::VideoOutput,
+        Self::AacOutput,
+        Self::PcmOutput,
     ];
     fn address(self, code: &[u8], table: usize, base: u32) -> Result<u32> {
         let v = word(code, table + 4 + self as usize * 4)?;
@@ -341,6 +357,14 @@ pub(crate) fn apply(soname: &str, input: &[u8], payload: &[u8]) -> Result<Vec<u8
         let Some(id) = AnchorId::from_label(anchor.label) else {
             continue;
         };
+        if let Some(&(_, name, delta)) = recipe::WORKERS.iter().find(|(k,_,_)| *k == id) {
+            let caller = target(&elf, name)? & !1;
+            if delta.checked_add(4).is_none_or(|n| n > elf.symbol(name).map_or(0, |s| s.size))
+                || address != sum(caller, delta)?
+            {
+                return Err("AA media call outside its worker");
+            }
+        }
         if matches!(id, StringAssign | StringDestroy) {
             let owner = elf.symbol(anchor.owner)?;
             let begin = address
@@ -379,11 +403,11 @@ pub(crate) fn apply(soname: &str, input: &[u8], payload: &[u8]) -> Result<Vec<u8
     let mut helper = h.to_vec();
     let mut transport = t.to_vec();
     let footer = t.len().checked_sub(32).ok_or("short AA footer")?;
-    if footer % 8 != 0 || block(t, footer, 24)? != b"DPTRMP02\x02\0\0\0\x03\0\0\0DAA097r3" {
+    if footer % 8 != 0 || block(t, footer, 24)? != b"DPTRMP02\x02\0\0\0\x03\0\0\0DAA105i9" {
         return Err("invalid AA ABI footer");
     }
-    let table = footer.checked_sub(36).ok_or("short AA table")?;
-    if block(t, table, 4)? != b"LFE3" {
+    let table = footer.checked_sub(52).ok_or("short AA table")?;
+    if block(t, table, 4)? != b"LFE4" {
         return Err("missing AA entry table");
     }
     let entry = |id: EntryId| id.address(t, table, code_va);
@@ -466,6 +490,10 @@ pub(crate) fn apply(soname: &str, input: &[u8], payload: &[u8]) -> Result<Vec<u8
             SendProtected => hook(Kind::Call, va, entry(EntryId::SendProtected)?)?.to_vec(),
             ControlChannel => hook(Kind::Call, va, entry(EntryId::Control)?)?.to_vec(),
             MessageRoute => hook(Kind::Call, va, entry(EntryId::RouteTap)?)?.to_vec(),
+            VideoInput => hook(Kind::Call, va, entry(EntryId::VideoInput)?)?.to_vec(),
+            VideoOutput => hook(Kind::Call, va, entry(EntryId::VideoOutput)?)?.to_vec(),
+            AacOutput => hook(Kind::Call, va, entry(EntryId::AacOutput)?)?.to_vec(),
+            PcmOutput => hook(Kind::Call, va, entry(EntryId::PcmOutput)?)?.to_vec(),
             ManeuverEnum => vec![3],
             StringAssign | StringDestroy => return Err("helper is not a patch site"),
         };
@@ -487,6 +515,11 @@ pub(crate) fn apply(soname: &str, input: &[u8], payload: &[u8]) -> Result<Vec<u8
         if installed {
             if old != bytes {
                 return Err("AA installed hook differs from its binding");
+            }
+        } else if matches!(id, AacOutput | PcmOutput) {
+            let expected = *elf.plt.get(recipe::AUDIO_WRITE).ok_or("AA audio import")?;
+            if decoded(&elf,va)? != (Kind::ArmCall,expected) {
+                return Err("AA audio worker destination mismatch");
             }
         } else if let Some((_, name)) = recipe::CALL_TARGETS.iter().find(|(site, _)| *site == id) {
             if decode(va, old.try_into().map_err(|_| "invalid AA call length")?) != Some((Kind::Call, target(&elf, name)? & !1)) {

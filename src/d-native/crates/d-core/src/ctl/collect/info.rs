@@ -14,6 +14,7 @@ const PROPS: &[&str] = &[
     "persist.danpung.cp.lanes",
     "persist.danpung.cp.keepbt",
     "persist.danpung.media.autopopup",
+    "persist.danpung.knob.focus",
     "persist.danpung.delete.aa",
     "persist.danpung.ar.dist",
     "persist.danpung.dist.round",
@@ -68,6 +69,7 @@ const SYS_PROPS: &[&str] = &[
     "sys.danpung.d.lanes.iap2",
     "sys.danpung.d.lanes.navi",
     "sys.danpung.aaclimate",
+    "sys.danpung.aaset",
     "sys.danpung.cc.guard",
     "sys.danpung.cpsess0",
     "sys.danpung.cplayout0",
@@ -884,6 +886,7 @@ fn prop_valid(id: &str, val: &str) -> bool {
         | "persist.danpung.cp.lanes"
         | "persist.danpung.cp.keepbt"
         | "persist.danpung.media.autopopup"
+        | "persist.danpung.knob.focus"
         | "persist.danpung.delete.aa"
         | "persist.danpung.dist.round"
         | "persist.danpung.ar.speed"
@@ -924,6 +927,13 @@ fn sys_prop_valid(id: &str, val: &str) -> bool {
         | "sys.danpung.d.carplay"
         | "sys.danpung.cc.guard" => matches!(val, "0" | "1"),
         "sys.danpung.cpappear.set" => matches!(val, "0" | "1" | "2"),
+        "sys.danpung.aaset" => {
+            if !semi_tuple(val, &["v1"], 8, 8, 44) {return false;}
+            val.split(';').skip(1).enumerate().all(|(i,n)| {
+                let (lo,hi)=match i {0=>(0,99_999_999),6=>(-1,26),7=>(0,99),_=>(0,999)};
+                n.parse::<i32>().is_ok_and(|v| (lo..=hi).contains(&v))
+            })
+        }
         "sys.danpung.aaclimate" if val == "paused" => true,
         "sys.danpung.aaclimate" | "sys.danpung.ppswitch" => {
             semi_tuple(val, &["v1", "v2"], 1, 24, 91)
@@ -1507,6 +1517,9 @@ pub(super) fn summary(usb_logs: usize, trace: &mut String) -> String {
         model()
     );
     installation_and_power(&mut out);
+    if super::super::dev_on() {
+        super::super::lab::diagnostics(&mut out);
+    }
     map_summary(&mut out);
     crate::climate::primary::summary(&mut out);
     crate::hub::summary(&mut out);
@@ -1809,6 +1822,12 @@ mod tests {
     }
     #[test]
     fn real_producer_diplay_vs_aasnap_and_prop_domains() {
+        let key="sys.danpung.aaset";
+        assert!(sys_prop_valid(key,"v1;99999999;999;999;999;999;999;26;99"));
+        assert!(sys_prop_valid(key,"v1;34;0;0;0;0;0;-1;0"));
+        for bad in ["v1;34;0;0;0;0;0;-1;0;private","v1;34;0;0;0;0;0;27;0","v1;1;1000;0;0;0;0;5;0"] {
+            assert!(!sys_prop_valid(key,bad));
+        }
         assert_eq!(
             carplay_diplay("1 2 1920 720 290 109 108 1 30 6\n").as_deref(),
             Some("1 2 1920 720 290 109 108 1 30 6")

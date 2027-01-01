@@ -1,10 +1,12 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
 import kr.danpung.dnative.DAaBridge;
 
+/** Only the channel 13 Android ABI is installed. Rust serializes each message.
+ * Host-only codec probes are in tests/climate/AaCodecProbe.java. */
 public final class DanpungCcProto {
     public static final int SERVICE = 13;
-    static final String MARK = "dpcc1:";
     public static final int SET_REQUEST = 0x8001, SET_RESPONSE = 0x8002, LISTEN_REQUEST = 0x8003, LISTEN_RESPONSE = 0x8004,
             CHANGE_EVENT = 0x8005, ACTION = 0x8006, GROUP_UPDATE = 0x8007;
     /** the shared status enum: 0 success, -26 a set request failed, -27 a listener was refused */
@@ -27,246 +29,44 @@ public final class DanpungCcProto {
     public static final int TYPE_BOOL = 1, TYPE_INT = 2, TYPE_FLOAT = 4;
     public static final int ACCESS_NONE = 0, ACCESS_READ = 1, ACCESS_WRITE = 2, ACCESS_READ_WRITE = 3;
     public static final int WIRE_TYPE_INT = 1, WIRE_TYPE_BOOL = 2, WIRE_TYPE_FLOAT = 3;
-    public static final int SIDE_DRIVER = 2, SIDE_PASSENGER = 1;
+    public static final int SIDE_DRIVER = 2, SIDE_PASSENGER = 3;
     /** kinds of a decoded or encoded value: the field number of the one-of in CarPropertyValue (0 none) */
     public static final int VALUE_NONE = 0, VALUE_INT = 1, VALUE_FLOAT = 2, VALUE_BOOL = 3;
-    // Published atomically after the first successful native load. The catalog depends
-    // only on the protocol version. Session-specific ranges always use the live masks.
-    private static volatile int[] catalog;
-
-    private static int field(int pair, int column) {
-        if (pair < 0 || pair >= LISTENER_SLOTS) return 0;
-        int[] table = catalog;
-        if (table == null) {
-            table = new int[LISTENER_SLOTS * 3];
-            if (!DAaBridge.controlCatalog(table)) return 0;
-            catalog = table;
-        }
-        return table[pair * 3 + column];
-    }
 
     /** every pair enabled */
     public static final int ALL = 0x3ffff;
     /** Flat compiled layout spec header slots (no inner class to preserve GPM-only DEX symbol inventory). */
     public static final int SPEC_ID = 0, SPEC_DRIVER_MASK = 1, SPEC_SMART_SEAT_MASK = 2, SPEC_FLAGS = 3, SPEC_HEAD = 4;
     public static final int FLAG_FAN_COMPACT = 1;
-    // Old AUTO/POWER-only layouts stay empty even after both hidden properties are restored.
-    private static final int FLAG_MIGRATED_EMPTY = 2;
     public static final int MAX_SPEC_LENGTH = 200, MAX_LAYOUT_CONTROLS = 20;
-    private static final int ENDPOINT = 14; // Local codec selector, never a wire service ID
-    private static final java.nio.charset.Charset ASCII = java.nio.charset.Charset.forName("US-ASCII");
-
     private DanpungCcProto() {
     }
 
-    static boolean layoutKnown(int layout) {
-        return layout >= 1 && layout <= 7;
+    private static final int[] ABSENT = new int[0];
+    static int query(int[] spec, int key, int value) {
+        return DAaBridge.projection(167, spec == null ? ABSENT : spec, null, key, value);
     }
+
+    static boolean layoutKnown(int layout) { return query(null, 6, layout) == 1; }
 
     public static int[] presetSpec(int layout) {
-        return DAaBridge.controlLayout(null, layoutKnown(layout) ? layout : 1);
+        return DAaBridge.nativeControlLayout(null, layoutKnown(layout) ? layout : 1);
     }
 
-    /** Same grammar as DCore. The manager independently checks its editable representation. */
-    public static int[] parseLayout(String raw) {
-        if (raw == null || raw.length() == 0 || raw.length() > MAX_SPEC_LENGTH) return null;
-        byte[] bytes = raw.getBytes(java.nio.charset.Charset.forName("UTF-8"));
-        return DAaBridge.controlLayout(bytes, bytes.length);
-    }
-
-    public static boolean isValidLayoutSpec(String raw) {
-        return parseLayout(raw) != null;
-    }
-
-    public static int[] resolveLayout(String raw) {
-        int[] parsed = parseLayout(raw);
-        return parsed != null ? parsed : presetSpec(1);
-    }
-
-    public static int layoutId(int[] spec) {
-        return spec != null && spec.length >= SPEC_HEAD ? spec[SPEC_ID] : 1;
-    }
-
-    public static int smartSeatMask(int[] spec) {
-        return spec != null && spec.length >= SPEC_HEAD ? spec[SPEC_SMART_SEAT_MASK] : 0xf;
-    }
-
-    public static boolean isCompactFan(int[] spec) {
-        return spec != null && spec.length >= SPEC_HEAD && (spec[SPEC_FLAGS] & FLAG_FAN_COMPACT) != 0;
-    }
-
-    public static boolean hasPair(int[] spec, int pair) {
-        if (spec == null) return false;
-        for (int i = SPEC_HEAD; i < spec.length; i++) if (spec[i] == pair) return true;
-        return false;
-    }
-
-    public static boolean hasTemperature(int[] spec) {
-        return hasPair(spec, 0) || hasPair(spec, 1);
-    }
-
-    public static boolean isEmptyLayout(int[] spec) {
-        return spec != null && spec.length >= SPEC_HEAD && (spec[SPEC_FLAGS] & FLAG_MIGRATED_EMPTY) != 0;
-    }
+    public static int layoutId(int[] spec) { return query(spec, 0, 0); }
+    public static boolean isCompactFan(int[] spec) { return query(spec, 2, 0) == 1; }
+    public static boolean isEmptyLayout(int[] spec) { return query(spec, 3, 0) == 1; }
 
     // Layout facts come from the same native Layout used to generate the declaration.
     static final int INFO_FP = 0, INFO_LEFT = 1, INFO_RIGHT = 2, INFO_DECLARED = 3,
             INFO_SIDE = 4, INFO_CONFIGS = 5, INFO_SEED = 6, INFO_HEAD = 7;
 
-    private static int info(int[] spec, int slot) {
-        int[] facts = DAaBridge.controlInfo(spec);
-        return facts == null ? 0 : facts[slot];
-    }
-
-    public static int leftCount(int[] spec) { return info(spec, INFO_LEFT); }
-    public static int rightCount(int[] spec) { return info(spec, INFO_RIGHT); }
-    public static int specFingerprint(int[] spec) { return info(spec, INFO_FP); }
-    public static boolean needsSeed(int[] spec) { return spec == null || (info(spec, INFO_SEED) & 1) != 0; }
-
-    static int side(int layout, int pair) {
-        return side(presetSpec(layout), pair);
-    }
-
-    public static int side(int[] spec, int pair) {
-        int mask = info(spec != null && spec.length > SPEC_HEAD ? spec : presetSpec(1), INFO_SIDE);
-        return ((mask >> pair) & 1) != 0 ? SIDE_DRIVER : SIDE_PASSENGER;
-    }
-
-    static int[] controls(int layout) {
-        return controls(presetSpec(layout));
-    }
-
-    public static int[] controls(int[] spec) {
-        int[] facts = DAaBridge.controlInfo(spec == null || spec.length < SPEC_HEAD ? presetSpec(1) : spec);
-        return facts == null ? new int[0] : java.util.Arrays.copyOfRange(facts, INFO_HEAD, facts.length);
-    }
-
     /** Bitmask layout for seatStepMask: bits 0..3 = 2-step vent; bits 4..7 = explicit heat-step known; bits 8..11 = 2-step heat; bit 12 = 2-step steering heat. */
     public static final int STEP_VENT2_SHIFT = 0, STEP_HEAT_KNOWN_SHIFT = 4, STEP_HEAT2_SHIFT = 8, STEP_STEER2_SHIFT = 12;
 
-    public static int propertyId(int pair, int ventMask) { return field(pair, 0); }
-    static int areaBits(int pair) { return field(pair, 1); }
-
     // Discovery, response and change-event construction live in libDAA.so.
-    public static byte[] property(int pair) { return property(pair, 0); }
-
     public static byte[] property(int pair, int ventMask) {
-        return DAaBridge.controlDescription(0, null, pair, ventMask, 0);
-    }
-
-    public static byte[] unitsProperty() { return property(PAIR_UNITS); }
-    public static byte[] ignitionProperty() { return property(PAIR_IGNITION); }
-
-    public static byte[] value(int kind, int raw) {
-        if (kind < VALUE_INT || kind > VALUE_BOOL) throw new IllegalArgumentException("value kind");
-        return DAaBridge.controlEvent(null, 0, 0, kind, raw, 0);
-    }
-
-    /** Discovery and LISTEN include companions without a standalone PRIMARY control. */
-    public static int[] declared(int[] spec) {
-        int mask = info(spec, INFO_DECLARED);
-        int[] out = new int[Integer.bitCount(mask)];
-        int n = 0;
-        for (int pair = 0; pair < LISTENER_SLOTS; pair++) {
-            if ((mask & (1 << pair)) != 0) out[n++] = pair;
-        }
-        return out;
-    }
-
-    /** Number of CarPropertyConfig entries, including the read-only companions. */
-    public static int configs(int layout) {
-        return configs(presetSpec(layout), 0);
-    }
-
-    public static int configs(int layout, int ventMask) {
-        return configs(presetSpec(layout), ventMask);
-    }
-
-    public static int configs(int[] spec, int ventMask) {
-        return info(spec, INFO_CONFIGS);
-    }
-
-    /**
-     * CarControlGroup PRIMARY of a layout (1..7 or compiled spec): {1: 1, 2: the controls}. Returns null for an unknown preset id.
-     * enabled has bit n set when pair n may be pressed.
-     */
-    public static byte[] group(int layout, int enabled) {
-        return group(layout, enabled, 0);
-    }
-
-    public static byte[] group(int layout, int enabled, int ventMask) {
-        if (!layoutKnown(layout)) return null;
-        return group(presetSpec(layout), enabled, ventMask);
-    }
-
-    public static byte[] group(int[] spec, int enabled, int ventMask) {
-        return DAaBridge.controlDescription(1, spec, enabled, ventMask, 0);
-    }
-
-    /** The content of the car control service: {1: property configurations, 2: PRIMARY control group}. */
-    public static byte[] descriptor(int layout, int enabled) {
-        return descriptor(presetSpec(layout), enabled, 0, 0);
-    }
-
-    public static byte[] descriptor(int layout, int enabled, int ventMask, int vent2StepMask) {
-        return descriptor(presetSpec(layout), enabled, ventMask, vent2StepMask);
-    }
-
-    public static byte[] descriptor(int[] spec, int enabled, int ventMask, int vent2StepMask) {
-        if (spec == null || spec.length < SPEC_HEAD) spec = presetSpec(1);
-        return DAaBridge.controlDescription(2, spec, enabled, ventMask, vent2StepMask);
-    }
-
-    /** The whole service entry as it must stand in the service discovery response: 0a L {08 0d, 7a L descriptor}. */
-    public static byte[] entry(int layout) {
-        return entry(presetSpec(layout), 0, 0);
-    }
-
-    public static byte[] entry(int layout, int ventMask, int vent2StepMask) {
-        return entry(presetSpec(layout), ventMask, vent2StepMask);
-    }
-
-    public static byte[] entry(int[] spec, int ventMask, int vent2StepMask) {
-        return entry(spec, ventMask, vent2StepMask, ALL);
-    }
-
-    public static byte[] entry(int[] spec, int ventMask, int vent2StepMask, int initialEnabled) {
-        if (spec == null || spec.length < SPEC_HEAD) spec = presetSpec(1);
-        return DAaBridge.controlDescription(SERVICE, spec, initialEnabled, ventMask, vent2StepMask);
-    }
-
-    /** The endpoint name the TX tap looks for: the mark and the entry as lower-case hex. ASCII only. */
-    public static String name(int layout) {
-        return name(presetSpec(layout), 0, 0);
-    }
-
-    public static String name(int layout, int ventMask, int vent2StepMask) {
-        return name(presetSpec(layout), ventMask, vent2StepMask);
-    }
-
-    public static String name(int[] spec, int ventMask, int vent2StepMask) {
-        return name(spec, ventMask, vent2StepMask, ALL);
-    }
-
-    public static String name(int[] spec, int ventMask, int vent2StepMask, int initialEnabled) {
-        if (spec == null || spec.length < SPEC_HEAD) spec = presetSpec(1);
-        byte[] hex = DAaBridge.controlDescription(ENDPOINT, spec, initialEnabled, ventMask, vent2StepMask);
-        return hex == null ? null : MARK + new String(hex, ASCII);
-    }
-
-    /** The TX hook accepts exactly one complete lower-case hex service entry. */
-    public static boolean nameOk(String name) {
-        if (name == null || !name.startsWith(MARK) || name.length() > MARK.length() + 60000) return false;
-        byte[] hex = name.substring(MARK.length()).getBytes(ASCII);
-        return DAaBridge.readControl(ENDPOINT, hex, 0, hex.length, null, 0) == 1;
-    }
-
-    /**
-     * 0x8004 for a decoded 0x8003: one result per asked property, {1: the property exactly as the phone wrote it,
-     * 2: status}. spans holds from and to of each property inside request.
-     */
-    public static byte[] listenersResponse(byte[] request, int[] spans, int count, int[] status) {
-        return DAaBridge.controlReply(LISTEN_RESPONSE, request, spans, status, count);
+        return DAaBridge.nativeControlDescription(0, null, pair, ventMask, 0);
     }
 
     /**
@@ -274,69 +74,17 @@ public final class DanpungCcProto {
      * property (status 2) carries no value: give VALUE_NONE.
      */
     public static byte[] changeEvent(byte[] source, int from, int to, int kind, int raw, int status) {
-        return source == null ? null : DAaBridge.controlEvent(source, from, to, kind, raw, status);
-    }
-
-    /** CarPropertyInt32Array.values uses the packed array oneof member. */
-    static byte[] directionsEvent(byte[] requested) {
-        return changeEvent(requested, 0, requested.length, 6, 0, AVAILABLE);
+        return source == null ? null : DAaBridge.nativeControlEvent(source, from, to, kind, raw, status);
     }
 
     /** 0x8002: {1: property as asked, 2: status, 3: the request id as it came, when there was one}. No error code. */
     public static byte[] setResponse(byte[] request, int[] parsed, int status) {
-        return DAaBridge.controlReply(SET_RESPONSE, request, parsed, null, status);
+        return DAaBridge.nativeControlReply(SET_RESPONSE, request, parsed, null, status);
     }
 
     /** 0x8007: {1: the PRIMARY group of the layout}. */
-    public static byte[] groupUpdate(int layout, int enabled) {
-        return groupUpdate(layout, enabled, 0);
-    }
-
-    public static byte[] groupUpdate(int layout, int enabled, int ventMask) {
-        return layoutKnown(layout) ? groupUpdate(presetSpec(layout), enabled, ventMask) : null;
-    }
-
     public static byte[] groupUpdate(int[] spec, int enabled, int ventMask) {
-        return DAaBridge.controlDescription(GROUP_UPDATE, spec, enabled, ventMask, 0);
-    }
-
-    /** [property ID, area type, area bits, mixed-area bits, area type, inner start, inner end]. */
-    public static boolean property(byte[] b, int from, int to, int[] out) {
-        return DAaBridge.readControl(0, b, from, to, out, 0) == 1;
-    }
-
-    /**
-     * The declared writable control pair a decoded property means in a layout: exact match first, then unambiguous
-     * single-control fallback when bits == 0 (property-scoped) or bits is a non-empty subset of the sole control's bits.
-     */
-    public static int pair(int layout, int[] decoded) {
-        return pair(presetSpec(layout), decoded, 0);
-    }
-
-    public static int pair(int layout, int[] decoded, int ventMask) {
-        return pair(presetSpec(layout), decoded, ventMask);
-    }
-
-    public static int pair(int[] spec, int[] decoded, int ventMask) {
-        int mask = DAaBridge.controlMatch(spec, decoded, true);
-        return Integer.bitCount(mask) == 1 ? Integer.numberOfTrailingZeros(mask) : -1;
-    }
-
-    /**
-     * Bitmask of pairs in layout matched by decoded for 0x8003 subscriptions: 1<<PAIR_UNITS for the global read-only
-     * temperature unit property, 1<<PAIR_IGNITION for IGNITION_STATE, 1<<pair when unambiguous, or
-     * every declared zone of that property when bits == 0.
-     */
-    public static int pairsMask(int layout, int[] decoded) {
-        return pairsMask(presetSpec(layout), decoded, 0);
-    }
-
-    public static int pairsMask(int layout, int[] decoded, int ventMask) {
-        return pairsMask(presetSpec(layout), decoded, ventMask);
-    }
-
-    public static int pairsMask(int[] spec, int[] decoded, int ventMask) {
-        return DAaBridge.controlMatch(spec, decoded, false);
+        return DAaBridge.nativeControlDescription(GROUP_UPDATE, spec, enabled, ventMask, 0);
     }
 
     // Header [count, accepted], followed by [property, area, bits, mask, echoFrom, echoTo].
@@ -344,19 +92,14 @@ public final class DanpungCcProto {
     // Extended LISTEN buffer ends with the accepted mask and ordered [slot, from, to] rows.
     static final int LISTEN_PLAN = LISTEN_HEADER + MAX_LISTENERS * LISTEN_WORDS;
     static final int LISTEN_BUFFER = LISTEN_PLAN + 1 + 3 * LISTENER_SLOTS;
+    // Worker-only layout. Current and replay rows both use
+    // [count, accepted, bytes, (property, area, bits, status)...].
+    static final int LISTEN_TRACE = LISTEN_BUFFER + 3 + 4 * MAX_LISTENERS;
 
     static byte[] subscribe(byte[] packet, int[] spec, int[] out) {
         if (out == null || out.length < LISTEN_HEADER) return null;
         out[0] = -1;
-        return DAaBridge.controlListen(packet, spec, out);
-    }
-
-    /**
-     * 0x8003, the whole message with its two type bytes: from and to of every asked property go to spans. The count,
-     * -1 when the body is not decodable, -2 when it asks for more than max.
-     */
-    public static int listeners(byte[] message, int[] spans, int max) {
-        return message == null ? -1 : DAaBridge.readControl(LISTEN_REQUEST, message, 0, message.length, spans, max);
+        return DAaBridge.nativeControlListen(packet, spec, out);
     }
 
     public static final int S_PROPERTY = 0, S_PROPERTY_END = 1, S_KIND = 2, S_VALUE = 3, S_ID = 4, S_ID_END = 5, S_WORDS = 6;
@@ -364,21 +107,6 @@ public final class DanpungCcProto {
     // The worker appends its queue snapshot. d-aa replaces it with the admission decision.
     static final int S_HEAD = 10, S_COUNT = 11, S_ACTIVE = 12, S_SLOTS = 13, QUEUED_WORDS = 17;
     static final int S_SHOWN = 10, S_REASON = 11, S_DEST = 12, S_REPLACE = 13;
-
-    /**
-     * 0x8001, the whole message: out[S_PROPERTY..] the span of the property, out[S_KIND] which member of the value is
-     * set (the field number 1..8, 0 none), out[S_VALUE] its number for an int (1), the IEEE bits for a float (2), 0 or 1
-     * for a bool (3, -1 if noncanonical) and 0 for every other kind, out[S_ID..] the span of the request id or -1. The id is never read.
-     * False when not decodable or when there is no property.
-     */
-    public static boolean setRequest(byte[] message, int[] out) {
-        return message != null && DAaBridge.readControl(SET_REQUEST, message, 0, message.length, out, 0) == 1;
-    }
-
-    /** 0x8006, the whole message: the action number, 0 when none is given, -1 when not decodable. */
-    public static int action(byte[] message) {
-        return message == null ? -1 : DAaBridge.readControl(ACTION, message, 0, message.length, null, 0);
-    }
 
     // A "level" is a pair's value in the phone's own terms as one int: a temperature in half degrees Celsius (34..64),
     // the fan step 0..8, the fan direction as AOSP numbers it (1 face, 2 feet, 3 face and feet), a bool as 0 or 1, a seat
@@ -396,77 +124,9 @@ public final class DanpungCcProto {
     public static final int T_WRONG_KIND = -1, T_OUT_OF_RANGE = -2;
     public static final int STEP_OP = 0, STEP_EXPECTED = 1, STEP_NEXT = 2;
 
-    public static int packDirect(int current, int goal) {
-        return (current & 0xff) << 8 | (goal & 0xff);
-    }
-
     /** A complete DCC4 reply with one of the three answered states. */
     public static boolean usable(int[] reply) {
-        return reply != null && reply.length == DanpungAaClimateClient.REPLY_WORDS && reply[DanpungAaClimateClient.STATUS] >= 0
-                && reply[DanpungAaClimateClient.STATUS] <= 2;
+        return reply != null && DAaBridge.projection(193, reply, null, 0, 0) == 1;
     }
 
-    public static int level(int pair, int[] s) { return level(pair, s, 0, 0); }
-
-    public static int level(int pair, int[] s, int ventMask, int steps) {
-        return DAaBridge.controlLevel(pair, s, -1, ventMask, steps, false);
-    }
-
-    public static int displayLevel(int pair, int[] s, int previous) {
-        return displayLevel(pair, s, previous, 0, 0);
-    }
-
-    public static int displayLevel(int pair, int[] s, int previous, int ventMask, int steps) {
-        return DAaBridge.controlLevel(pair, s, previous, ventMask, steps, true);
-    }
-
-    public static int kind(int pair) {
-        return pair == PAIR_DIRECTIONS ? VALUE_NONE : field(pair, 2);
-    }
-
-    /** Signed seat cooling or raw IEEE temperature in a CarPropertyValue. */
-    public static int raw(int pair, int level) {
-        return DAaBridge.controlRaw(pair, level);
-    }
-
-    public static int target(int pair, int kind, int raw) {
-        return target(pair, kind, raw, 0, 0);
-    }
-
-    public static int target(int pair, int kind, int raw, int ventMask, int steps) {
-        return DAaBridge.controlTarget(pair, kind, raw, ventMask, steps);
-    }
-
-    public static int allowed(int mode) { return allowed(mode, 0); }
-
-    /** Drive policy before applying hardware and reading constraints. */
-    public static int allowed(int mode, int ventMask) {
-        return mode == 1 || mode == 2 ? ALL : 0;
-    }
-
-    public static int allowed(int mode, int ventMask, int[] s) {
-        return allowed(mode, ventMask, s, 1 << STEP_STEER2_SHIFT);
-    }
-
-    static int allowed(int mode, int ventMask, int[] s, int stepMask) {
-        if (s != null && s.length != DanpungAaClimateClient.REPLY_WORDS) s = null;
-        return Math.max(0, DAaBridge.controlSnapshot(mode, s, ventMask, stepMask, -1, null));
-    }
-
-    public static int step(int pair, int target, int[] s, int[] out) {
-        return step(pair, target, s, out, 0, 0);
-    }
-
-    /** Three words receive a valid command only. Five also receive the measured level and retry
-     * limit on refusal, with an empty command. MAX A/C uses eight words, including the original
-     * and expected composite settings and the actuator to poll. Always check the reason code. */
-    public static int step(int pair, int target, int[] s, int[] out, int ventMask, int steps) {
-        return DAaBridge.controlPlan(pair, target, s, ventMask, steps, out);
-    }
-
-    public static int limit(int pair) { return limit(pair, 0, 0); }
-
-    public static int limit(int pair, int ventMask, int steps) {
-        return DAaBridge.controlLimit(pair, ventMask, steps);
-    }
 }

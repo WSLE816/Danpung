@@ -10,7 +10,7 @@ public class MicomAudioManager {
     public static int level = -1, steps = 45, reads, wrong;
     public static Runnable during;
     /** Runs inside getRearSleepMode, a call before setVolume that waits for a lock of the stock service. */
-    public static Runnable asking;
+    public static Runnable asking, streamQuery;
 
     // The slider's side of the service.
     public static final Map<Integer, StreamTypeParameter> streams = new HashMap<Integer, StreamTypeParameter>();
@@ -30,7 +30,7 @@ public class MicomAudioManager {
         radio = aux = -1;
         muted = ignore = refuse = broken = false;
         lock = null;
-        during = asking = setting = unmuting = null;
+        during = asking = streamQuery = setting = unmuting = null;
         stack.clear();
         streams.clear();
         int[][] table = { { 14, 22, 4 }, { 0, 21, 4 }, { 38, 21, 7 }, { 1, 21, 1 }, { 13, 52, 5 }, { 10, 51, 5 },
@@ -63,7 +63,10 @@ public class MicomAudioManager {
         return now;
     }
 
-    public int getCurrentStreamType() { return answers() ? stream : 0; }
+    public int getCurrentStreamType() {
+        if (streamQuery != null) streamQuery.run();
+        return answers() ? stream : 0;
+    }
     public StreamTypeParameter getStreamTypeParameter(int id) { return answers() ? streams.get(id) : null; }
     public boolean getUserMuteState() { return answers() && muted; }
     public int getRearSleepMode() {

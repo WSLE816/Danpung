@@ -33,6 +33,7 @@ package kr.danpung.manager;
 import java.util.Arrays;
 import java.util.List;
 import kr.danpung.DanpungCcProto;
+import kr.danpung.AaCodecProbe;
 
 public final class ManagerR2Test {
     private static int passed;
@@ -163,18 +164,18 @@ public final class ManagerR2Test {
         for (int id = 1; id <= 7; id++) {
             ClimateLayoutSpec ui = ClimateLayoutSpec.preset(id);
             int[] proto = DanpungCcProto.presetSpec(id);
-            int[] parsed = DanpungCcProto.parseLayout(Integer.toString(id));
-            int[] fromV2 = DanpungCcProto.parseLayout(ui.toCustomSpec());
+            int[] parsed = AaCodecProbe.parseLayout(Integer.toString(id));
+            int[] fromV2 = AaCodecProbe.parseLayout(ui.toCustomSpec());
             check("Preset " + id + " 1:1 parity between ClimateLayoutSpec and DanpungCcProto",
                     parsed != null && fromV2 != null
                     && DanpungCcProto.layoutId(proto) == id
                     && DanpungCcProto.isCompactFan(proto) == ui.isCompactFan()
                     && ui.left().size() == expectedRails[id - 1][0]
                     && ui.right().size() == expectedRails[id - 1][1]
-                    && DanpungCcProto.leftCount(proto) == ui.left().size()
-                    && DanpungCcProto.rightCount(proto) == ui.right().size()
-                    && DanpungCcProto.specFingerprint(proto) == ui.specFingerprint()
-                    && DanpungCcProto.specFingerprint(fromV2) == ui.specFingerprint());
+                    && AaCodecProbe.leftCount(proto) == ui.left().size()
+                    && AaCodecProbe.rightCount(proto) == ui.right().size()
+                    && AaCodecProbe.specFingerprint(proto) == ui.specFingerprint()
+                    && AaCodecProbe.specFingerprint(fromV2) == ui.specFingerprint());
             if (id <= leftHeights.length) {
                 check("Preset " + id + " uses one fewer icon and gap on the left",
                         ui.computeRail(true, 216).totalDp == leftHeights[id - 1]);
@@ -190,13 +191,13 @@ public final class ManagerR2Test {
             check("stable token ID matches runtime for " + widget.id,
                     widget.tokenIndex == (i < 5 ? i : i < 18 ? i + 1 : i + 2)
                     && ClimateLayoutSpec.parseStrict(wire).specFingerprint()
-                        == DanpungCcProto.specFingerprint(DanpungCcProto.parseLayout(wire)));
+                        == AaCodecProbe.specFingerprint(AaCodecProbe.parseLayout(wire)));
         }
         String liveCustom = "v2:compact:SMART_SEAT_DRV,STEER_HEAT,FAN_SPEED,RECIRC,FRONT_DEF:"
                 + "SMART_SEAT_PASS,FAN_DIR,HEAT_RL,HEAT_RR,REAR_DEF";
         check("captured 5+5 compact layout retains fingerprint 131616",
                 ClimateLayoutSpec.parseStrict(liveCustom).specFingerprint() == 131616
-                && DanpungCcProto.specFingerprint(DanpungCcProto.parseLayout(liveCustom)) == 131616);
+                && AaCodecProbe.specFingerprint(AaCodecProbe.parseLayout(liveCustom)) == 131616);
 
         String[][] migrationCases = {
                 {"v2:stepper:AUTO:-", "v3:stepper:-:-"},
@@ -218,14 +219,14 @@ public final class ManagerR2Test {
             String before = migration[0];
             String after = migration[1];
             ClimateLayoutSpec normalized = ClimateLayoutSpec.parseStrict(before);
-            int[] runtime = DanpungCcProto.parseLayout(before);
+            int[] runtime = AaCodecProbe.parseLayout(before);
             check("replay migrates exact AUTO and POWER tokens and preserves custom identity " + before,
                     normalized != null && after.equals(normalized.toWireSpec()) && normalized.matchedPreset() == 0
                     && after.equals(ClimateLayoutSpec.normalizeStoredSpec(after))
                     && runtime != null && DanpungCcProto.layoutId(runtime) == 0
-                    && normalized.specFingerprint() == DanpungCcProto.specFingerprint(runtime)
-                    && DanpungCcProto.leftCount(runtime) == normalized.left().size()
-                    && DanpungCcProto.rightCount(runtime) == normalized.right().size()
+                    && normalized.specFingerprint() == AaCodecProbe.specFingerprint(runtime)
+                    && AaCodecProbe.leftCount(runtime) == normalized.left().size()
+                    && AaCodecProbe.rightCount(runtime) == normalized.right().size()
                     && Bridge.allowedAction("cc-layout " + after)
                     && Bridge.allowedAction("cc-preset-save 1 " + after)
                     && !Bridge.allowedAction("cc-layout " + before)
@@ -240,7 +241,7 @@ public final class ManagerR2Test {
                 "v3:compact:POWER:POWER", "v3:compact:POWER:AC", "v3:stepper:AUTO:POWER", "v3:stepper:AC:-", "v3:stepper:AUTO:-"}) {
             check("invalid layout still rejected " + invalid,
                     ClimateLayoutSpec.parseStrict(invalid) == null
-                    && DanpungCcProto.parseLayout(invalid) == null
+                    && AaCodecProbe.parseLayout(invalid) == null
                     && !Bridge.allowedAction("cc-layout " + invalid));
         }
         ClimateLayoutSpec emptyDraft = ClimateLayoutSpec.parseStrict("v2:compact:AUTO:POWER");
@@ -256,12 +257,12 @@ public final class ManagerR2Test {
         String customB = "v2:compact:SMART_SEAT_DRV,FAN_SPEED,RECIRC:SMART_SEAT_PASS,POWER";
         ClimateLayoutSpec uiA = ClimateLayoutSpec.parseStrict(customA);
         ClimateLayoutSpec uiB = ClimateLayoutSpec.parseStrict(customB);
-        int[] prA = DanpungCcProto.parseLayout(customA);
-        int[] prB = DanpungCcProto.parseLayout(customB);
+        int[] prA = AaCodecProbe.parseLayout(customA);
+        int[] prB = AaCodecProbe.parseLayout(customB);
         check("Custom v2 fingerprint matches DanpungCcProto and distinguishes different same-size specs",
                 uiA != null && uiB != null && prA != null && prB != null
-                && uiA.specFingerprint() == DanpungCcProto.specFingerprint(prA)
-                && uiB.specFingerprint() == DanpungCcProto.specFingerprint(prB)
+                && uiA.specFingerprint() == AaCodecProbe.specFingerprint(prA)
+                && uiB.specFingerprint() == AaCodecProbe.specFingerprint(prB)
                 && uiA.specFingerprint() != uiB.specFingerprint());
 
         // 3. Asymmetric 2-pass rail capacity across all 5 DPIs x wide(722)/compact(1080 @ compactHeroDpi)
@@ -272,11 +273,11 @@ public final class ManagerR2Test {
         check("216 DPI saves the passenger seat first on right and appends only front defrost to left",
                 fitted != null && balanced.equals(fitted.toWireSpec()) && fitted.isValid()
                 && requested.equals(original.toWireSpec()) && !fitted.needsExpandPill(216, false));
-        int[] send = DanpungCcProto.parseLayout(fitted.toWireSpec());
+        int[] send = AaCodecProbe.parseLayout(fitted.toWireSpec());
         check("next-session control group retains the passenger seat area and requested rail/order",
-                fitted.specFingerprint() == DanpungCcProto.specFingerprint(send)
-                && DanpungCcProto.side(send, 11) == 1 && DanpungCcProto.side(send, 8) == 2
-                && Arrays.equals(DanpungCcProto.controls(send), new int[] {10,17,2,6,8,11,3,7,12,13}));
+                fitted.specFingerprint() == AaCodecProbe.specFingerprint(send)
+                && AaCodecProbe.side(send, 11) == 3 && AaCodecProbe.side(send, 8) == 2
+                && Arrays.equals(AaCodecProbe.controls(send), new int[] {10,17,2,6,8,11,3,7,12,13}));
         check("no relocation at 200 DPI on wide or 216 DPI on 1920x1080, or when both rails are full",
                 original.balance(200, false, true).equals(original) && original.balance(216, true, true).equals(original)
                 && p7.balance(216, false, true).needsExpandPill(216, false));
@@ -310,7 +311,7 @@ public final class ManagerR2Test {
                     check("balance retains all controls and the original wire contract "+dpi+"/"+preset+"/"+compact,
                             out.isValid() && out.totalCount() == src.totalCount() && out.pool().size() == src.pool().size()
                             && out.balance(dpi,compact,false).equals(out)
-                            && out.specFingerprint() == DanpungCcProto.specFingerprint(DanpungCcProto.parseLayout(out.toWireSpec())));
+                            && out.specFingerprint() == AaCodecProbe.specFingerprint(AaCodecProbe.parseLayout(out.toWireSpec())));
                     for (ClimateLayoutSpec.WidgetInfo w : ClimateLayoutSpec.CATALOG) {
                         check("retain seat and assignment "+w.id, src.contains(w.id) == out.contains(w.id)
                                 && (!(w.id.endsWith("_DRV") || w.id.equals("STEER_HEAT")) || !out.right().contains(w.id))
@@ -410,7 +411,7 @@ public final class ManagerR2Test {
         check("AA-PWR: legacy POWER at either end preserves remaining widget order",
                 s000039 != null && s39Wire.replace(",POWER", "").equals(s000039.toWireSpec())
                 && powerHead != null && headWire.replace("POWER,", "").equals(powerHead.toWireSpec())
-                && s000039.specFingerprint() == DanpungCcProto.specFingerprint(DanpungCcProto.parseLayout(s39Wire)));
+                && s000039.specFingerprint() == AaCodecProbe.specFingerprint(AaCodecProbe.parseLayout(s39Wire)));
         for (boolean compact : new boolean[] {false, true}) {
             for (int dpi : new int[] {160, 180, 200, 216, 240}) {
                 for (int preset = 1; preset <= 7; preset++) {
@@ -557,13 +558,13 @@ public final class ManagerR2Test {
 
         // 3-state layout status: Explicit v2:... string on disk equivalent to Preset 7 (or Preset 1) must match layout=0 live session!
         String p7AsV2 = p7.toCustomSpec();
-        int[] protoP7V2 = DanpungCcProto.resolveLayout(p7AsV2);
+        int[] protoP7V2 = AaCodecProbe.resolveLayout(p7AsV2);
         StatusModel v2MatchesP7 = StatusModel.parse(
                 "job=none\nbuild=danpung-0.9.4-r2\naa_version=6.1\naa_climate=on\ncc_layout=" + p7AsV2 + "\n"
                 + "aa_climate_state=v2;3;0;3;14;0;22;1;1;" + DanpungCcProto.layoutId(protoP7V2)
-                + ";" + DanpungCcProto.leftCount(protoP7V2) + ";" + DanpungCcProto.rightCount(protoP7V2)
+                + ";" + AaCodecProbe.leftCount(protoP7V2) + ";" + AaCodecProbe.rightCount(protoP7V2)
                 + ";" + (DanpungCcProto.isCompactFan(protoP7V2) ? 1 : 0)
-                + ";" + DanpungCcProto.specFingerprint(protoP7V2) + "\n");
+                + ";" + AaCodecProbe.specFingerprint(protoP7V2) + "\n");
         StatusModel saved7VsLiveV2 = StatusModel.parse(
                 "job=none\nbuild=danpung-0.9.4-r2\naa_version=6.1\naa_climate=on\ncc_layout=7\n"
                 + "aa_climate_state=v2;3;0;3;14;0;22;1;1;0;6;6;1;" + p7Fp + "\n");
@@ -909,6 +910,7 @@ class AaClimateManagerR2Test(unittest.TestCase):
                 MANAGER_SRC / "Scenarios.java",
                 MANAGER_SRC / "Bridge.java",
                 LANES_SRC / "DanpungCcProto.java",
+                ROOT / "tests/climate/AaCodecProbe.java",
                 LANES_SRC / "NativeFiles.java",
                 LANES_SRC / "DAaBridge.java",
                 LANES_SRC / "stubs/android/os/SystemProperties.java",

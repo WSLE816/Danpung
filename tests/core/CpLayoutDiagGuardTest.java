@@ -165,6 +165,22 @@ public final class CpLayoutDiagGuardTest {
             check(runShortWireless(dir, "1 15 15 1 1", 0, 3_000L, lines), "v1 en=15 #2 trips");
             check(lastGe(lines) == CpLayoutDiag.GE_TRIPPED, "v1 en=15 GE_TRIPPED");
 
+            // No diagnostics requested. Health must see the same channel and
+            // SETUP evidence, even when the transport counters have no readers.
+            CpLayoutDiag.reset();
+            CpLayoutDiag.sink = null;
+            CpLayoutDiag.testWanted = 0;
+            CpLayoutDiag.attached(dir, false);
+            String themed = "2 15 15 1 1 3 1 1 1 1 1 1 1 1";
+            check(!runShortWireless(dir,themed,0,4000L,lines) && CpLayoutDiag.currentGuardStrikes()==1,
+                    "silent short connection records the first strike");
+            check(!runShortWireless(dir,themed,1,4000L,lines) && CpLayoutDiag.currentGuardStrikes()==0,
+                    "silent sync restores health");
+            check(!CpLayoutDiag.recordPreSessionFailure(null,1000L,11500L)
+                    && CpLayoutDiag.currentGuardStrikes()==1,"silent pre-setup strike");
+            check(runShortWireless(dir,themed,0,4000L,lines) && CpLayoutDiag.currentGuardStrikes()==2,
+                    "silent pre-setup and setup failure share the guard");
+            check(lines.isEmpty(),"silent guard emitted lines");
             System.out.println("CpLayoutDiagGuardTest: ALL CHECKS PASSED");
         } finally {
             CpLayoutDiag.reset();

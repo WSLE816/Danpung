@@ -4,6 +4,7 @@
 //! 트램펄린 지점은 숫자 사건만 넘긴다. 상태 전이는 짧은 스핀 임계 구역 안의 메모리 연산이고,
 //! 파일 교체는 별도 pthread 워커가 변경분을 모아 처리한다. 단건 스트림 TEARDOWN은 세션 종료를
 //! 래치하지 않고(bg_td_cnt), 실제 종료 원인(real_end)은 덮어쓰이지 않는다(link_v2).
+use d_kitkat_rt::containers::StaticSlot;
 use super::{session, sys, CoreCtx, Spin};
 use crate::link_v2::{history::{self, Recent}, EndCause, LinkDiagnostics, LinkInput, RequestFamily};
 use core::{
@@ -18,9 +19,7 @@ const SCREEN_FRAME: u32 = 2;
 const SCREEN_RETURN: u32 = 4;
 const SCREEN_TIMEOUT: u32 = 8;
 const SCREEN_RETIRED: u32 = 16;
-const SCREEN_CLOSED: u32 = 32;
-const DPS1: u32 = 0x4450_5331;
-const PAGE_BYTES: usize = 32;
+use d_common::screen::{DPS1, PAGE_BYTES, SCREEN_CLOSED};
 
 extern "C" {
     fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: c_long) -> *mut c_void;
@@ -102,7 +101,7 @@ struct SessionSlot {
     http: usize,
     screen: usize,
     closed: bool,
-    diag: Option<LinkDiagnostics>,
+    diag: StaticSlot<LinkDiagnostics>,
     dirty: bool,
     snapshotted: bool,
     report: bool,
@@ -115,7 +114,7 @@ const EMPTY: SessionSlot = SessionSlot {
     http: 0,
     screen: 0,
     closed: false,
-    diag: None,
+    diag: StaticSlot::Empty,
     dirty: false,
     snapshotted: false,
     report: false,
@@ -385,7 +384,7 @@ unsafe fn begin(session: usize) {
         } else { 0 };
         let serial = if t.now.serial == i32::MAX { 1 } else { t.now.serial.saturating_add(1) };
         let prev = core::mem::replace(&mut t.now, SessionSlot {
-            serial, session, server, context, http, diag: LinkDiagnostics::new(serial), ..EMPTY
+            serial, session, server, context, http, diag: LinkDiagnostics::new(serial).into(), ..EMPTY
         });
         let evicted = core::mem::replace(&mut t.previous, prev);
         // Save evicted generations in memory even if the output lock has not yet been available.

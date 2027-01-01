@@ -1,5 +1,6 @@
 package kr.danpung;
 
+import kr.danpung.dnative.NativeFiles;
 import kr.danpung.dnative.DLanesBridge;
 import kr.danpung.dnative.DLanesCodec;
 
@@ -9,8 +10,6 @@ import android.os.SystemProperties;
 import android.util.Log;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashMap;
@@ -33,17 +32,16 @@ public final class DanpungLane {
 
     static final int CP_INVALID = 0x20000;
     static final long GENERATION_BYTES = 512L * 1024L;
-    private static final long ROTATION_FALLBACK_BYTES = 2 * GENERATION_BYTES;
-    static final int REPEAT_FLUSH = 200;
     /** Package data root; only the host file test changes it. */
     static String root = "/data/data/";
 
     private static final HashMap<String, String> LAST = new HashMap<String, String>();
-    private static final HashMap<String, Integer> REPEATS = new HashMap<String, Integer>();
+    private static final HashMap<String, int[]> REPEATS = new HashMap<String, int[]>();
     /** Sources with a session header in the current log generation; a listed file that vanished was collected. */
     private static final HashSet<String> HEADER_WRITTEN = new HashSet<String>();
     private static int logGeneration;
     private static boolean fileWarned;
+    private static final byte[] NO_HEADER = new byte[0];
 
     private DanpungLane() {
     }
@@ -95,7 +93,7 @@ public final class DanpungLane {
 
     static void endPhone(DanpungGuide.Pub p, Object cluster) {
         try {
-            DanpungGuide.end(p, cluster);
+            DanpungGuide.endPhoneOutput(p, cluster);
             synchronized (DanpungLane.class) {
                 GATE_LAST.remove(p.role);
             }
@@ -110,8 +108,11 @@ public final class DanpungLane {
 
     /** Empty lane frame (stock clear form: [0]=0xF1, rest 0) of the same length. */
     static byte[] clearFrame(byte[] f) {
-        byte[] w = new byte[f == null || f.length < 43 ? 81 : f.length];
-        w[0] = (byte) 0xf1;
+        int[] tag = new int[1];
+        int n = DLanesBridge.guidance(155,tag,f == null ? 0 : f.length,0);
+        if (n <= 0) return null;
+        byte[] w = new byte[n];
+        w[0] = (byte)tag[0];
         return w;
     }
 
@@ -128,32 +129,40 @@ public final class DanpungLane {
     /** 전화가 기본 소유자다. AA에 실제 추천이 없을 때만 순정 차선 표시를 허용한다. */
     static synchronized byte[] phoneGate(DanpungGuide.Pub p, Object cluster, byte[] frame) {
         byte[] out = frame;
-        String act = "send";
+        int plan;
         try {
             int n = lanes(frame);
-            if (n == 0 && DanpungGuide.phoneSuperseded(p)) {
-                out = null;
-                act = "skip-superseded";
-            } else if (p == DanpungGuide.AA && DanpungStockLanes.yieldToStock(frame)) {
-                // A first blank retires our resend/label ownership. Do not keep erasing the OEM strip.
-                out = p.shown ? clearFrame(frame) : null;
-                act = "stock-slot";
-            }
+            // Both probes mutate ownership, so preserve their short-circuit order.
+            boolean aa = p == DanpungGuide.AA;
+            boolean retired = n == 0 && DanpungGuide.phoneSuperseded(p);
+            boolean offered = !retired && aa && DanpungStockLanes.yieldToStock(frame);
+            plan = DLanesBridge.guidance(190, new int[] {
+                    aa ? 1 : 0, retired ? 1 : 0, offered ? 1 : 0, p.shown() ? 1 : 0 }, n, 0);
+            if (plan == 1 || plan == 2) out = null;
+            else if (plan == 3) out = clearFrame(frame);
+            else if (plan != 0 && plan != 4) return null;
             if (out == null) {
                 DanpungGuide.skipped(p, cluster);
-            } else {
-                DanpungGuide.sent(p, cluster, lanes(out), p == DanpungGuide.CP ? cpFam(out) : 0);
-                try { DanpungResend.lane(p, cluster, out); }
-                catch (Throwable ignored) { }
+            } else if (!aa && plan != 4) {
+                delivered(p,cluster,out);
             }
         } catch (Throwable t) {
             out = frame;
-            act = "error";
+            plan = -1;
 
             try { DanpungResend.forget(p); } catch (Throwable ignored) { }
         }
-        if (DanpungLog.on()) decision(p.role, "gate=" + act + " src=phone n=" + lanes(frame), "");
+        if (DanpungLog.on()) decision(p.role,2,plan,lanes(frame),0,0,0,0,"");
         return out;
+    }
+
+    static void delivered(DanpungGuide.Pub role,Object cluster,byte[] frame) {
+        DanpungGuide.recordLaneOutput(role,cluster,lanes(frame));
+        try { DanpungResend.lane(role,cluster,frame); } catch(Throwable ignored) { }
+    }
+
+    static synchronized void cpDelivered(Object cluster,byte[] frame) {
+        if (lanes(frame)>0) delivered(DanpungGuide.CP,cluster,frame);
     }
 
     public static byte[] naviDataGate(Object cluster, byte[] frame, boolean proj) {
@@ -164,78 +173,64 @@ public final class DanpungLane {
         return naviGate("NativeCall.sendClusterParser/0x17ef", cluster, frame, proj);
     }
 
-    /** Last 0x17ef bytes navi delivered had lanes (stock strip up as far as navi knows). */
-    private static boolean naviShown;
-    // A timer rejoining AA can replace the idle strip without passing naviGate.
-    static void projectedStockShown() { naviShown = false; }
-    private static boolean naviSession;
-    private static java.lang.reflect.Method laneM;
-    private static Class<?> laneClass;
+    /** Reached after updateLaneInfo on both stock send paths. */
+    public static synchronized void naviDelivered(Object cluster, byte[] frame) {
+        try { DanpungStockLanes.returned(cluster, frame); }
+        catch (Throwable ignored) { }
+    }
+
+    // Rust owns the last strip, watch and callback sequence under this monitor.
+    private static final int[] NAVI = new int[3];
+
+    static void projectedStockShown() { DLanesBridge.guidance(204, NAVI, 0, 2); }
+
     private static java.lang.reflect.Method projM;
     /** Host/DEX tests: projectionRoute() answer (null = reflection). */
     static Boolean projForTest;
     private static long laneBroken;
     private static java.lang.ref.WeakReference<Object> laneBrokenCluster;
-    static final long LANE_RETRY_MS = 60000L;
 
-    static boolean stockFrame(byte[] f) {
-        int n = lanes(f);
-        return f != null && f.length >= 67 && (f[0] & 255) == 0xf1 && n > 0 && n <= 16;
-    }
-
-    private static void endNaviSession() {
-        if (!naviSession) return;
-        naviSession = false;
-        DLanesBridge.sessionEnd();
+    private static int session(int n, boolean projection) {
+        int plan = DLanesBridge.guidance(204, NAVI, n, projection ? 1 : 0);
+        if (plan == 1) DLanesBridge.sessionStart();
+        if (plan == 1 || plan == 2) DLanesBridge.sessionHealthy();
+        if (plan == 3) DLanesBridge.sessionEnd();
+        return NAVI[2];
     }
 
     /** 순정 지도에서 전화로 넘어갈 때 남은 순정 그림만 한 번 지운다.
      * AA의 순정 차선/거리 옵션은 DanpungStockLanes가 독립적으로 관리한다. */
     static synchronized byte[] naviGate(String caller, Object cluster, byte[] frame, boolean projection) {
         byte[] out = frame;
-        String action = "pass", why = "noproj", raw = "-";
+        int plan = -2;
+        String raw = "-";
         try {
-            int n = lanes(frame);
-            if (!projection) {
-                DanpungStockLanes.frame(cluster, frame, false);
-                naviShown = n > 0;
-                endNaviSession();
-            } else {
-                try { DanpungStockCluster.projectionSeen(); } catch (Throwable ignored) { }
-                if (n > 0 && !naviSession) {
-                    naviSession = true;
-                    DLanesBridge.sessionStart();
-                }
-                if (naviSession) DLanesBridge.sessionHealthy();
-                DanpungGuide.Hint hint = DanpungGuide.phone();
-                if (hint != null) raw = hint.raw;
-                boolean phoneShows = hint != null && hint.n > 0;
-                if (DanpungStockLanes.frame(cluster, frame, true)) {
-                    out = DanpungStockLanes.present(frame);
-                    if (out == null) action = "block";
-                    why = "aa-stock";
-                } else {
-                    why = "phone";
-                    if (naviShown && !phoneShows) {
-                        out = n == 0 ? frame : clearFrame(frame);
-                        action = "clear";
-                    } else {
-                        out = null;
-                        action = "block";
-                    }
-                    if (out != null || phoneShows) naviShown = false;
-                }
+            int n = lanes(frame), serial = session(n, projection);
+            if (projection) try { DanpungStockCluster.projectionSeen(); } catch (Throwable ignored) { }
+            boolean offered = DanpungStockLanes.frame(cluster, frame, projection);
+            if (projection) {
+                int[] hint = null;
+                try {
+                    long time = DanpungGuide.now();
+                    String aa = SystemProperties.get(DanpungGuide.KEY_AA, "");
+                    String cp = SystemProperties.get(DanpungGuide.KEY_CP, "");
+                    hint = DanpungGuide.phones(aa, cp, time);
+                    if (hint != null) raw = hint[9] == 1 ? aa : cp;
+                } catch (Throwable unavailable) { }
+                plan = DLanesBridge.guidance(191, NAVI, n, ((long)serial << 32)
+                        | (offered ? 1 : 0) | (hint != null && hint[10] > 0 ? 2 : 0));
+                if (plan == 1) out = DanpungStockLanes.present(frame);
+                else if (plan == 4) out = clearFrame(frame);
+                else if (plan != 3) out = null;
             }
         } catch (Throwable ignored) {
             out = frame;
-            action = "pass";
-            why = "error";
-            endNaviSession();
-            if (frame != null) naviShown = lanes(frame) > 0;
+            plan = -3;
+            session(lanes(frame), false);
         }
         if (DanpungLog.on()) {
             capture("stocknavi", caller, -1, frame, out != frame ? out : null, out == null ? " gate=block" : "");
-            decision("stocknavi", "src=phone act=" + action + " k=-1 why=" + why + " M=- ad=-1 ep=-1/0", " P=" + raw);
+            decision("stocknavi",3,plan,out==null?1:0,0,0,0,0," P=" + raw);
         }
         return out;
     }
@@ -274,64 +269,43 @@ public final class DanpungLane {
      * forced stock restore (restoreStock()).
      */
     static boolean sendLane(Object cluster, byte[] f, boolean force) {
-        if (cluster == null) return false;
+        if (cluster == null || f == null) return false;
         long t = DanpungGuide.now();
         Object broken = laneBrokenCluster == null ? null : laneBrokenCluster.get();
-        if (broken != cluster) {
-            laneBroken = 0;
-            laneBrokenCluster = null;
-        } else if (!force && laneBroken != 0 && t >= laneBroken && t - laneBroken < LANE_RETRY_MS) {
-            return false;
+        int send=DLanesBridge.guidance(180,new int[]{force?1:0,broken==cluster?1:0},t,laneBroken);
+        if (send<=0) return false;
+        if (send==2) {
+            laneBroken=0;
+            laneBrokenCluster=null;
         }
         try {
-            if (laneM == null || laneClass != cluster.getClass()) {
-                laneM = cluster.getClass().getMethod("updateLaneInfo", byte[].class);
-                laneClass = cluster.getClass();
-            }
-            laneM.invoke(cluster, new Object[] {f});
+            DanpungStandard.writeList(cluster,f,false);
             laneBroken = 0;
             laneBrokenCluster = null;
             return true;
         } catch (Throwable e) {
             laneBroken = t == 0 ? 1 : t;
             laneBrokenCluster = new java.lang.ref.WeakReference<Object>(cluster);
-            laneM = null;
             note("stocknavi", "lane resend disabled 60 s: " + e);
             return false;
         }
     }
 
-    /** Host tests: navi gate state back to the start. */
-    static synchronized void resetNaviForTest() {
-        DanpungStockLanes.reset();
-        naviShown = false;
-        endNaviSession();
-        laneM = null;
-        laneClass = null;
-        projM = null;
-        laneBroken = 0;
-        laneBrokenCluster = null;
-    }
-
-    static int cpFam(byte[] f) {
-        int facts = DLanesCodec.summary(f);
-        return facts < 0 ? 0 : facts & 255;
-    }
-
-    static int colour(byte[] f, int m, int dim, boolean hl, byte[] w) {
-        return DLanesBridge.recolourFrame(f, m, dim, hl, w);
-    }
-
-    static synchronized void decision(String source, String line, String extra) {
+    // Reused only while holding the lane monitor. Detail text is excluded
+    // from the deduplication key, including the AA generation.
+    private static final int[] observation = new int[128];
+    static synchronized void decision(String source,int kind,int a,int b,int c,int d,long epoch,long seq,String extra) {
         try {
             if (!DanpungLog.on()) return;
             syncLogState(source);
-            if (line.equals(GATE_LAST.get(source))) return;
-            GATE_LAST.put(source, line);
-            note(source, line + extra);
-        } catch (Throwable t) {
-            // diagnostics only
-        }
+            observation[0]=a; observation[1]=b; observation[2]=c; observation[3]=d;
+            String line=DLanesBridge.line(165,observation,0,kind);
+            if (line==null || line.equals(GATE_LAST.get(source))) return;
+            if (kind==4) extra=DLanesBridge.line(216,observation,epoch,seq);
+            if (extra==null) return;
+            GATE_LAST.put(source,line);
+            note(source,line+extra);
+        } catch (Throwable ignored) { }
     }
 
     /** Typed numeric events use the kernel timestamp in the recent window.
@@ -373,11 +347,8 @@ public final class DanpungLane {
                 if (!key.startsWith(prefix) || key.equals(own)) {
                     continue;
                 }
-                Integer repeats = REPEATS.remove(key);
-                if (repeats != null && repeats.intValue() > 0) {
-                    write(source, stamp() + " src=" + source + " caller=" + key.substring(prefix.length())
-                            + " repeat=" + repeats + " same-frame");
-                }
+                int[] history = REPEATS.remove(key);
+                if (history != null && history[3] == 0) flush(source, key.substring(prefix.length()), history[0]);
                 LAST.remove(key);
             }
         } catch (Throwable t) {
@@ -385,26 +356,12 @@ public final class DanpungLane {
         }
     }
 
-    /** Stock navigation: com.mnsoft.navi.e.a.sendClusterData type 0x17ef. Capture only. */
-    public static void naviData(byte[] frame) {
-        capture("stocknavi", "e.a.sendClusterData/0x17ef", -1, frame);
-    }
-
-    /** Stock navigation: NativeCall.sendClusterParser type 0x17ef. Capture only. */
-    public static void naviParser(byte[] frame) {
-        capture("stocknavi", "NativeCall.sendClusterParser/0x17ef", -1, frame);
-    }
-
-    public static int[] cpLane(int[] result, int[] angles, int[] highlights) {
-        return cpLane(result, angles, highlights, -1);
-    }
-
     /**
      * CarPlay, end of u.laneOne: preserve the union of its separately supplied normal
      * and highlight angles. A highlight need not occur in the normal-angle list.
      * Result carries the legacy status byte; CP_INFO carries the factual item-1 status
      * and ARROW_HIGHLIGHT carries only explicit directional recommendations. The
-     * original frame writer strips these metadata bits; cp() consumes the full arrays.
+     * original frame writer strips these metadata bits; packCarPlayLanes() consumes the full arrays.
      * A fourth distinct arrow, invalid angle, empty lane or excessive input list gets
      * CP_INVALID, so no truncated lane is presented as a complete phone lane.
      */
@@ -413,7 +370,7 @@ public final class DanpungLane {
     }
 
     /** CarPlay: u.applyLanes, frame complete, before updateLaneInfo. */
-    public static void cp(byte[] frame, int[] status, int[] arrow0, int[] arrow1, int[] arrow2) {
+    public static void packCarPlayLanes(byte[] frame, int[] status, int[] arrow0, int[] arrow1, int[] arrow2) {
         byte[] before = null, after = null;
         try {
             // encodeCp는 원본에 쓰지 않는다. 확정된 결과만 원본에 한 번 반영한다.
@@ -443,7 +400,6 @@ public final class DanpungLane {
         return java.util.Arrays.equals(frame, out) ? null : out;
     }
 
-    static int icon(int angle) { return DLanesCodec.icon(angle); }
 
     /**
      * Logs a decoded frame to logcat and the rolling file. Identical frames are counted, not repeated. The raw bytes
@@ -453,6 +409,11 @@ public final class DanpungLane {
         capture(source, caller, mode, frame, null, "");
     }
 
+    private static void flush(String source, String caller, int repeats) {
+        if (repeats > 0)
+            write(source, stamp() + " src=" + source + " caller=" + caller + " repeat=" + repeats + " same-frame");
+    }
+
     public static synchronized void capture(String source, String caller, int mode, byte[] frame, byte[] after,
                                             String extra) {
         try {
@@ -460,26 +421,19 @@ public final class DanpungLane {
                 return;
             }
             syncLogState(source);
-            String hex = hex(frame);
             String key = source + "|" + caller;
-            String value = after == null ? hex : hex + "/" + hex(after);
-            String last = LAST.get(key);
-            if (value.equals(last)) {
-                Integer repeats = REPEATS.get(key);
-                int count = repeats == null ? 1 : repeats.intValue() + 1;
-                if (count >= REPEAT_FLUSH) {
-                    write(source, stamp() + " src=" + source + " caller=" + caller + " repeat=" + count + " same-frame");
-                    count = 0;
-                }
-                REPEATS.put(key, Integer.valueOf(count));
-                return;
-            }
-            Integer repeats = REPEATS.get(key);
-            if (repeats != null && repeats.intValue() > 0) {
-                write(source, stamp() + " src=" + source + " caller=" + caller + " repeat=" + repeats + " same-frame");
-            }
-            REPEATS.put(key, Integer.valueOf(0));
+            String value = extra == null ? "" : extra;
+            int[] history = REPEATS.get(key);
+            // Seven receipt words, then two bounded frame prefixes and lengths.
+            if (history == null) REPEATS.put(key, history = new int[137]);
+            history[5]=mode;
+            history[6]=value.equals(LAST.get(key))?1:0;
+            int plan = DLanesBridge.capture(frame,after,history);
+            if (plan < 0) return;
+            flush(source, caller, history[2]);
+            if (plan == 0) return;
             LAST.put(key, value);
+            history[3] = 1;
             StringBuilder line = new StringBuilder();
             line.append(stamp()).append(" src=").append(source).append(" caller=").append(caller)
                     .append(" mode=").append(mode).append(' ').append(decode(frame));
@@ -488,8 +442,8 @@ public final class DanpungLane {
                 line.append(extra);
             }
             String text = line.toString();
-            Log.i(TAG, text);
-            write(source, text);
+            if (plan == 1) Log.i(TAG, text);
+            if (write(source, text)) history[3] = 0;
         } catch (Throwable t) {
             // diagnostics only
         }
@@ -512,84 +466,8 @@ public final class DanpungLane {
         return wall + " t=" + now + " up=" + SystemClock.elapsedRealtime();
     }
 
-    static String hex(byte[] f) {
-        if (f == null) {
-            return "null";
-        }
-        int length = Math.min(f.length, 256);
-        StringBuilder out = new StringBuilder(length * 2);
-        for (int i = 0; i < length; i++) {
-            int b = f[i] & 0xff;
-            out.append(Character.forDigit(b >> 4, 16)).append(Character.forDigit(b & 15, 16));
-        }
-        if (length < f.length) {
-            out.append("...");
-        }
-        return out.toString();
-    }
-
-    static String decode(byte[] f) {
-        if (f == null) {
-            return "len=0";
-        }
-        StringBuilder out = new StringBuilder();
-        out.append("len=").append(f.length);
-        if (f.length < 2) {
-            return out.toString();
-        }
-        out.append(" b0=").append(Integer.toHexString(f[0] & 0xff));
-        int n = f[1] & 0xff;
-        out.append(" n=").append(n);
-        // A shorter frame has no complete lane table. All its bytes go to other=.
-        int lanes = f.length < 43 ? 0 : Math.min(n, MAX_LANES);
-        if (f.length >= 43) {
-            out.append(" st=");
-            for (int k = 0; k < lanes; k++) {
-                if (k > 0) out.append(',');
-                out.append(Integer.toHexString(f[3 + k] & 0xff));
-            }
-            out.append(" ar=");
-            for (int k = 0; k < lanes; k++) {
-                if (k > 0) out.append(',');
-                for (int j = 0; j < 3; j++) {
-                    if (j > 0) out.append('.');
-                    out.append(Integer.toHexString(f[19 + 3 * k + j] & 0xff));
-                }
-            }
-        }
-        out.append(" other=");
-        boolean any = false;
-        for (int i = 2; i < f.length && i < 256; i++) {
-            boolean known = (i >= 3 && i < 3 + lanes) || (i >= 19 && i < 19 + 3 * lanes);
-            if (!known && f[i] != 0) {
-                if (any) out.append(',');
-                out.append(i).append(':').append(Integer.toHexString(f[i] & 0xff));
-                any = true;
-            }
-        }
-        if (!any) out.append('-');
-        return out.toString();
-    }
-
-    /** Short decode of a sent frame: out.st, out.b2 (pocket byte, hex), out.ar. */
-    static String decodeOut(byte[] f) {
-        StringBuilder out = new StringBuilder();
-        int lanes = Math.min(f[1] & 0xff, MAX_LANES);
-        out.append("out.st=");
-        for (int k = 0; k < lanes; k++) {
-            if (k > 0) out.append(',');
-            out.append(Integer.toHexString(f[3 + k] & 0xff));
-        }
-        out.append(" out.b2=").append(Integer.toHexString(f[2] & 0xff)).append(" out.ar=");
-        for (int k = 0; k < lanes; k++) {
-            if (k > 0) out.append(',');
-            for (int j = 0; j < 3; j++) {
-                if (j > 0) out.append('.');
-                out.append(Integer.toHexString(f[19 + 3 * k + j] & 0xff));
-            }
-        }
-        return out.toString();
-    }
+    static String decode(byte[] f) { return DLanesCodec.describe(6, f); }
+    static String decodeOut(byte[] f) { return DLanesCodec.describe(7, f); }
 
     static String packageFor(String source) {
         if ("aa".equals(source)) return "com.google.android.projection.sink";
@@ -624,23 +502,10 @@ public final class DanpungLane {
      * belongs in this class: it would change every porter rule file of three apps with each version.
      */
     private static String bootField() {
-        FileInputStream in = null;
         try {
-            in = new FileInputStream("/proc/sys/kernel/random/boot_id");
-            byte[] id = new byte[8];
-            int count = in.read(id);
-            return count == 8 ? " boot=" + new String(id, "US-ASCII") : "";
-        } catch (Throwable t) {
-            return "";
-        } finally {
-            if (in != null) {
-                try {
-                    in.close();
-                } catch (Throwable ignored) {
-                    // nothing else to do
-                }
-            }
-        }
+            byte[] id=NativeFiles.prefix(new File("/proc/sys/kernel/random/boot_id"),8);
+            return id.length==8 ? " boot="+new String(id,"US-ASCII") : "";
+        } catch(Throwable unavailable){return "";}
     }
 
     private static byte[] sessionHeader(String source) throws java.io.IOException {
@@ -648,33 +513,35 @@ public final class DanpungLane {
                 + " src=" + source + bootField() + "\n").getBytes("UTF-8");
     }
 
-    private static synchronized void write(String source, String line) {
-        if (!DanpungLog.on()) return;
+    private static synchronized boolean write(String source, String line) {
+        if (!DanpungLog.on()) return false;
         synchronized (DanpungLog.WRITER) {
-            append(source, line);
+            return append(source, line);
         }
     }
 
     /** All handles in this method are closed before the generation watcher can ACK. */
-    private static void append(String source, String line) {
+    private static boolean append(String source, String line) {
         try {
             DanpungLog.prepareFile();
             if (!DanpungLog.on()) {
-                return;
+                return false;
             }
             File dir = new File(root + packageFor(source) + "/files");
             if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
                 DanpungLog.fileClosed(false);
                 warn("cannot create " + dir);
-                return;
+                return false;
             }
             File file = logFile(source);
             boolean known = HEADER_WRITTEN.contains(source);
             // Every new file starts with a header: first write of a process or generation, rotation, collect.
-            byte[] head = !known || !file.exists() ? sessionHeader(source) : new byte[0];
+            byte[] head = !known || !file.exists() ? sessionHeader(source) : NO_HEADER;
             byte[] body = (line + "\n").getBytes("UTF-8");
-            long required = file.length() + head.length + body.length;
-            if (required > GENERATION_BYTES && file.exists()) {
+            int rotation = DLanesBridge.guidance(173,new int[]{head.length,body.length},
+                    file.length(),file.exists() ? 1 : 0);
+            if (rotation < 0) { DanpungLog.fileClosed(false); return false; }
+            if (rotation != 0) {
                 File old = new File(dir, file.getName() + ".1");
                 if ((!old.exists() || old.isFile()) && file.renameTo(old)) {
                     if (head.length == 0) head = sessionHeader(source);
@@ -682,23 +549,23 @@ public final class DanpungLane {
                     warn("cannot rotate " + file);
                     // Keep appending within a fixed budget and retry rotation on
                     // the next write. Detailed logcat continues even at this cap.
-                    if (required > ROTATION_FALLBACK_BYTES) return;
+                    if (rotation == 2) { DanpungLog.fileClosed(false); return false; }
                 }
             }
-            byte[] text = new byte[head.length + body.length];
-            System.arraycopy(head, 0, text, 0, head.length);
-            System.arraycopy(body, 0, text, head.length, body.length);
-            FileOutputStream out = new FileOutputStream(file, true);
-            try {
-                out.write(text);
-            } finally {
-                out.close();
+            byte[] text = body;
+            if (head.length > 0) {
+                text = new byte[head.length + body.length];
+                System.arraycopy(head, 0, text, 0, head.length);
+                System.arraycopy(body, 0, text, head.length, body.length);
             }
+            NativeFiles.Store.stream(file, text, text.length, true, false);
             DanpungLog.fileClosed(true);
             HEADER_WRITTEN.add(source);
+            return true;
         } catch (Throwable t) {
             DanpungLog.fileClosed(false);
             warn(String.valueOf(t));
+            return false;
         }
     }
 

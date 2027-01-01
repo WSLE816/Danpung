@@ -328,7 +328,9 @@ class PortedPackageBuildTest(unittest.TestCase):
         defaults = (runtime / "files/settings-default.conf").read_bytes()
         contract = fmt.settings_contract(None, preun, defaults)
         self.assertEqual((len(contract["public_defaults"]), len(contract["retired_properties"]),
-                          len(contract["cleanup_properties"])), (30, 24, 61))
+                          len(contract["cleanup_properties"])), (31, 24, 62))
+        self.assertEqual(contract["public_defaults"]["knob_focus"], "off")
+        self.assertIn("persist.danpung.knob.focus", contract["cleanup_properties"])
         self.assertIsNone(contract["parser_sha256"])
         flags = contract["internal_flags"]
         self.assertEqual(flags["cp_stability"]["property"], "persist.danpung.cp.stab")
@@ -408,7 +410,7 @@ class PortedPackageBuildTest(unittest.TestCase):
                 inner["scripts/preun.sh"],
                 inner["files/settings-default.conf"],
             )
-            self.assertEqual(contract["cleanup_property_count"], 61)
+            self.assertEqual(contract["cleanup_property_count"], 62)
 
     def test_check_livepatch_scripts_hardened_patterns(self):
         import package_format as fmt
@@ -1151,6 +1153,7 @@ class PortedPackageBuildTest(unittest.TestCase):
                 "src/kr-cpclimate/java/kr/danpung/cpc/AaClimateMap.java",
                 "src/kr-cpclimate/java/kr/danpung/cpc/DCoreClimateClient.java",
                 "src/dp-climate-binder/kr/danpung/dclimate/DClimateOem.java",
+                "src/kr-projection-delete/DanpungProjectionDelete.java",
                 "src/kr-cpclimate/data/vspi.bplist", "src/kr-cpclimate/data/NOTICE", "src/kr-cpclimate/data/LIVI-COMMIT",
                 "src/kr-cptheme/data/vspi-theme.bplist", "src/kr-cptheme/data/NOTICE",
                 "LICENSE", "LICENSES/AGPL-3.0.txt", "NOTICE.md", "THIRD_PARTY.md",
@@ -1163,6 +1166,11 @@ class PortedPackageBuildTest(unittest.TestCase):
             put(root / linker, linker.encode())
             self.assertEqual(package_usb.d_native_sources(root),
                              {"source/d-native/" + rel: rel.encode() for rel in (*expected, linker)})
+            approval = "src/kr-projection-delete/DanpungProjectionDelete.java"
+            (root / approval).unlink()
+            with self.assertRaisesRegex(ValueError, "DanpungProjectionDelete.java"):
+                package_usb.d_native_sources(root)
+            put(root / approval, approval.encode())
             (root / "tools/d_native/contract.py").unlink()
             with self.assertRaisesRegex(ValueError, "tools/d_native/contract.py"):
                 package_usb.d_native_sources(root)
@@ -1209,7 +1217,7 @@ class PortedPackageBuildTest(unittest.TestCase):
                 package_usb.check_same_patch_tools(members, {"package_variant": "native"}, [previous])
 
     def test_product_runtime_files_and_pre_sh_trampoline(self):
-        """DCore pre-hook trampoline and packaging/files.json 23-member runtime contract."""
+        """DCore pre-hook trampoline and packaging/files.json 24-member runtime contract."""
         import package_format as fmt
 
         pre_raw = (ROOT / "packaging/runtime/scripts/pre.sh").read_bytes()
@@ -1220,7 +1228,8 @@ class PortedPackageBuildTest(unittest.TestCase):
         self.assertFalse((ROOT / "packaging/runtime/dp-manager/common.sh").exists())
         self.assertEqual(fmt.check_livepatch_scripts({"scripts/pre.sh": pre_raw}, ["scripts/pre.sh"]), ["scripts/pre.sh"])
         pkg_files = json.loads((ROOT / "packaging/files.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(pkg_files), 23)
+        self.assertEqual(len(pkg_files), 24)
+        self.assertEqual(pkg_files["dp-manager/DEvBinder.jar"], "packaging/runtime/dp-manager/DEvBinder.jar")
         self.assertEqual(pkg_files["dp-manager/DClimateBinder.jar"], "packaging/runtime/dp-manager/DClimateBinder.jar")
         self.assertEqual(pkg_files["dp-manager/DTbtBinder.jar"], "packaging/runtime/dp-manager/DTbtBinder.jar")
         self.assertNotIn("dp-usbwifi/danpung-netlink-ap", pkg_files)
@@ -1398,6 +1407,55 @@ class StockExtractKitTest(unittest.TestCase):
                 capture_output=True, env=env,
             )
             self.assertNotEqual(both.returncode, 0)
+
+    @unittest.skipUnless(sys.platform == "linux", "실제 NEMESIS 셸 시험은 Linux에서 실행")
+    def test_stock_extract_labels_direct_mounts_without_tainting_stock_view(self):
+        import package_usb
+        import package_format as fmt
+
+        kit = fmt.read_zip(package_usb.stock_extract())
+        shell = os.getenv("MKSH") or shutil.which("mksh") or str(Path.home() / ".cache/danpung/privacy-mksh-R43/mksh")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            usb, system, view = root / "usb", root / "system", root / "view"
+            for folder in (usb, system / "app", system / "lib", view / "lib", system / "onebin/abc_kr"):
+                folder.mkdir(parents=True)
+            (usb / "DANPUNG-STOCK-EXTRACT").write_bytes(kit["DANPUNG-STOCK-EXTRACT"])
+            stock = view / "lib/libCarPlayCore.so"
+            stock.write_bytes(b"library from read-only view")
+            (system / "lib/libCarPlayCore.so").symlink_to("unavailable")
+            (system / "app/HKMC_GPM.odex").write_bytes(b"patched gpm")
+            (system / "app/HKMC_DiPO.odex").write_bytes(b"stock cp")
+            (system / "onebin/abc_kr/featurexml.cfg").write_bytes(b"patched features")
+            mounts = root / "mounts"
+            mounts.write_text(f"x {view}/lib ext4 ro,noexec 0 0\n"
+                              "x /system/app/HKMC_GPM.odex ext4 ro 0 0\n"
+                              "x /system/app/HKMC_DiPO.odex.bak ext4 ro 0 0\n")
+            stub = root / "nemesis"
+            stub.write_text("#!/bin/sh\nprintf '%s\\n' '/system/app/HKMC_GPM.odex mounted' "
+                            "'/system/lib/libCarPlayCore.so farmed' '/system/app/HKMC_DiPO.odex unmounted' "
+                            "'/system/onebin/abc_kr/featurexml.cfg mounted'\n")
+            stub.chmod(0o700)
+            # Map external endpoints into the test root, keeping /system paths in the inventory.
+            script = kit["NEMESIS.sh"].decode("utf-8")
+            script = re.sub(r"^export PATH=.*$", "getprop() { echo 1; }\nsync() { :; }", script, flags=re.M)
+            for key, path in (("SYS_ROOT", system), ("EX_STOCK_VIEW", view), ("EX_USB_ROOTS", usb),
+                              ("EX_NEMESIS", stub), ("EX_AM", "/bin/true"), ("EX_PACKAGES_DB", root / "absent")):
+                script = re.sub("^" + key + "=.*$", f'{key}="{path}"', script, flags=re.M)
+            script = script.replace("/proc/mounts", str(mounts))
+            script = script.replace("/data/data/", str(root / "data") + "/").replace("/storage/navi", str(root / "nav"))
+            program = usb / "NEMESIS.sh"
+            program.write_text(script, encoding="utf-8")
+            rc = subprocess.run([shell, program], cwd=root, timeout=20, text=True, capture_output=True)
+            self.assertEqual(rc.returncode, 0, rc.stderr)
+            out = usb / "DANPUNG-STOCK"
+            record = (out / "collected.txt").read_text(encoding="utf-8")
+            self.assertEqual([line for line in record.splitlines() if line.startswith("patched ")], [
+                "patched app/HKMC_GPM.odex", "patched onebin/abc_kr/featurexml.cfg"])
+            self.assertIn("origins patched=2 unknown=0", record)
+            self.assertIn("stock_view lib/libCarPlayCore.so", record)
+            self.assertIn("패치 적용 경로에서 복사한 파일 2개", (out / "RESULT_KO.txt").read_text(encoding="utf-8"))
+            self.assertEqual((out / "system/lib/libCarPlayCore.so").read_bytes(), stock.read_bytes())
 
     def test_stock_extract_script_safety_privacy_and_inventory(self):
         import re

@@ -52,11 +52,11 @@ public class Libcore {
 """
 HARNESS = """
 import java.io.*;
-import java.lang.reflect.Method;
+import kr.danpung.usbexisting.WirelessPolicy;
 import libcore.io.*;
 
 public class FdCheck {
-    // 원본의 소켓 정리 인터페이스·메서드와 정적 리플렉션 캐시가 여기에 들어간다.
+    // 실제 ProviderMain.closeAccepted()와 단풍의 공용 FD 처리 코드를 함께 실행한다.
     /* PRODUCTION */
 
     enum Close { NORMAL, DETACH, THROW }
@@ -91,14 +91,14 @@ public class FdCheck {
             require(fd.valid() == remainsOpen, "OS FD state");
             require(IoUtils.calls == firstCalls && Libcore.os.calls == lastCalls, "fallback calls");
             if (!remainsOpen) {
-                closeRawFd(fd);
+                WirelessPolicy.finishSocketClose(fd);
                 require(IoUtils.calls == firstCalls && Libcore.os.calls == lastCalls, "double close");
             }
         }
     }
     public static void main(String[] args) throws IOException {
         File file = new File(args[0]);
-        closeRawFd(null); closeAccepted(null);
+        WirelessPolicy.finishSocketClose(null); closeAccepted(null);
         require(IoUtils.calls == 0 && Libcore.os.calls == 0, "null FD");
         scenario(file, Close.NORMAL, false, false, 0, 0, false);
         scenario(file, Close.DETACH, false, false, 1, 0, false);
@@ -114,12 +114,11 @@ public class FdCheck {
 
 
 def production_section(source):
-    start = "    interface AcceptedSocket {"
-    method = "    static void closeRawFd(FileDescriptor fd) {"
-    if source.count(start) != 1 or source.count(method) != 1:
+    method = "    static void closeAccepted(LocalSocket socket) {"
+    if source.count(method) != 1:
         raise ValueError("ProviderMain 정리 코드 구성이 바뀌었습니다. 예제의 소스 범위를 확인하세요.")
-    region = source[source.index(start):]
-    end = region.index("\n    }", region.index(method)) + len("\n    }")
+    region = source[source.index(method):]
+    end = region.index("\n    }") + len("\n    }")
     return region[:end]
 
 
@@ -134,6 +133,9 @@ def main():
             "libcore/io/IoUtils.java": IO_UTILS,
             "libcore/io/Os.java": OS_INTERFACE,
             "libcore/io/Libcore.java": LIBCORE,
+            "kr/danpung/usbexisting/WirelessPolicy.java": (
+                args.repo / "src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java"
+            ).read_text(encoding="utf-8"),
             "FdCheck.java": HARNESS.replace("/* PRODUCTION */", product),
         }
         for name, text in files.items():

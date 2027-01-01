@@ -60,20 +60,19 @@ fn step_mask(caps: i32, wheel: i32) -> i32 {
 
 /// Freeze the preference on this session's private layout only. A fixed
 /// steering heater or a missing, refused or untagged seed cannot switch it.
-pub(super) fn resolve_wheel(spec: &mut [i32], seed: Option<&Words>) -> Option<i32> {
+pub(super) fn resolve_wheel(spec: &mut [i32], seed: Option<&Words>) -> Option<()> {
     let flags = spec.get_mut(3)?;
-    let words = seed?;
-    let bits = words[w::OPERABLE];
-    let mask = dcc4::SMART_MAX_AC | dcc4::SMART_VALID;
-    if *flags & d_climate_wire::aa_layout::SMART_WHEEL == 0
-        || words[w::STATUS] != 0
-        || bits < 0
-        || bits & mask != mask
-    {
-        return None;
+    if *flags & d_climate_wire::aa_layout::SMART_WHEEL != 0 {
+        *flags &= !MAX_AC_SELECTED;
+        let mask = dcc4::SMART_MAX_AC | dcc4::SMART_VALID;
+        if seed.is_some_and(|words| {
+            let bits = words[w::OPERABLE];
+            words[w::STATUS] == 0 && bits >= 0 && bits & mask == mask
+        }) {
+            *flags |= MAX_AC_SELECTED;
+        }
     }
-    *flags |= MAX_AC_SELECTED;
-    Some(*flags)
+    Some(())
 }
 
 pub(super) fn panel_range(words: &Words) -> i32 {

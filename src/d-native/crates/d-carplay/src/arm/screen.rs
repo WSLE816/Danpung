@@ -25,11 +25,27 @@ pub unsafe extern "C" fn nav_initialized(_: *const DCarPlayCtxV2, stream: *mut c
         unsafe { nav_audio::initialized(stream.cast()) };
     }
 }
-pub unsafe extern "C" fn nav_begin(_: *const DCarPlayCtxV2, q: *mut c_void, bytes: u32) {
-    if !q.is_null() {
-        // SAFETY: the playout hook holds the jitter queue lock throughout this call.
-        unsafe { nav_audio::begin(q.cast(), bytes) };
+pub unsafe extern "C" fn nav_begin(ctx: *const DCarPlayCtxV2, q: *mut c_void, bytes: u32) {
+    if q.is_null() {
+        return;
     }
+    let clock = || {
+        if ctx.is_null() {
+            return None;
+        }
+        // SAFETY: published cpc_table, same u64(void) PLT entry as the OEM
+        // jitter-buffer reader. Read only on the first eligible refill.
+        let now = unsafe {
+            let address = cf::target(super::core(ctx).table, cf::row::UP_TICKS);
+            if address == 0 {
+                return None;
+            }
+            core::mem::transmute::<usize, unsafe extern "C" fn() -> u64>(address)()
+        };
+        Some(now)
+    };
+    // SAFETY: the playout hook holds the live jitter queue semaphore.
+    unsafe { nav_audio::begin_at(q.cast(), bytes, clock) };
 }
 pub unsafe extern "C" fn nav_signal(
     _: *const DCarPlayCtxV2,
@@ -99,6 +115,7 @@ pub unsafe extern "C" fn nav_free(ctx: *const DCarPlayCtxV2, pool: *mut c_void, 
         // SAFETY: the destructor still owns q and its pool until the free below.
         if let Some(tail) = unsafe { nav_audio::Tail::of(q.cast()) } {
             let [policy, codec, hz, ch, rebuf, grace, wake, part, full, init] = tail.summary();
+            let [lead_ms,primed] = tail.leads();
             // SAFETY: the published context carries cpc_table, including LogPrintF
             // and its category. Each variadic %u receives an unsigned 32-bit value.
             unsafe {
@@ -113,8 +130,8 @@ pub unsafe extern "C" fn nav_free(ctx: *const DCarPlayCtxV2, pool: *mut c_void, 
                         ...
                     ) = core::mem::transmute(entry);
                     log(cf::target(c.table, cf::row::LOG_CATEGORY) as *const c_void, c"danpung-climate".as_ptr(), 50,
-                        c"danpung-nav-audio v=3 policy=%u codec=%u hz=%u ch=%u rebuf=%u grace=%u wake=%u part=%u full=%u init_ms=%u\n".as_ptr(),
-                        policy, codec, hz, ch, rebuf, grace, wake, part, full, init);
+                        c"danpung-nav-audio v=4 policy=%u codec=%u hz=%u ch=%u rebuf=%u grace=%u wake=%u part=%u full=%u init_ms=%u lead_ms=%u primed=%u\n".as_ptr(),
+                        policy, codec, hz, ch, rebuf, grace, wake, part, full, init, lead_ms, primed);
                 }
             }
         }

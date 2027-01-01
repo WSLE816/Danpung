@@ -61,7 +61,7 @@ fn component(target: &str) -> Option<&'static str> {
     })
 }
 
-fn identity(m: &Metadata) -> (u64, u64, u64, i64, i64) {
+pub(super) fn identity(m: &Metadata) -> (u64, u64, u64, i64, i64) {
     (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec())
 }
 
@@ -100,6 +100,7 @@ fn reader_evidence(baseline: &str, input: &str, code: u32) -> &'static str {
 pub(super) struct Findings {
     lines: String,
     inputs: String,
+    pub(super) retained_utils: Option<&'static str>,
     rows: u32,
     read: u64,
     spent: Duration,
@@ -149,6 +150,9 @@ impl Findings {
                 table.get(file.target)
             };
             let label = match entry {
+                None if file.target == super::UTILS && self.retained_utils.is_some() => file.groups.iter()
+                    .find_map(|(key, group)| (Some(*key) == self.retained_utils).then_some(*group))
+                    .unwrap_or("unlisted"),
                 None => "missing",
                 Some(Entry::Ambiguous) => "ambiguous",
                 Some(Entry::Pair { stock: input, .. }) if super::md5(input) => file
@@ -177,7 +181,14 @@ impl Findings {
 
     /// Check regular files only. Identical device and inode avoid all additional
     /// data reads. For copies, check bounded chunks only until the first mismatch.
-    fn compare(&mut self, target: &str) -> io::Result<&'static str> {
+    pub(super) fn compare(&mut self, target: &str) -> io::Result<&'static str> {
+        let started = Instant::now();
+        let result = self.compare_open(target);
+        self.spent = self.spent.saturating_add(started.elapsed());
+        result
+    }
+
+    fn compare_open(&mut self, target: &str) -> io::Result<&'static str> {
         let mut current = collect::open_file(&path(target))?;
         let mut built = collect::open_file(
             &path("/data/nemesis/livepatch/out").join(target.trim_start_matches('/')),
@@ -254,10 +265,7 @@ impl Findings {
         let visible = if unreadable {
             "unreadable"
         } else if name.is_some() && matches!(verified, Some(Output::Pinned)) {
-            let started = Instant::now();
-            let result = self.compare(target).unwrap_or("unknown");
-            self.spent = self.spent.saturating_add(started.elapsed());
-            result
+            self.compare(target).unwrap_or("unknown")
         } else {
             "unknown"
         };

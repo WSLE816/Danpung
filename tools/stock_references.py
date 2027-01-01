@@ -62,6 +62,19 @@ def reference_source() -> str:
         "#[rustfmt::skip]",
         "pub(super) const VEHICLES: &[(&str, &str, &[&str])] = &[",
     ]
+    # 1.18 retains an untouched converter in place. Only identical qualified images
+    # can be recognised without a LivePatch table row. A forwarded codec is excluded.
+    retained = set()
+    for label, ref in records:
+        info = ref["stock"]["lib/libCarPlayUtils.so"]
+        row, = (p for p in ref["patches"] if p["target"] == "/system/lib/libCarPlayUtils.so")
+        if (row.get("native_recipe") == "carplay-utils-converter"
+                and row["stock_md5"] == row["out_md5"] == info["md5"]
+                and info["sha256"] == row["output_sha256"]):
+            if (not re.fullmatch(r"[0-9a-f]{64}", info["sha256"])
+                    or not 0 < info["size"] <= 4 * 1024 * 1024):
+                raise ValueError(f"invalid converter reference for {label}")
+            retained.add((info["md5"], info["sha256"], info["size"]))
     for label, ref in records:
         names = ", ".join(f'"{v}"' for v in ref["selectors"])
         lines.append(f'    ("{label}", "{ref["model"]}", &[{names}]),')
@@ -84,6 +97,9 @@ def reference_source() -> str:
             labels = ",".join(sorted(matches))
             lines.append(f'            ("{digest}", "{labels}"),')
         lines.extend(["        ],", "    },"])
+    lines.extend(["];", "", "#[rustfmt::skip]", "pub(super) const UNCHANGED_UTILS: &[(&str, &str, u64)] = &["])
+    for original, digest, size in sorted(retained):
+        lines.append(f'    ("{original}", "{digest}", {size}),')
     return "\n".join([*lines, "];", ""])
 
 

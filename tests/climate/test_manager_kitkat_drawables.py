@@ -46,8 +46,8 @@ public final class R {
         public static final int message = 16908299, content = 16908290;
     }
     public static final class style {
-        public static final int Theme_Holo_Light_NoActionBar_Fullscreen = 1;
-        public static final int Theme_Holo_NoActionBar_Fullscreen = 2;
+        public static final int Theme_Holo_Light_NoActionBar_Fullscreen = 16974065;
+        public static final int Theme_Holo_NoActionBar_Fullscreen = 16973933;
     }
     public static final class attr {
         public static final int state_enabled = 16842910;
@@ -101,7 +101,60 @@ public class Resources {
 }
 """,
     "android/content/Intent.java": """package android.content;
-public class Intent {}
+public class Intent {
+    public String action;
+    public String getAction() { return action; }
+    public String getStringExtra(String key) {
+        if (key.equals("poi") || key.equals("com.hkmc.telematics.gis.extra.NAME")) return "시험";
+        if (key.equals("address") || key.equals("com.hkmc.telematics.gis.extra.ADDR")) return "A";
+        throw new AssertionError(key);
+    }
+    public int getIntExtra(String key, int fallback) { return "has_dest".equals(key) ? 1 : key.endsWith(".REMAIN_DISTANCE_UNIT") ? 2 : fallback; }
+    public float getFloatExtra(String key, float fallback) { return key.endsWith(".REMAIN_DISTANCE") ? 17.5f : fallback; }
+}
+""",
+    "android/content/BroadcastReceiver.java": """package android.content;
+public abstract class BroadcastReceiver {
+    public boolean sticky;
+    public boolean isInitialStickyBroadcast() { return sticky; }
+    public abstract void onReceive(Context context, Intent intent);
+}
+""",
+    "android/content/IntentFilter.java": """package android.content;
+public class IntentFilter {
+    public final String action;
+    public IntentFilter(String action) { this.action = action; }
+}
+""",
+    "android/net/Credentials.java": """package android.net;
+public class Credentials {
+    public int getUid() { return LocalSocket.uid; }
+}
+""",
+    "android/net/LocalSocketAddress.java": """package android.net;
+public class LocalSocketAddress {
+    public enum Namespace { ABSTRACT }
+    public String name;
+    public LocalSocketAddress(String name, Namespace ns) {
+        if (ns != Namespace.ABSTRACT) throw new AssertionError();
+        this.name = name;
+    }
+}
+""",
+    "android/net/LocalSocket.java": """package android.net;
+public class LocalSocket {
+    public static int uid;
+    public static String socketName;
+    public static java.io.ByteArrayOutputStream data;
+    public static volatile boolean closed;
+    public void connect(LocalSocketAddress address) {
+        socketName = address.name;
+        data = new java.io.ByteArrayOutputStream();
+    }
+    public Credentials getPeerCredentials() { return new Credentials(); }
+    public java.io.OutputStream getOutputStream() { return data; }
+    public void close() { closed = true; }
+}
 """,
     "android/content/DialogInterface.java": """package android.content;
 public interface DialogInterface {
@@ -113,12 +166,23 @@ public interface DialogInterface {
 }
 """,
     "android/content/SharedPreferences.java": """package android.content;
-public class SharedPreferences {
+public interface SharedPreferences {
+    String getString(String key, String fallback);
+    Editor edit();
+    interface Editor {
+        Editor putString(String key, String value);
+        boolean commit();
+        void apply();
+    }
+}
+""",
+    "android/content/MemoryPrefs.java": """package android.content;
+public class MemoryPrefs implements SharedPreferences {
     private final java.util.Map<String, String> map = new java.util.HashMap<>();
     public String getString(String key, String fallback) { return map.containsKey(key) ? map.get(key) : fallback; }
     public boolean failCommit;
     public Editor edit() { return new Editor(); }
-    public class Editor {
+    public class Editor implements SharedPreferences.Editor {
         public Editor putString(String key, String value) { map.put(key, value); return this; }
         public boolean commit() { return !failCommit; }
         public void apply() {}
@@ -164,6 +228,17 @@ import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.net.ConnectivityManager;
 public class Context {
+    public static int receivers;
+    public Context getApplicationContext() { return this; }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, String perm, android.os.Handler handler) {
+        if (handler != null || !"android.permission.WRITE_SECURE_SETTINGS".equals(perm) ||
+              (!"com.hkmc.telematics.gis.action.RESPONSE_NEAREST_CHARGING_STATION".equals(filter.action)
+                  && !"com.hkmc.intent.action.Response_Info_Destination".equals(filter.action)))
+            throw new AssertionError("unprotected response");
+        receivers++;
+        return null;
+    }
+    public void unregisterReceiver(BroadcastReceiver receiver) { receivers--; }
     public static final int MODE_PRIVATE = 0;
     public static final String CONNECTIVITY_SERVICE = "connectivity";
     public final ConnectivityManager testNetwork = new ConnectivityManager();
@@ -172,7 +247,9 @@ public class Context {
     public Object getSystemService(String name) { return CONNECTIVITY_SERVICE.equals(name) ? testNetwork : null; }
     public PackageManager getPackageManager() { return testPackages; }
     public java.io.File getFilesDir() { return testFiles; }
-    public SharedPreferences prefs = new SharedPreferences();
+    public MemoryPrefs prefs = new MemoryPrefs();
+    public String getPackageName() { return "kr.danpung.manager"; }
+    public void setTheme(int theme) {}
     public SharedPreferences getSharedPreferences(String name, int mode) { return prefs; }
     public final Resources testResources = new Resources();
     public final ApplicationInfo testAppInfo = new ApplicationInfo();
@@ -203,6 +280,8 @@ public class Handler {
         Scheduled(Runnable task, long delay) { this.task = task; this.delay = delay; }
     }
     public static final List<Scheduled> delayed = new ArrayList<>();
+    public Handler() {}
+    public void removeCallbacksAndMessages(Object value) {}
     public Handler(Looper looper) {}
     public boolean post(Runnable r) { return ready.add(r); }
     public boolean postDelayed(Runnable r, long delayMillis) {
@@ -218,6 +297,7 @@ public class Handler {
 """,
     "android/os/SystemClock.java": """package android.os;
 public class SystemClock {
+    public static long uptimeMillis() { return elapsedRealtime(); }
     public static long elapsedRealtime() { return 1000L; }
 }
 """,
@@ -247,6 +327,7 @@ public class LinearGradient extends Shader {
 """,
     "android/graphics/Typeface.java": """package android.graphics;
 public class Typeface {
+    public static Typeface create(String name, int style) { return DEFAULT; }
     public static final int NORMAL = 0;
     public static final int BOLD = 1;
     public static final Typeface DEFAULT = new Typeface();
@@ -302,9 +383,9 @@ public class Paint {
     public void setStrokeJoin(Join j) {}
     public void setStrokeWidth(float w) {}
     public void setColor(int c) { lastColor = c; }
-    public void setColorFilter(ColorFilter cf) {}
+    public ColorFilter setColorFilter(ColorFilter cf) { return null; }
     public Shader setShader(Shader s) { return shader = s; }
-    public void setTypeface(Typeface tf) {}
+    public Typeface setTypeface(Typeface tf) { return null; }
     public void setTextSize(float sz) { textSize = sz; }
     public float getTextSize() { return textSize; }
     public void setTextAlign(Align a) { align = a; }
@@ -316,6 +397,8 @@ public class Paint {
     "android/graphics/Canvas.java": """package android.graphics;
 public class Canvas {
     public int drawOps;
+    public int circles, rounded;
+    public float radius;
     public int saveCount;
     public float lastTranslateX;
     public final java.util.List<String> labels = new java.util.ArrayList<String>();
@@ -359,9 +442,9 @@ public class Canvas {
         dy = origin[1];
     }
     public void drawLine(float x0, float y0, float x1, float y1, Paint p) { drawOps++; }
-    public void drawCircle(float cx, float cy, float r, Paint p) { face(cx - r, cy - r, cx + r, cy + r, p); }
+    public void drawCircle(float cx, float cy, float r, Paint p) { circles++; radius = r; face(cx - r, cy - r, cx + r, cy + r, p); }
     public void drawRect(float l, float t, float r, float b, Paint p) { face(l, t, r, b, p); }
-    public void drawRoundRect(RectF rect, float rx, float ry, Paint p) { face(rect.left, rect.top, rect.right, rect.bottom, p); }
+    public void drawRoundRect(RectF rect, float rx, float ry, Paint p) { rounded++; radius = Math.min(rx, ry); face(rect.left, rect.top, rect.right, rect.bottom, p); }
     public void drawArc(RectF oval, float start, float sweep, boolean useCenter, Paint p) { drawOps++; }
     public void drawPath(Path path, Paint p) { drawOps++; }
     public void drawText(String text, float x, float y, Paint p) {
@@ -607,6 +690,9 @@ public interface Spanned extends CharSequence {
     int SPAN_EXCLUSIVE_EXCLUSIVE = 33;
 }
 """,
+    "android/text/TextPaint.java": """package android.text;
+public class TextPaint extends android.graphics.Paint {}
+""",
     "android/text/Editable.java": """package android.text;
 public interface Editable extends CharSequence {}
 """,
@@ -690,6 +776,11 @@ public class MotionEvent {
     private final float x;
     public MotionEvent(int action, float x) { this.action = action; this.x = x; }
     public int getAction() { return action; }
+    public int getActionIndex() { return 0; }
+    public int getActionMasked() { return action & 255; }
+    public int getPointerId(int index) { return 0; }
+    public int findPointerIndex(int id) { return 0; }
+    public float getX(int index) { return x; }
     public float getX() { return x; }
 }
 """,
@@ -777,7 +868,14 @@ public class View {
     public void setLayoutParams(ViewGroup.LayoutParams lp) { layoutParams = lp; }
     public ViewGroup.LayoutParams getLayoutParams() { return layoutParams; }
     public void setOnClickListener(OnClickListener l) { clickListener = l; }
-    public void performClick() { if (clickListener != null) clickListener.onClick(this); }
+    public boolean performClick() {
+        if (clickListener == null) return false;
+        clickListener.onClick(this);
+        return true;
+    }
+    public int getScrollY() { return 0; }
+    public void postOnAnimation(Runnable task) { post(task); }
+    public boolean removeCallbacks(Runnable task) { return false; }
     public void addOnLayoutChangeListener(OnLayoutChangeListener l) {}
     public boolean post(Runnable r) { return true; }
     public void requestLayout() {}
@@ -882,6 +980,9 @@ public class ScrollView extends ViewGroup {
     "android/widget/EditText.java": """package android.widget;
 import android.content.Context;
 public class EditText extends TextView {
+    @Override public android.text.Editable getText() {
+        return new android.text.SpannableStringBuilder(super.getText());
+    }
     public EditText(Context context) { super(context); }
     public void setInputType(int type) {}
 }
@@ -907,7 +1008,7 @@ import java.util.ArrayList;
 import java.util.List;
 public class TextView extends View {
     public enum BufferType { NORMAL, SPANNABLE, EDITABLE }
-    private final Paint paint = new Paint();
+    private final android.text.TextPaint paint = new android.text.TextPaint();
     private CharSequence text = "";
     private final Drawable[] compounds = new Drawable[4];
     private int compoundPadding;
@@ -919,7 +1020,11 @@ public class TextView extends View {
         setText("", BufferType.NORMAL);
         setTypeface(Typeface.DEFAULT);
     }
-    public Paint getPaint() { return paint; }
+    public void setAllCaps(boolean value) {}
+    public void setSingleLine() { setSingleLine(true); }
+    public void setIncludeFontPadding(boolean value) {}
+    public void setInputType(int value) {}
+    public android.text.TextPaint getPaint() { return paint; }
     public final void setText(CharSequence text) { setText(text, BufferType.NORMAL); }
     public void setText(CharSequence text, BufferType type) {
         this.text = text != null ? text : "";
@@ -976,20 +1081,26 @@ public class Button extends TextView {
     public Button(Context context) { super(context); }
 }
 """,
-    "android/widget/ListAdapter.java": """package android.widget;
+    "android/widget/Adapter.java": """package android.widget;
 import android.view.View;
 import android.view.ViewGroup;
-public interface ListAdapter {
+public interface Adapter {
     int getCount();
     Object getItem(int position);
     View getView(int position, View used, ViewGroup list);
 }
 """,
+    "android/widget/ListAdapter.java": """package android.widget;
+public interface ListAdapter extends Adapter {}
+""",
+    "android/widget/BaseAdapter.java": """package android.widget;
+public abstract class BaseAdapter implements ListAdapter {}
+""",
     "android/widget/ArrayAdapter.java": """package android.widget;
 import android.content.Context;
 import android.view.View;
 import android.view.ViewGroup;
-public class ArrayAdapter<T> implements ListAdapter {
+public class ArrayAdapter<T> extends BaseAdapter {
     private final Context context;
     private final T[] items;
     public ArrayAdapter(Context context, int resource, T[] items) { this.context = context; this.items = items; }
@@ -1002,12 +1113,19 @@ public class ArrayAdapter<T> implements ListAdapter {
     }
 }
 """,
+    "android/widget/AbsListView.java": """package android.widget;
+public abstract class AbsListView extends android.view.ViewGroup {
+    protected AbsListView(android.content.Context context) { super(context); }
+    public abstract void setSelector(android.graphics.drawable.Drawable selector);
+    public abstract void invalidateViews();
+}
+""",
     "android/widget/ListView.java": """package android.widget;
 import android.content.Context;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
-public class ListView extends ViewGroup {
+public class ListView extends AbsListView {
     private ListAdapter adapter;
     public Drawable selector, divider;
     public ListView(Context context) { super(context); }
@@ -1024,6 +1142,15 @@ public class ListView extends ViewGroup {
     }
 }
 """,
+    "android/app/Dialog.java": """package android.app;
+public abstract class Dialog implements android.content.DialogInterface {
+    public abstract boolean isShowing();
+    public abstract void setCanceledOnTouchOutside(boolean value);
+    public abstract android.view.View findViewById(int id);
+    public abstract void dismiss();
+    public abstract void setOnDismissListener(android.content.DialogInterface.OnDismissListener listener);
+}
+""",
     "android/app/AlertDialog.java": """package android.app;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -1032,7 +1159,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ListView;
-public class AlertDialog {
+public class AlertDialog extends Dialog {
     public static final int THEME_HOLO_LIGHT = 3, THEME_HOLO_DARK = 2;
     public int theme;
     public static int shown;
@@ -1495,7 +1622,10 @@ public final class KitKatDrawableHarnessTest {
         android.app.AlertDialog notice = android.app.AlertDialog.last;
         check("미인식 안내 한 번과 주소", android.app.AlertDialog.shown == dialogs + 1
                 && notice.title.toString().contains("Wi-Fi") && findTextContaining(notice.content, "jmk-wifi") != null
-                && findTextContaining(notice.content, "https://github.com/JMK-labs/jmk-gen5w") != null);
+                && findTextContaining(notice.content, "https://github.com/JMK-labs/jmk-gen5w") != null
+                && findTextContaining(notice.content, "안전 모드 전환 (순정 부팅)") != null
+                && findTextContaining(notice.content, "패치 해제 확인") != null
+                && findTextContaining(notice.content, "HMG-API") != null);
         ViewGroup body = (ViewGroup)((ViewGroup)notice.content).getChildAt(0);
         View qr = body.getChildAt(0);
         int side = qr.getLayoutParams().width;
@@ -1628,7 +1758,25 @@ public final class KitKatDrawableHarnessTest {
                 && diag.contains("Request seen") && !diag.matches("(?s).*[가-힣].*"));
         check("recording result", StatusModel.parse("out=저장 완료. DANPUNG-LOG-1.zip. 이제 USB를 빼도 됩니다.\n")
                 .jobText().contains("DANPUNG-LOG-1.zip. You can remove"));
-        check("English scenarios", Scenarios.title(1).contains("Cold start") && Scenarios.step(1, 3).contains("Start"));
+        String[] modes = Scenarios.modes(true), nonEv = Scenarios.modes(false);
+        check("English scenarios", modes.length == 9 && nonEv.length == 8
+                && "Tests off · Use General settings".equals(modes[0])
+                && modes[2].contains("Focus") && modes[2].endsWith("Legacy")
+                && modes[3].contains("Station lookup")
+                && modes[7].contains("Wireless CP") && modes[7].contains("Home") && modes[8].contains("Wireless CP") && modes[8].contains("Map zoom"));
+        for (int row=3; row<modes.length; ++row)
+            check("Inactive candidate " + row, modes[row].endsWith("Inactive"));
+        int[] expectedModes = {0,1,3,5,6,7,9,10};
+        for (int row=0; row<nonEv.length; ++row) {
+            int expected = expectedModes[row];
+            check("non-EV mode map " + row, Scenarios.modeAt(false,row)==expected
+                    && Scenarios.modeName(expected).equals(nonEv[row]) && !nonEv[row].contains("Station lookup")
+                    && (nonEv[row].contains("Map zoom") == (expected == 10)) && (row < 3 || !nonEv[row].contains("AA")));
+        }
+        check("Scenario input", Scenarios.event("cp,243,up,45,near").contains("Press")
+                && "EV".equals(Scenarios.station("4556")) && Scenarios.station("xyz").isEmpty());
+        check("Station results", Scenarios.result("sent").contains("phone")
+                && Scenarios.result("stale").contains("expired") && Scenarios.result("blocked").contains("Park"));
         check("localized all tabs", findTextContaining(a.rootView, "Diagnostics") != null
                 && findTextContaining(a.rootView, "Cluster and HUD lanes") != null
                 && findTextContaining(a.rootView, "Use vehicle speed for distance") != null
@@ -1931,7 +2079,8 @@ public final class KitKatDrawableHarnessTest {
                     && findTextContaining(act.rootView, "하단 온도 바 미표시") != null
                     && findTextContaining(act.rootView, "S2는 좌측 독으로 고정됩니다") != null
                     && findTextContaining(act.rootView, "최대 프레임레이트: 60 FPS") != null
-                    && findTextContaining(act.rootView, "내비 안내음 볼륨 감쇄: -6 dB") != null
+                    && findTextContaining(act.rootView, "안내음 상한 -6 dB") != null
+                    && findTextContaining(act.rootView, "마지막 안내 음량은 이 차량에 저장되며 재연결·재시동 후에도 상한 안에서 유지됩니다") != null
                     && findTextContaining(act.rootView, "차량 상태 연동: 켜짐") == null);
 
             Field choiceButtonsF = MainActivity.class.getDeclaredField("choiceButtons");

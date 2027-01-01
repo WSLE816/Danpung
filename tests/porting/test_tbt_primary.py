@@ -64,7 +64,7 @@ class TbtPrimaryTest(unittest.TestCase):
                        ROOT / "src/kr-lanes/DAaBridge.java",
                        ROOT / "src/kr-cpclimate/java/kr/danpung/dnative/DCarPlayBridge.java",
                        ROOT / "tests/lanes/stubs/android/os/SystemProperties.java",
-                       ROOT / "tests/lanes/HostPrimaryBridgeTest.java")
+                       ROOT / "tests/lanes/RuntimeFixture.java", ROOT / "tests/lanes/HostPrimaryBridgeTest.java")
             subprocess.run([jdk("javac"), "-source", "7", "-target", "7", "-Xlint:-options", "-encoding",
                             "UTF-8", "-d", work, *sources], check=True, timeout=60)
             subprocess.run([jdk("java"), "-cp", work, "kr.danpung.dnative.HostPrimaryBridgeTest", work],

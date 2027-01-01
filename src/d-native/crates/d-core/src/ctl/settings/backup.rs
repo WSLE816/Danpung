@@ -158,10 +158,11 @@ fn decode(data: &str) -> io::Result<Snapshot> {
         (None, None) | (Some("on" | "off"), Some("on" | "off")) => {}
         _ => return Err(invalid()),
     }
-    // Earlier snapshots always requested both climate channels. Migrate
-    // this one absent preference only, after verifying the original digest.
-    let climate = schema::PROJECTION_CLIMATE;
-    out.entry(climate.key.into()).or_insert_with(|| climate.default.into());
+    // Verify the original snapshot before adding newly introduced keys.
+    // Older cars requested both climate channels and did not claim map keys.
+    for field in [schema::PROJECTION_CLIMATE, schema::KNOB_FOCUS] {
+        out.entry(field.key.into()).or_insert_with(|| field.default.into());
+    }
     validate(&out)?;
     Ok(out)
 }
@@ -421,6 +422,26 @@ mod tests {
         assert_eq!(decode(&encode(&off)).unwrap(), off);
         assert!(preview(&current, &off, "usb").1.contains("change projection_climate on off"));
         assert!(decode(&encode(&off).replace("\noff\n", "\non\n")).is_err());
+    }
+
+    #[test]
+    fn old_and_new_backups_never_infer_focus_from_developer_mode() {
+        let current = sample();
+        let mut old = current.clone();
+        old.remove("knob_focus");
+        assert_eq!(decode(&encode(&old)).unwrap(), current);
+        old.remove("projection_climate");
+        assert_eq!(decode(&encode(&old)).unwrap(), current);
+        for option in ["on", "off", "test", "1"] {
+            let mut updated = current.clone();
+            updated.insert("knob_focus".into(), option.into());
+            let loaded = decode(&encode(&updated));
+            if matches!(option, "on" | "off") {
+                assert_eq!(loaded.unwrap(), updated);
+            } else {
+                assert!(loaded.is_err());
+            }
+        }
     }
 
     #[test]

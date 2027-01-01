@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
+import kr.danpung.test.RuntimeFixture;
 
 import android.os.SystemProperties;
 import android.util.Log;
@@ -1890,7 +1891,7 @@ public final class HostSameTurnTest {
         }
         // Without gap holding a silent phone's turn ends sooner, but the filter still knows how long the car stood.
         newTimeWithAlert(HostRouteFilterTest.P2.replace(",12000,1,30,", ",12000,0,30,"));
-        DanpungStandard.resetSpeed();
+        RuntimeFixture.resetSpeed();
         System.out.println("HostSameTurnTest checks=" + checks);
     }
 }

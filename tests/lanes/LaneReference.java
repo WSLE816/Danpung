@@ -6,6 +6,12 @@ package kr.danpung.dnative;
 public final class LaneReference {
     private LaneReference() { }
 
+    public static byte[] clearFrame(byte[] input) {
+        byte[] frame = new byte[input == null || input.length < 43 ? 81 : input.length];
+        frame[0] = (byte)0xf1;
+        return frame;
+    }
+
     // 각 행은 순정 슬롯 순서로 방향과 도형 번호를 담는다.
     private static final int[][] PAIRS = {
         {1, 7, 0x09, 0x0c}, {1, 8, 0x09, 0x0d}, {1, 3, 0x10, 0x12},
@@ -20,7 +26,9 @@ public final class LaneReference {
     public static int stockRowReason(int state, int a, int b, int c) {
         if ((state & 0xc0) != 0) return 3; // OEM symbol flags
         if (a == 0 && b == 0 && c == 0) return 4;
-        if (!knownGroup(a, b, c)) return 2;
+        // Captured stock F1 pair. The phone encoder never emits this template.
+        boolean stockBranch = a == 16 && b == 17 && c == 0;
+        if (!stockBranch && !knownGroup(a, b, c)) return 2;
         int white = c != 0 ? 21 : b != 0 ? 5 : 1;
         if (state == white) return 0;
         return (state & 3) != 0 && (state & ~(white * 3)) == 0 ? 1 : 5;

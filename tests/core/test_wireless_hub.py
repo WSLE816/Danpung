@@ -358,6 +358,12 @@ class HubContract(unittest.TestCase):
         for proc, owner in ((aa, 2), (cp, 3)):
             view = str(owner + 11) + " 3 3 1"
             send(proc, f"{owner} 90 17")
+            status(f"s{owner}=90,")
+            # The two 22-bit masks are independent. An oversized last mask
+            # must not be aliased to an observed bit in the first one.
+            send(proc, f"{owner + 11} 3 0 4194304")
+            time.sleep(.2)
+            self.assertEqual(request(b"DHB1", "buttons"), "buttons")
             send(proc, view)
             request(b"DHB1", f"buttons {owner},3,12582913,")
             send(proc, f"{owner} 91 17")

@@ -2,97 +2,38 @@
 package kr.danpung.dtbt;
 
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
+import java.io.IOException;
+import kr.danpung.usbexisting.WirelessPolicy;
 
-/** DTB1 모의 송신용 값 검사와 순정 API 인수 순서. Sink는 호스트 대역만 사용한다. */
+/** DTB1 전용 JNI 경계. 프레임 검사와 응답 인코딩은 Rust에서 수행한다. */
 final class TbtFrame {
     static final int TBT = 1, LANE = 2, REMAIN = 3, CLU14 = 4, TRAP = 5, TURNS = 6, AA = 7;
 
     private TbtFrame() { }
 
-    interface Sink {
-        void turn(int a, int b, float direction, float distance, int c, int d, int e, int f, int g);
-        void lanes(byte[] frame);
-        void remain(int a, int b, int c, int d);
-        void junction(int a, int b, int c, int d, int e);
-        void trap(int[] fields);
-        void turns(byte[] frame);
-    }
-
-    static boolean sizeAllowed(int kind, int bytes) {
-        switch (kind) {
-            case TBT: return bytes == 36;
-            case LANE: return bytes == 81;
-            case REMAIN: return bytes == 16;
-            case CLU14: return bytes == 20;
-            case TRAP: return bytes == 88;
-            case TURNS: return bytes >= 2 && bytes <= 4096;
-            case AA: return bytes == 96;
-            default: return false;
-        }
+    static int required(int kind, int bytes) {
+        return WirelessPolicy.decide(710,kind,bytes,0,0,0,0);
     }
 
     static boolean validate(int kind, byte[] payload) {
-        return map(kind, payload, null);
+        return accepts(kind, payload, 0);
     }
 
-    static boolean map(int kind, byte[] payload, Sink sink) {
-        if (!sizeAllowed(kind, payload.length)) return false;
-        ByteBuffer b = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN);
-        switch (kind) {
-            case TBT:
-                float direction = b.getFloat(8), distance = b.getFloat(12);
-                if (Float.isNaN(direction) || Float.isInfinite(direction)
-                        || Float.isNaN(distance) || Float.isInfinite(distance)) return false;
-                if (sink != null) sink.turn(b.getInt(0), b.getInt(4), direction, distance, b.getInt(16),
-                        b.getInt(20), b.getInt(24), b.getInt(28), b.getInt(32));
-                return true;
-            case LANE:
-                if ((payload[0] & 255) != 0xf1) return false;
-                if (sink != null) sink.lanes(payload.clone());
-                return true;
-            case REMAIN:
-                if (sink != null) sink.remain(b.getInt(), b.getInt(), b.getInt(), b.getInt());
-                return true;
-            case CLU14:
-                if (sink != null) sink.junction(b.getInt(), b.getInt(), b.getInt(), b.getInt(), b.getInt());
-                return true;
-            case TRAP:
-                if (sink != null) {
-                    int[] fields = new int[ClusterProbe.TRAP_FIELDS.length];
-                    b.asIntBuffer().get(fields);
-                    sink.trap(fields);
-                }
-                return true;
-            case TURNS:
-                if ((payload[0] & 255) != 0xf2 || (payload.length == 2 && payload[1] != 0)) return false;
-                if (sink != null) sink.turns(payload.clone());
-                return true;
-            case AA: return summary(b);
-            default: return false;
-        }
+    static boolean accepts(int kind, byte[] payload, int role) {
+        byte[] result = WirelessPolicy.packet(710,kind,role,0,payload);
+        return result != null && result.length == 4 && ByteBuffer.wrap(result).getInt() == 1;
     }
 
-    // 0x8006은 회전과 차선, 0x8007은 거리만 전달한다. 단위 미상은 그대로 보존한다.
-    private static boolean summary(ByteBuffer b) {
-        int kind = b.getInt(), count = b.getInt(), primary = b.getInt(), turn = b.getInt();
-        int laneStep = b.getInt(), lanes = b.getInt(), meters = b.getInt(), unit = b.getInt();
-        if (kind == 0x8006) {
-            if (count < 0 || count > 64 || primary < -1 || primary >= count || meters != -1 || unit != -1)
-                return false;
-            if (primary < 0 ? turn != -1 : !((turn >= 3 && turn <= 29) || (turn >= 32 && turn <= 50)))
-                return false;
-            if (laneStep < -1 || laneStep >= count || lanes < -1 || lanes > 16
-                    || (laneStep < 0) != (lanes == 0)) return false;
-        } else if (kind == 0x8007) {
-            if (count != -1 || primary != -1 || turn != -1 || laneStep != -1 || lanes != -1
-                    || meters < -1 || unit < -1) return false;
-        } else return false;
-        for (int i = 0; i < 16; ++i) {
-            int lane = b.getInt();
-            if ((i >= lanes && lane != 0) || (lane & ~0x3ffff) != 0
-                    || ((lane >>> 9) & ~lane) != 0) return false;
-        }
-        return true;
+    static ByteBuffer header(byte[] bytes, int expected) throws IOException {
+        byte[] view = WirelessPolicy.packet(712,expected,0,0,bytes);
+        if (view == null || view.length != 20) throw new IOException("DTB1 request");
+        return ByteBuffer.wrap(view);
+    }
+
+    static byte[] reply(int kind, int status, int seq, int caps, byte[] payload) throws IOException {
+        byte[] frame = WirelessPolicy.packet(713,kind | (status << 8),seq,caps,
+                payload == null ? new byte[0] : payload);
+        if (frame == null) throw new IOException("DTB1 response");
+        return frame;
     }
 }

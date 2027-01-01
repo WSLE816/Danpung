@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Use the server's DCL1 codec for the CP client too. The worker owns its
 //! socket and queue. One local record is committed only after full validation.
+mod exchange;
 use super::ABI;
 use core::{ffi::c_void, mem::MaybeUninit};
 use d_climate_wire::{dcc4::REPLY_WORDS, dcl1, CallerRole, Dcl1, BUILD_HASH, HEADER_BYTES};
@@ -25,7 +26,7 @@ fn request(op: i32, values: &[i32], hash: u64) -> Option<Dcl1> {
         (dcl1::PONG, &[nonce]) => Dcl1::Pong {
             nonce: nonce as u32,
         },
-        (dcl1::REQ, &[id, op, expected, limit @ 1..=600]) => Dcl1::Req {
+        (dcl1::REQ, &[id, op, expected, limit @ 1..=d_climate_wire::MAX_REQUEST_MS]) => Dcl1::Req {
             req_id: id as u32,
             dcc4_op: u8::try_from(op).ok()?,
             expected,
@@ -90,6 +91,17 @@ pub(super) unsafe extern "system" fn native_climate_frame(
     let Ok(fields) = (unsafe { IntArray::open(&env, values) }) else {
         return -1;
     };
+    if (256..=259).contains(&op) {
+        return exchange::drive(op, &fields, &packet, arg).unwrap_or(-1);
+    }
+    if op == super::policy::producer::CODE {
+        let mut scratch = [MaybeUninit::uninit(); 12];
+        let Ok(input) = fields.read_all(&mut scratch) else { return -1 };
+        let Some(header) = super::policy::producer::header(input, packet.length()) else {
+            return -1;
+        };
+        return if packet.write(0, &header).is_ok() { 24 } else { -1 };
+    }
     if op == 0 {
         let mut scratch = [MaybeUninit::uninit(); MAX_RESPONSE];
         let Ok(n) = usize::try_from(arg) else {

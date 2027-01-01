@@ -128,7 +128,7 @@ public final class OwnerAttachHistory {
                 DanpungProjectionOwner.bootstrap(B);
                 check(DanpungProjectionOwner.queueToken()!=token,"second selection did not acquire a queue token");
                 check(!DanpungProjectionOwner.allowQueued(A,token,5),"old comp5 passed into B");
-            } else check(owner().connectedPosted&&!owner().nativeFinalized,"handoff closed active peer");
+            } else check(owner().status3Confirmed()&&!owner().has(DanpungProjectionOwner.FINALIZED),"handoff closed active peer");
         }
     }
     static void usb() {
@@ -137,14 +137,14 @@ public final class OwnerAttachHistory {
         check(DanpungProjectionOwner.skipWirelessUsbReset(),"wireless connection would reset USB");
         Object prev=DanpungProjectionOwner.queueToken();
         // The AP provider owns a Wi-Fi dongle. Only a confirmed wired phone changes DiPO's USB session.
-        check(!owner().nativeWired && countEvent("A/0=3")==1,"Wi-Fi dongle identified as phone");
+        check(!owner().has(DanpungProjectionOwner.WIRED) && countEvent("A/0=3")==1,"Wi-Fi dongle identified as phone");
         Bridge.sUsb=true;DanpungProjectionOwner.created(cp);DanpungProjectionOwner.started(cp,0);
-        long wireGen=owner().wiredGen;
-        check(owner().nativeWired && !DanpungProjectionOwner.skipWirelessUsbReset(),"wired start suppressed");
+        long wireGen=(owner().has(DanpungProjectionOwner.WIRE_EPOCH)?owner().generation:-1L);
+        check(owner().has(DanpungProjectionOwner.WIRED) && !DanpungProjectionOwner.skipWirelessUsbReset(),"wired start suppressed");
         check(!DanpungProjectionOwner.allowQueued(A,prev,5),"wired start resurrected wireless work");
         DanpungProjectionOwner.finalized(cp,0);Bridge.sUsb=false;dipo.active=false;DanpungProjectionOwner.status(cp,0);drain();
         Bridge.sUsb=true;DanpungProjectionOwner.created(cp);DanpungProjectionOwner.started(cp,0);
-        check(owner().wiredGen>wireGen && owner().nativeWired && !owner().nativeFinalized,"second wired attach");
+        check((owner().has(DanpungProjectionOwner.WIRE_EPOCH)?owner().generation:-1L)>wireGen && owner().has(DanpungProjectionOwner.WIRED) && !owner().has(DanpungProjectionOwner.FINALIZED),"second wired attach");
         check(!DanpungProjectionOwner.skipWirelessUsbReset(),"wired reset replaced with wireless path");
         dipo.active=true;DanpungProjectionOwner.status(cp,1);drain();
         DanpungProjectionOwner.actions.disconnectPP(1,"","danpung-wired-cp",0);drain();

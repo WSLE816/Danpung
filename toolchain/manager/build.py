@@ -123,8 +123,20 @@ def build(args, work):
             info.create_system = 3
             info.external_attr = 0o100644 << 16
             jar.writestr(info, path.read_bytes())
-    run([args.java, *java_fast, "-cp", r8, "com.android.tools.r8.D8", "--release", "--min-api", "17",
-         "--no-desugaring", "--lib", args.android_jar, "--output", dex, program])
+    # The management app has no JNI library. Keep Activity entry points,
+    # Android callbacks and original names. Do not inline or rewrite bodies.
+    keep = work / "manager.pro"
+    keep.write_text(
+        "-dontobfuscate\n-dontoptimize\n"
+        "-keepattributes *Annotation*,InnerClasses,EnclosingMethod,Signature,Exceptions\n"
+        "-keep class * extends android.app.Activity { *; }\n"
+        "-keepclassmembers class * { public <methods>; protected <methods>; }\n",
+        encoding="ascii", newline="\n",
+    )
+    run([args.java, *java_fast, "-cp", r8, "com.android.tools.r8.R8", "--release", "--min-api", "17",
+         "--no-desugaring", "--lib", args.android_jar, "--pg-conf", keep, "--output", dex, program])
+    if set(dex.glob("*.dex")) != {dex / "classes.dex"}:
+        raise ValueError("관리 앱은 단일 DEX여야 합니다.")
     aapt = work / aapt_member
     with zipfile.ZipFile(aapt_dist) as jar:
         aapt.write_bytes(jar.read(aapt_member))

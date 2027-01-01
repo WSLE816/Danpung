@@ -53,6 +53,25 @@ public final class MainActivity extends Activity {
     private static final String[] TABS = {"기록", "공통 설정", "CarPlay", "Android Auto", "진단", "시나리오", "설정 관리", "정보"};
     private static final int RECORD_TAB = 0, COMMON_TAB = 1, CARPLAY_TAB = 2, AUTO_TAB = 3,
             DIAG_TAB = 4, SCENARIO_TAB = 5, MANAGE_TAB = 6, ABOUT_TAB = 7;
+    // Compare with 1.0.4. A tab with both new and updated features highlights the former.
+    static final int NEW = 1, MOD = 2;
+    private static final int[] TAB_CHANGES = {0, NEW, MOD, NEW, NEW, NEW, 0, MOD};
+
+    private static String announcement(int change) {
+        return change == NEW ? t(" · 새 기능", " · New feature")
+                : change == MOD ? t(" · 수정된 기능", " · Modified feature") : "";
+    }
+
+    private Drawable marker(int change) {
+        return change == 0 ? null : DanpungIcons.marker(dp(19), change == NEW, compactLayout);
+    }
+
+    void markChange(TextView view, int change, Drawable accent) {
+        view.setCompoundDrawablesWithIntrinsicBounds(accent, null, marker(change), null);
+        view.setCompoundDrawablePadding(dp(6));
+        if (change != 0) view.setContentDescription(view.getText() + announcement(change));
+    }
+
     /** Under each section name until DCore ctl answers; render() replaces the ones that show a state. */
     private static final String[] TAB_NOTES = {"확인 중", "확인 중", "확인 중", "확인 중", "차선 · 연결 · 상태 · 무결성", "연결 전환 시험",
         "확인 중", "라이선스와 크레디트"};
@@ -284,14 +303,17 @@ public final class MainActivity extends Activity {
     private TextView cpNavDbLine;
     private TextView aaClimateLine;
     private int shownPage;
-    private TextView scenarioLine;
-    private TextView scenarioDetail;
-    private Button scenarioStartButton;
-    private final Button[] scenarioRows = new Button[Scenarios.count()];
-    /** Chosen in the list or by 다음, 0 until then. */
-    private int scenarioChosen;
-    /** A start that waits for the owner's answer and scenario-arm. */
-    private String scenarioPending;
+    private final Bridge labBridge = new Bridge(), deliveryBridge = new Bridge(), watchBridge = new Bridge();
+    private TextView labKey, labHint, labNote, labStatus, labDelivery, labStation;
+    private Button labMode, labAa, labEnergy, labRadio, labFork, labDensity;
+    private LinearLayout labDensityCard;
+    private boolean literalDpi;
+    private boolean simpleFork;
+    private boolean aaDestination, shareEnergy, labHasEv;
+    private int labEpoch;
+    private LinearLayout labDestCard, labEvCard, labEnergyCard;
+    private AlertDialog labDialog;
+    private String labPlace = "", labToken = "";
     private boolean visible;
     private boolean polling;
     private int jobPollStep;
@@ -537,7 +559,7 @@ public final class MainActivity extends Activity {
         navScroll = new ScrollView(this);
         navScroll.setBackgroundColor(DanpungColors.NAV);
         navScroll.addView(nav);
-        int navWidthDp = compactLayout ? (veryCompactLayout ? 132 : 146) : 188;
+        int navWidthDp = compactLayout ? (veryCompactLayout ? 132 : 146) : 200;
         body.addView(navScroll, new LinearLayout.LayoutParams(dp(navWidthDp), -1));
         body.addView(rule(), new LinearLayout.LayoutParams(dp(1), -1));
         LinearLayout right = new LinearLayout(this);
@@ -595,6 +617,7 @@ public final class MainActivity extends Activity {
         news.launch();
         scheduleNotice();
         statusValid = false;
+        showLabEv(false);
         update.opened();
         refreshLaneExample(previewStatus());
         if (commonExamples != null) commonExamples.update(previewStatus());
@@ -609,6 +632,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         visible = false;
+        clearPlace.run();
         MAIN.removeCallbacks(noticeFallback);
         routes.close();
         update.close();
@@ -918,13 +942,21 @@ public final class MainActivity extends Activity {
     private void commonPage(LinearLayout page) {
         pageTitle(page, UiText.label(TABS[COMMON_TAB]), t("Android Auto · CarPlay 공조, 미디어, 테마와 길안내", "Climate, media, themes and guidance for Android Auto and CarPlay"));
 
-        LinearLayout climate = sectionCard(page, t("공조", "Climate"));
+        LinearLayout climate = sectionCard(page, t("공조", "Climate"), false, MOD);
         climate.addView(fromStatus(toggle(t("AA 공조 · CarPlay 공조 및 테마(S2)", "AA climate · CarPlay climate and themes (S2)"),
                 "set projection_climate ", "projection_climate")), weighted(44, true));
         note(climate, t("기본 켜짐 · 끄면 AA 6.1은 유지되고 CarPlay는 순정 모드(S0)로 연결됩니다. 공조 배치와 설정은 보관됩니다. 변경 후 휴대전화를 다시 연결하세요.",
                 "On by default. Turning this off keeps AA 6.1 and uses stock CarPlay (S0). Your layouts and settings are saved. Reconnect your phone after changing this setting."));
 
-        LinearLayout media = sectionCard(page, t("미디어 · 오디오", "Media and audio"));
+        LinearLayout knob = sectionCard(page, t("지도 노브 · AA / 무선 CarPlay", "Map knob · AA / Wireless CarPlay"), false, NEW);
+        knob.addView(fromStatus(toggle(t("포커스 이동·선택", "Move focus and select"),
+                "set knob_focus ", "knob_focus")), weighted(36, true));
+        note(knob, t("기본 꺼짐 · 순정 지도 확대·축소에 배정한 조작부를 돌리거나 위아래로 움직이면 포커스가 이동합니다. 짧게 누르면 선택합니다. 전원과 음량은 그대로입니다.",
+                "Off by default. Turn or rock the control assigned to factory map zoom to move focus. Press briefly to select. Power and volume stay unchanged."));
+        note(knob, t("변경 후 휴대전화를 다시 연결하세요. 무선 CarPlay에서 반응이 없으면 다음 시동 후 확인하세요.",
+                "Reconnect your phone after changes. If wireless CarPlay does not respond, check again after the next vehicle start."));
+
+        LinearLayout media = sectionCard(page, t("미디어 · 오디오", "Media and audio"), false, MOD);
         LinearLayout mediaCol1 = subtleBox();
         autoPlayToggle = fromStatus(toggle(t("연결 시 음악 자동 재생", "Play music on connection"), "set switch_autoplay ", "switch_autoplay"));
         mediaCol1.addView(autoPlayToggle, weighted(36, true));
@@ -955,10 +987,12 @@ public final class MainActivity extends Activity {
         }
         media.addView(mediaRow, new LinearLayout.LayoutParams(-1, -2));
 
+        note(sectionCard(page, WhatsNew.guidanceTitle(), false, NEW), WhatsNew.guidanceNote());
+
         addSmartThreshold(page);
 
         // Keep the persisted key for existing installs. Both projections read this day/night preference.
-        LinearLayout lighting = sectionCard(page, t("화면 테마", "Display theme"));
+        LinearLayout lighting = sectionCard(page, t("화면 테마", "Display theme"), false, MOD);
         lighting.addView(choiceRow("cp_appearance", new String[]{t("자동", "Auto"), t("라이트", "Light"), t("다크", "Dark")},
                 new String[]{"auto", "light", "dark"}, 3), new LinearLayout.LayoutParams(-1, -2));
         note(lighting, t("자동은 순정 지도의 주야간 변경 알림을 우선합니다. 알림이 없으면 차량 화면 설정을 참고합니다. CarPlay 설정에서 지도를 항상 다크 모드로 보는 옵션을 꺼 주세요.",
@@ -1513,7 +1547,7 @@ public final class MainActivity extends Activity {
 
     private void diagnosticsPage(LinearLayout page) {
         pageTitle(page, UiText.label(TABS[DIAG_TAB]), t("연결·동글·공조·설치 상태 점검과 복구", "Check connections, Wi-Fi, climate and installation"));
-        LinearLayout checks = createSectionCard(t("진단 결과", "Results"));
+        LinearLayout checks = createSectionCard(t("진단 결과", "Results"), false, MOD);
         List<Button> diagBtns = new ArrayList<Button>(DIAG_LABELS.length);
         for (int i = 0; i < DIAG_LABELS.length; i++) {
             final String action = DIAG_ACTIONS[i];
@@ -1562,7 +1596,7 @@ public final class MainActivity extends Activity {
         // stretched LivePatch card used to put its note below the fold.
         LinearLayout maintenance = new LinearLayout(this);
         maintenance.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout patch = sectionCard(maintenance, "LivePatch");
+        LinearLayout patch = sectionCard(maintenance, "LivePatch", false, MOD);
         diagnosticBuild = text(t("빌드 확인 중", "Checking build"), 12);
         diagnosticBuild.setTextColor(DanpungColors.LINK);
         diagnosticBuild.setPadding(dp(2), dp(5), dp(2), dp(5));
@@ -1609,6 +1643,15 @@ public final class MainActivity extends Activity {
         List<Button> lpBtns = Arrays.asList(livepatchSafeButton, livepatchRepairButton);
         jobActions.addAll(lpBtns);
         patch.addView(adaptiveButtons(lpBtns, veryCompactLayout ? 1 : 2, compactLayout ? 34 : 36));
+        Button serviceGuide = plainButton(t("다른 패키지 정비 안내", "Other packages"), new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                titledDialog(t("JMK Wi-Fi 설치 · HMG-API 제거", "JMK Wi-Fi install · HMG-API removal"))
+                        .setMessage(maintenanceGuide())
+                        .setPositiveButton(t("닫기", "Close"), null).show();
+            }
+        });
+        markChange(serviceGuide, NEW, null);
+        patch.addView(serviceGuide, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(3), 0, 0));
         note(patch, t("업데이트는 정보에서, 제거는 NEMESIS Manager에서 진행 (화면 미출력 시 복구 불가)", "Update under About. Remove in NEMESIS Manager. A blank display prevents in-app recovery."));
 
         twoColumnRow(page, checks, 58, maintenance, 42);
@@ -1637,7 +1680,7 @@ public final class MainActivity extends Activity {
                 button(t("중단·지우기", "Stop and clear"), confirm(t("이번 측정을 중단하고 결과를 지울까요?",
                         "Stop and clear this measurement?"), "memory clear"))), veryCompactLayout ? 2 : 3, compactLayout ? 32 : 35));
 
-        patternGroup = developerCard(page, t("계기판 패턴 시험", "Cluster test"));
+        patternGroup = sectionCard(page, t("계기판 패턴 시험", "Cluster test"), true, MOD);
         patternGroup.setVisibility(View.GONE);
         note(patternGroup, t("P단·폰 미연결 시 동작 · 계기판을 촬영하며 누르세요 (결과는 USB 저장에 포함).", "Park in P and disconnect phones. Film the cluster while testing. Results are included in USB logs."));
         List<Button> testControls = new ArrayList<Button>(2);
@@ -1747,6 +1790,28 @@ public final class MainActivity extends Activity {
         showWifiGuide(false);
     }
 
+    private String maintenanceGuide() {
+        String current = statusValid ? status.maintenanceText()
+                : t("적용 상태 미확인 · 진단을 다시 확인하세요.", "Patch status unavailable. Check Diagnostics again.");
+        return current + "\n\n" + t(
+                "JMK Wi-Fi로 이미 무선 연결이 되면 다시 설치할 필요가 없습니다. 처음 설치할 때는 단풍보다 먼저 설치하세요.\n\n"
+                + "단풍을 제거한 상태에서 HMG-API 제거가 남았다면, 단풍을 다시 설치하기 전에 공식 제거와 재부팅을 마치세요.\n\n"
+                + "단풍 사용 중에는 NEMESIS가 라이브러리와 권한 폴더를 읽기 전용으로 보호할 수 있습니다. 정비가 필요할 때만 다음 순서로 진행하세요.\n\n"
+                + "1. P단에 정차하고 로그와 설정을 USB에 백업하세요.\n"
+                + "2. 진단 → 안전 모드 전환 (순정 부팅) 후 재부팅하세요. 모든 LivePatch 패키지가 정지합니다.\n"
+                + "3. 진단에서 ‘패치 해제 확인’이 보일 때만 공식 설치기나 제거기로 한 건씩 진행하세요. 미확인 상태이거나 작업이 실패하면 중단하세요.\n"
+                + "4. 완료 후 진단 → 안전 모드 해제 (단풍 복귀) → 재부팅 → 무결성 순서로 확인하세요.\n\n"
+                + "시스템 폴더를 강제로 변경하거나 백업과 복구 기록을 지우지 마세요.",
+                "If wireless projection already works with JMK Wi-Fi, keep the driver. For a new setup, install it before Danpung.\n\n"
+                + "If Danpung is already removed and HMG-API removal is pending, finish the official uninstall and restart before reinstalling Danpung.\n\n"
+                + "NEMESIS may protect the library and permissions folders as read-only. Only when maintenance is needed, follow these steps.\n\n"
+                + "1. Park in P and back up logs and settings to USB.\n"
+                + "2. Open Diagnostics → Safe mode (stock boot) and restart. This pauses every LivePatch package.\n"
+                + "3. Wait for ‘Patches inactive’ in Diagnostics. Use one official installer or uninstaller at a time. Stop on failure or if the status is uncertain.\n"
+                + "4. When finished, go to Diagnostics → Leave Safe mode, restart and check integrity.\n\n"
+                + "Do not force system changes or delete backups or recovery records.");
+    }
+
     private void showWifiGuide(boolean manual) {
         dismissWifiNotice();
         manualWifiGuide = manual;
@@ -1769,6 +1834,7 @@ public final class MainActivity extends Activity {
                 "Without built-in Wi-Fi, use a USB adapter and a WLAN driver. Scan while parked for JMK Wi-Fi Driver (jmk-wifi)."), veryCompactLayout ? 12 : 14));
         if (missing) instructions.addView(text(t("이미 설치했다면 동글을 연결한 뒤 다시 확인하세요.",
                 "Already installed? Connect the adapter and check again."), 12));
+        instructions.addView(text(maintenanceGuide(), veryCompactLayout ? 11 : 12));
         body.addView(instructions, new LinearLayout.LayoutParams(0, -2, 1));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(body);
@@ -1849,7 +1915,7 @@ public final class MainActivity extends Activity {
                 ? t("화면 배율, 내비 안내음과 공조 버튼 배치", "Display scale, navigation audio and climate layout")
                 : t("화면 배율과 내비 안내음", "Display scale and navigation audio"));
         float d = density();
-        LinearLayout climate = createSectionCard(t("연결 상태", "Connection status"));
+        LinearLayout climate = createSectionCard(t("연결 상태", "Connection status"), false, MOD);
         cpModeLine = text(t("CarPlay 모드 확인 중", "Checking CarPlay mode"), compactLayout ? 12 : 13);
         climate.addView(cpModeLine, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(4), 0, dp(2)));
 
@@ -1919,12 +1985,12 @@ public final class MainActivity extends Activity {
         displayLayout.addView(choiceRow("cp_scale", UiText.labels(CP_SCALE_LABELS), CP_SCALE_VALUES, veryCompactLayout ? 3 : 5),
                 margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(2)));
         note(displayLayout, t("기본 표준 100% · 낮출수록 지도·정보 영역이 넓어지며 다음 무선 CarPlay 연결부터 반영", "Default is 100%. Smaller values show more of the map and other content. Reconnect to apply."));
-        LinearLayout audio = createSectionCard(t("내비 안내음", "Navigation audio"));
-        cpNavDbLine = cpStatusTile(t("내비 안내음 볼륨 감쇄: 확인 중", "Guidance volume · Checking"));
+        LinearLayout audio = createSectionCard(t("내비 안내음", "Navigation audio"), false, MOD);
+        cpNavDbLine = cpStatusTile(t("안내음 상한 확인 중", "Guidance volume · Checking"));
         audio.addView(cpNavDbLine, margins(new LinearLayout.LayoutParams(-1, -2), 0, dp(1), 0, dp(3)));
         audio.addView(choiceRow("cp_nav_db", CP_NAV_DB_LABELS, CP_NAV_DB_VALUES, veryCompactLayout ? 3 : 5),
                 margins(new LinearLayout.LayoutParams(-1, -2), 0, 0, 0, dp(2)));
-        note(audio, t("기본값은 0 dB입니다. 안내음을 줄이려면 -3 dB에서 -12 dB 사이의 값을 선택하세요.", "Default is 0 dB. Choose −3 to −12 dB to lower guidance volume."));
+        note(audio, t("여기에서 안내음 상한을 저장합니다. 무선 전체 화면에서 CarPlay 차량 앱의 안내 음량을 더 줄일 수 있습니다. 최저는 -12 dB입니다. 마지막 안내 음량은 이 차량에 저장되며 재연결·재시동 후에도 상한 안에서 유지됩니다.", "Save the guidance limit here. In full-screen wireless CarPlay, the Vehicle app can reduce guidance to −12 dB. The last level is shared by phones in this vehicle and restored within this limit after reconnecting or restarting."));
         twoColumnRow(page, displayLayout, 56, audio, 44);
 
         LinearLayout dock = createSectionCard(t("S0·S1 독 · 상태바 위치", "S0/S1 dock and status bar"), true);
@@ -1995,11 +2061,11 @@ public final class MainActivity extends Activity {
 
     private static String formatCpNavDbLine(StatusModel s) {
         String v = s.get("cp_nav_db", "");
-        if ("0".equals(v)) return t("내비 안내음 볼륨 감쇄: 보정 없음 0 dB (기본)", "Guidance volume unchanged · 0 dB (default)");
+        if ("0".equals(v)) return t("안내음 상한 0 dB (기본)", "Guidance limit · 0 dB (default)");
         if ("3".equals(v) || "6".equals(v) || "9".equals(v) || "12".equals(v)) {
-            return t("내비 안내음 볼륨 감쇄: -", "Guidance volume −") + v + t(" dB 감쇄", " dB");
+            return t("안내음 상한 -", "Guidance limit −") + v + t(" dB", " dB");
         }
-        return t("내비 안내음 볼륨 감쇄: ?", "Guidance volume unknown");
+        return t("안내음 상한 확인 불가", "Guidance limit unknown");
     }
 
     private void renderCpExtraSettings(float d) {
@@ -2102,6 +2168,12 @@ public final class MainActivity extends Activity {
         connAudio.addView(bufRow, new LinearLayout.LayoutParams(-1, -2));
         note(connAudio, t("무선 음끊김 시 [크게] 선택 (곡 전환 반응 소폭 지연 · 다음 연결 적용)", "Choose Large for wireless audio dropouts. Track changes may take longer. Reconnect to apply."));
 
+        String sync = t("주차 중 영상 싱크", "Parked video sync");
+        TextView title = text(sync, compactLayout ? 12 : 13);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        markChange(title, NEW, null);
+        connAudio.addView(title);
+        note(connAudio, WhatsNew.videoSyncNote());
         LinearLayout display = createSectionCard(t("전체 화면 밀도", "Full-screen density"));
         aaDpiLine = text(t("Android Auto 화면 밀도(DPI): 확인 중", "AA density · Checking"), compactLayout ? 12 : 13);
         aaDpiLine.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2122,7 +2194,7 @@ public final class MainActivity extends Activity {
         note(display, t("낮출수록 더 많은 항목이 보입니다. 기본 216, 캐스퍼 권장 160.", "Lower DPI shows more items. Default 216, recommended 160 for Casper."));
 
         twoColumnRow(page, connAudio, 52, display, 48);
-        LinearLayout lanes = sectionCard(page, t("계기판·HUD 차선 안내", "Cluster and HUD lanes"));
+        LinearLayout lanes = sectionCard(page, t("계기판·HUD 차선 안내", "Cluster and HUD lanes"), false, MOD);
         lanes.addView(choiceRow("aa_stock_lanes", new String[]{t("끔", "Off"), t("순정 차선", "Factory lanes"),
                 t("추천 추정", "Estimate lanes")}, new String[]{"off", "on", "estimate"}, 3));
         laneDiagram = new GuidanceDiagram(this);
@@ -2132,13 +2204,13 @@ public final class MainActivity extends Activity {
         laneCaption.setPadding(dp(3), dp(5), dp(3), dp(3));
         lanes.addView(laneCaption);
         refreshLaneExample(previewStatus());
-        LinearLayout circles = sectionCard(page, t("회전교차로 진행 방향", "Roundabout direction"));
+        LinearLayout circles = sectionCard(page, t("회전교차로 진행 방향", "Roundabout direction"), false, MOD);
         circles.addView(choiceRow("aa_roundabout", new String[]{t("자동", "Auto"), t("반시계", "Counterclockwise"),
                 t("시계", "Clockwise")}, new String[]{"auto", "ccw", "cw"}, 3));
         note(circles, t("자동은 현재 AA 안내 방향을 따릅니다. 방향이 없으면 차량 지역 설정을 사용합니다.",
                 "Auto uses the current AA maneuver. If direction is missing, the vehicle region sets the default."));
 
-        LinearLayout climate = sectionCard(page, t("공조 상태", "Climate status"));
+        LinearLayout climate = sectionCard(page, t("공조 상태", "Climate status"), false, MOD);
         LinearLayout climateLeft = new LinearLayout(this);
         climateLeft.setOrientation(LinearLayout.VERTICAL);
         aaClimateLine = text(t("공조 채널 상태: 확인 중", "Climate channel · Checking"), compactLayout ? 11 : 12);
@@ -2354,7 +2426,7 @@ public final class MainActivity extends Activity {
 
     /** Collapsible AA Climate Layout Builder & Vehicle-Aspect Live Preview inside autoPage. */
     private void buildClimateLayoutSection(LinearLayout page) {
-        LinearLayout card = sectionCard(page, t("공조 레일 · 상태 및 편집", "Climate rails"));
+        LinearLayout card = sectionCard(page, t("공조 레일 · 상태 및 편집", "Climate rails"), false, MOD);
         LinearLayout stateStrip = subtleBox();
         ccStateDraftLine = text("", 12);
         ccStateDraftLine.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2595,7 +2667,7 @@ public final class MainActivity extends Activity {
             @Override public void onClick(View view) {
                 if (!climateLayoutInteractive(!controlsLocked)) return;
                 ccPinned.clear();
-                draftLayout = ClimateLayoutSpec.parseOrDefault(lastAppliedCcLayout);
+                draftLayout = ClimateLayoutSpec.parseOrDefault(lastAppliedCcLayout).forEditor();
                 draftDirty = false;
                 renderClimateLayoutEditor();
                 refreshAutoTabNote();
@@ -2663,14 +2735,17 @@ public final class MainActivity extends Activity {
     }
 
     private LinearLayout createSectionCard(String title, boolean developer) {
+        return createSectionCard(title, developer, 0);
+    }
+
+    private LinearLayout createSectionCard(String title, boolean developer, int change) {
         LinearLayout card = editorCard();
         TextView sectionTitle = text(title, compactLayout ? 13 : 14);
         sectionTitle.setTypeface(Typeface.DEFAULT_BOLD);
         sectionTitle.setTextColor(DanpungColors.TEXT);
         GradientDrawable accent = shape(DanpungColors.AMBER, dp(2));
         accent.setSize(dp(3), dp(13));
-        sectionTitle.setCompoundDrawablesWithIntrinsicBounds(accent, null, null, null);
-        sectionTitle.setCompoundDrawablePadding(dp(6));
+        markChange(sectionTitle, change, accent);
         sectionTitle.setPadding(0, 0, 0, dp(3));
         card.addView(developer ? developerRow(sectionTitle) : sectionTitle);
         return card;
@@ -2685,7 +2760,11 @@ public final class MainActivity extends Activity {
     }
 
     private LinearLayout sectionCard(LinearLayout page, String title, boolean developer) {
-        LinearLayout card = createSectionCard(title, developer);
+        return sectionCard(page, title, developer, 0);
+    }
+
+    private LinearLayout sectionCard(LinearLayout page, String title, boolean developer, int change) {
+        LinearLayout card = createSectionCard(title, developer, change);
         page.addView(card, margins(new LinearLayout.LayoutParams(-1, -2), dp(2), dp(3), dp(2), dp(3)));
         return card;
     }
@@ -2923,7 +3002,7 @@ public final class MainActivity extends Activity {
         ccPinned.clear();
         ccPreviewDpiOverride = 0;
         lastAppliedCcLayout = selectedCcLayout();
-        draftLayout = ClimateLayoutSpec.parseOrDefault(lastAppliedCcLayout);
+        draftLayout = ClimateLayoutSpec.parseOrDefault(lastAppliedCcLayout).forEditor();
         renderClimateLayoutEditor();
     }
 
@@ -3009,7 +3088,7 @@ public final class MainActivity extends Activity {
     }
 
     private void useClimateDraft(ClimateLayoutSpec next) {
-        draftLayout = next;
+        draftLayout = next.forEditor();
         updateDraftDirty();
         renderClimateLayoutEditor();
     }
@@ -3088,7 +3167,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateDraftDirty() {
-        draftDirty = !draftLayout.toWireSpec().equals(lastAppliedCcLayout);
+        draftDirty = !draftLayout.toWireSpec().equals(ClimateLayoutSpec.parseOrDefault(lastAppliedCcLayout).forEditor().toWireSpec());
         refreshAutoTabNote();
     }
 
@@ -3189,6 +3268,11 @@ public final class MainActivity extends Activity {
                     .append("dp (").append(rightM.visibleCount).append("/").append(rightM.drawnCount()).append(")")
                     .append(rightM.expandPill ? t(" · 더보기 예상", " · May overflow") : t(" · 공간 충분", " · Fits"));
         }
+        if ((draftLayout.contains("HEAT_DRV") && draftLayout.contains("VENT_DRV"))
+                || (draftLayout.contains("HEAT_PASS") && draftLayout.contains("VENT_PASS"))) {
+            meter.append(t("\nAA 시트 순서 고정 · 운전석 열선→통풍 · 조수석 통풍→열선",
+                    "\nAA seat order · Driver heat then cool · Passenger cool then heat"));
+        }
         int meterColor = leftOverflow ? DanpungColors.CRIMSON
                 : overflow ? DanpungColors.AMBER : DanpungColors.EMERALD;
         ccMeterLine.setText(meter.toString());
@@ -3274,6 +3358,10 @@ public final class MainActivity extends Activity {
             labels.addView(main);
             String subText = item.dp == 0 ? t("레일 미표시 · 상태 연동", "Hidden · Synced")
                     : item.dp + t("dp · 누적 ", "dp · Total ") + item.cumulativeDp + "dp" + (item.fits ? "" : t(" (초과)", " (over)"));
+            final String mate = ClimateLayoutSpec.partner(item.id);
+            if (mate != null && draftLayout.contains(mate)) {
+                subText = t("AA 묶음 · 함께 이동", "AA pair · Move together") + (item.fits ? "" : t(" (초과)", " (over)"));
+            }
             TextView sub = text(subText, 10);
             sub.setSingleLine(true);
             sub.setEllipsize(TextUtils.TruncateAt.END);
@@ -3289,13 +3377,18 @@ public final class MainActivity extends Activity {
             labels.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View view) {
                     if (!climateLayoutInteractive(!controlsLocked)) return;
-                    if (!ccPinned.remove(widget)) ccPinned.add(widget);
+                    if (ccPinned.remove(widget)) {
+                        ccPinned.remove(mate);
+                    } else {
+                        ccPinned.add(widget);
+                        if (mate != null && draftLayout.contains(mate)) ccPinned.add(mate);
+                    }
                     renderClimateLayoutEditor();
                 }
             });
             row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
 
-            row.addView(miniIconAction(DanpungIcons.ICON_ARROW_UP, t("위로 이동", "Move up"), i > 0, ccOk, false, new View.OnClickListener() {
+            row.addView(miniIconAction(DanpungIcons.ICON_ARROW_UP, t("위로 이동", "Move up"), draftLayout.canMove(driverLeft, idx, true), ccOk, false, new View.OnClickListener() {
                 @Override public void onClick(View view) {
                     if (!climateLayoutInteractive(!controlsLocked)) return;
                     if (draftLayout.moveUp(driverLeft, idx)) {
@@ -3304,7 +3397,7 @@ public final class MainActivity extends Activity {
                     }
                 }
             }));
-            row.addView(miniIconAction(DanpungIcons.ICON_ARROW_DOWN, t("아래로 이동", "Move down"), i < total - 1, ccOk, false, new View.OnClickListener() {
+            row.addView(miniIconAction(DanpungIcons.ICON_ARROW_DOWN, t("아래로 이동", "Move down"), draftLayout.canMove(driverLeft, idx, false), ccOk, false, new View.OnClickListener() {
                 @Override public void onClick(View view) {
                     if (!climateLayoutInteractive(!controlsLocked)) return;
                     if (draftLayout.moveDown(driverLeft, idx)) {
@@ -3326,6 +3419,7 @@ public final class MainActivity extends Activity {
                 @Override public void onClick(View view) {
                     if (!climateLayoutInteractive(!controlsLocked)) return;
                     if (draftLayout.remove(driverLeft, idx)) {
+                        ccPinned.remove(widget);
                         updateDraftDirty();
                         renderClimateLayoutEditor();
                     }
@@ -3339,6 +3433,7 @@ public final class MainActivity extends Activity {
         if (!draftLayout.replaceOnRail(left, id)) return;
         String[] replaced = ClimateLayoutSpec.conflicts(id);
         if (replaced != null) for (String item : replaced) ccPinned.remove(item);
+        if (ccPinned.contains(ClimateLayoutSpec.partner(id))) ccPinned.add(id);
         updateDraftDirty();
         renderClimateLayoutEditor();
     }
@@ -3383,13 +3478,13 @@ public final class MainActivity extends Activity {
             labels.addView(sub);
             row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
 
-            row.addView(miniAction(t("+좌", "+L"), canAdd, ccOk, false, new View.OnClickListener() {
+            row.addView(miniAction(t("+좌", "+L"), canAdd && draftLayout.canJoin(true, info.id), ccOk, false, new View.OnClickListener() {
                 @Override public void onClick(View view) {
                     if (!climateLayoutInteractive(!controlsLocked)) return;
                     addClimateControl(true, info.id);
                 }
             }));
-            row.addView(miniAction(t("+우", "+R"), canAdd, ccOk, false, new View.OnClickListener() {
+            row.addView(miniAction(t("+우", "+R"), canAdd && draftLayout.canJoin(false, info.id), ccOk, false, new View.OnClickListener() {
                 @Override public void onClick(View view) {
                     if (!climateLayoutInteractive(!controlsLocked)) return;
                     addClimateControl(false, info.id);
@@ -3560,63 +3655,358 @@ public final class MainActivity extends Activity {
         developer.addView(releaseSwitch, weighted(btnH, true));
     }
 
-    /** Live during any call, on the marks' bridge: a press keeps its time, and DCore ctl takes no lock for it. */
     private void scenarioPage(LinearLayout page) {
-        pageTitle(page, UiText.label(TABS[SCENARIO_TAB]), t("개발판 전용 · 시험지 순서대로 AA·CarPlay 전환 기록", "Developer tests for switching between AA and CarPlay"));
-        LinearLayout scenario = developerCard(page, t("시나리오 기록", "Test recording"));
-        scenarioLine = text(t("시나리오 확인 중", "Checking scenario"), compactLayout ? 14 : 15);
-        scenarioLine.setTypeface(Typeface.DEFAULT_BOLD);
-        scenarioLine.setPadding(0, dp(2), 0, dp(1));
-        scenario.addView(scenarioLine);
-        scenarioDetail = text("", compactLayout ? 12 : 13);
-        scenarioDetail.setTextColor(DanpungColors.TEXT_SOFT);
-        scenario.addView(scenarioDetail);
-        List<Button> controls = new ArrayList<Button>(4);
-        scenarioStartButton = plainButton(t("시작", "Start"), new View.OnClickListener() {
-            @Override public void onClick(View view) { scenarioStart(); }
+        pageTitle(page, UiText.label(TABS[SCENARIO_TAB]), t("개발용 · 정차 후 P단에서 시험하세요.", "Developer tests · Park before testing."));
+        LinearLayout input = sectionCard(page, t("지도 키 시험 · AA / 무선 CP", "Map key tests · AA / Wireless CP"), true, NEW);
+        labMode = plainButton("", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (!labReady()) return;
+                final int epoch = labEpoch;
+                labDialog = titledDialog(t("노브 동작 시험 목록", "Rotary control tests")).setItems(Scenarios.modes(labHasEv),
+                        new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int i) { if (epoch == labEpoch) experiment("mode " + Scenarios.modeAt(labHasEv, i)); }
+                }).show();
+            }
         });
-        controls.add(scenarioStartButton);
-        controls.add(plainButton(t("성공", "Pass"), new View.OnClickListener() {
-            @Override public void onClick(View view) { scenarioEnd(1); }
-        }));
-        controls.add(plainButton(t("실패", "Fail"), new View.OnClickListener() {
-            @Override public void onClick(View view) { scenarioEnd(2); }
-        }));
-        controls.add(plainButton(t("다음", "Next"), new View.OnClickListener() {
-            @Override public void onClick(View view) { scenarioNext(); }
-        }));
-        scenario.addView(adaptiveButtons(controls, veryCompactLayout ? 2 : 4, compactLayout ? 36 : 38));
-        note(scenario, t("조작 전 [시작], 종료 후 [성공]/[실패]를 누르면 다음 번호로 넘어갑니다.", "Tap Start before each test. Tap Pass or Fail to advance."));
-        LinearLayout pairRow = null;
-        for (int i = 0; i < scenarioRows.length; i++) {
-            final int number = i + 1;
-            scenarioRows[i] = plainButton(number + ". " + Scenarios.title(number), new View.OnClickListener() {
-                @Override public void onClick(View view) {
-                    scenarioChosen = number;
-                    renderScenario();
+        labMode.setContentDescription(t("지도 조작 기능 선택", "Choose map control mode"));
+        input.addView(labMode, new LinearLayout.LayoutParams(-1, dp(44)));
+        labHint = text(Scenarios.modeHint(0), 14);
+        input.addView(labHint);
+        labKey = text("", 14);
+        input.addView(labKey);
+        labButtons(input, new String[]{t("입력 확인", "Read input"), t("시험 끄기", "End test")}, new String[]{"inspect","mode 0"});
+        note(input, t("시험 중에는 선택한 동작을 우선합니다. 시험을 끄면 공통 설정으로 돌아갑니다. ‘미동작’은 r6 실차 시험에서 의도한 동작을 확인하지 못한 항목입니다.",
+                "A selected test takes priority. End the test to use General settings. Inactive means the r6 vehicle test did not show the expected action."));
+        note(input, t("무선 CP는 항목을 선택한 뒤 다시 연결하세요. 지도 확대·축소는 무선 CP 전용입니다.",
+                "Select a wireless CP test and reconnect. Map zoom is for wireless CP only."));
+
+        labDensityCard = sectionCard(page, t("소형 화면 · AA 대시보드", "Compact screen · AA dashboard"), true, NEW);
+        labDensity = labAction("", "aa240");
+        labDensityCard.addView(labDensity, new LinearLayout.LayoutParams(-1, dp(44)));
+        note(labDensityCard, t("공통 공조를 켜고 AA를 다시 연결하세요. 1920×1080 영상에 240 DPI를 그대로 요청합니다. 분할 구성은 휴대전화가 결정하며 다음 부팅에 꺼집니다.",
+                "Enable projection climate and reconnect AA. Request 1920×1080 at 240 DPI. Your phone controls the layout. Resets on reboot."));
+        labDensityCard.setVisibility(View.GONE);
+
+        LinearLayout radio = sectionCard(page,t("AA 순정 라디오", "Factory radio in AA"), true, NEW);
+        labRadio = labAction("", "radio");
+        radio.addView(labRadio, new LinearLayout.LayoutParams(-1, dp(42)));
+        note(radio, t("기본 꺼짐 · 순정 FM 또는 AM을 재생한 뒤 AA를 다시 연결하세요. 정차·P단에서 AA의 이전·다음 요청을 주파수 탐색 또는 프리셋 이동에 사용합니다.",
+                "Off by default. Start FM or AM on the car and reconnect AA. While parked in P, AA previous/next requests can seek stations or step through presets."));
+        note(radio,t("휴대전화와 차량에 따라 항목이 없거나 응답하지 않을 수 있습니다. 오디오 소스 전환, 전체 음소거, 프리셋 저장은 하지 않습니다.",
+                "Availability depends on your phone and car. This does not switch the audio source, mute the car or save presets."));
+        LinearLayout hud = sectionCard(page, t("HUD 갈림길", "HUD forks"), true, NEW);
+        labFork = labAction("", "hudfork");
+        hud.addView(labFork, new LinearLayout.LayoutParams(-1, dp(44)));
+        note(hud, t("연결 전에 선택하세요. 현재 갈림길만 완만한 좌우 화살표로 표시합니다. 다음 부팅에 꺼집니다.",
+                "Choose before connecting. Only the current fork uses a slight arrow. Resets on reboot."));
+
+        LinearLayout dest = sectionCard(page, t("충전소와 목적지", "Charging station and destination"), true, NEW);
+        note(dest, t("충전소 선택은 90초 안에 한 번 눌러 가장 가까운 한 곳을 조회합니다.",
+                "In station mode, press once within 90 s for the nearest station."));
+        labStation = text(t("조회하거나 입력 확인으로 임시 저장을 불러오세요.", "Search or tap Read input to refresh the saved selection."), 15);
+        dest.addView(labStation);
+        labButtons(dest, new String[]{t("조회·임시 저장", "Find and save"), t("저장 지우기", "Clear")},
+                new String[]{"lookup","clear"});
+        note(dest, t("직접 고르려면 순정 검색에서 목적지 안내를 시작한 뒤 돌아와서 불러오세요. 실제 충전소인지 확인하세요.",
+                "To use a selected stop, start guidance in stock navigation, return here and load the destination. Verify the place."));
+        labButtons(dest, new String[]{t("순정 검색", "Stock search"), t("순정 목적지 불러오기", "Load stock destination")},
+                new String[]{"search","route"});
+        labAa = labAction("", "aaev");
+        dest.addView(labAa, new LinearLayout.LayoutParams(-1, dp(42)));
+        note(dest, t("개발 모드로 AA를 연결하면 전송 준비를 시작합니다. 전송은 기본 꺼짐입니다. 장소는 2분 또는 전송 시도까지 보관합니다.",
+                "Connect AA in developer mode. Sending is off by default. A place expires in 2 min or after a send attempt."));
+        labButtons(dest, new String[]{t("10초 뒤 AA", "AA in 10 s"), t("10초 뒤 무선 CP", "Wireless CP in 10 s"), t("예약 취소", "Cancel")},
+                new String[]{"aa","cp","cancel"});
+        labDelivery = text("", 14);
+        dest.addView(labDelivery);
+        labEnergyCard = sectionCard(page, t("AA 배터리 정보 공유", "Share battery data with AA"), true, NEW);
+        labEnergy = labAction("", "energy");
+        labEnergyCard.addView(labEnergy, new LinearLayout.LayoutParams(-1, dp(42)));
+        note(labEnergyCard, t("기본 꺼짐 · 켠 뒤 AA를 다시 연결하세요. 센서 연결 시 잔량과 확인된 주행가능거리·용량·잔여 전력량을 한 번 보내고, 이후에는 폰이 요청한 항목을 갱신합니다. 재시작이나 개발 모드 해제 시 꺼집니다.",
+                "Off by default. Reconnect AA to send charge and available range, capacity and remaining energy once. Updates require a phone request. Rebooting or leaving developer mode turns sharing off."));
+        note(labEnergyCard, t("경로 예측 지원은 지도 앱에 따라 다릅니다. 목적지 전송이나 프리컨디셔닝을 실행하지 않습니다.",
+                "Route predictions depend on the map app. This does not send a destination or start conditioning."));
+        LinearLayout ev = sectionCard(page, t("배터리 프리컨디셔닝", "Battery preconditioning"), true, NEW);
+        labStatus = text(t("현재 상태를 눌러 차량 표시를 확인하세요. — 는 미확인입니다.", "Read vehicle status. — means unknown."), 14);
+        ev.addView(labStatus);
+        labButtons(ev, new String[]{t("현재 상태", "Status"), t("순정 EV 화면", "Stock EV"), t("연동 시험", "Test route")},
+                new String[]{"status","settings","test"});
+        note(ev, t("순정 EV 설정을 확인하고 급속 충전소를 순정 경로에 지정합니다. 차량이 작동 여부를 결정합니다. 폰으로 이름만 보내면 작동하지 않습니다.",
+                "Check EV settings and select a DC charger in stock navigation. The vehicle decides whether to condition. Sending a name alone is insufficient."));
+        labNote = text("", 14);
+        ev.addView(labNote);
+        labDestCard = dest;
+        labEvCard = ev;
+        showLabEv(false);
+    }
+
+    private void showLabEv(boolean enabled) {
+        if (labHasEv != enabled) {
+            labEpoch++;
+            if (labDialog != null) labDialog.dismiss();
+            labDialog = null;
+            resetLab();
+            clearResultForTab(SCENARIO_TAB);
+        }
+        labHasEv = enabled;
+        if (labDestCard == null) return;
+        labDestCard.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        labEvCard.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        labEnergyCard.setVisibility(enabled ? View.VISIBLE : View.GONE);
+    }
+
+    private String[] radioModes() {
+        return new String[]{t("끔","Off"),t("주파수 탐색","Seek stations"),t("프리셋 이동","Step through presets")};
+    }
+    private boolean labAllows(String cmd) {
+        if ("radio".equals(cmd) || cmd.startsWith("radio ")) return labReady() &&
+                ("radio".equals(cmd) || Bridge.allowedAction("lab " + cmd));
+        if ("aa240".equals(cmd) || "aa240 1".equals(cmd) || "aa240 0".equals(cmd))
+            return labReady() && displayProfile.mode == ClimateLayoutSpec.DisplayProfile.MODE_COMPACT_HERO;
+        return labReady() && (labHasEv || "hudfork".equals(cmd)
+                || "hudfork 1".equals(cmd) || "hudfork 0".equals(cmd) || "inspect".equals(cmd)
+                || (cmd.startsWith("mode ") && Bridge.allowedAction("lab " + cmd)));
+    }
+
+    private boolean labReady() {
+        return alive() && visible && statusValid && status.on("dev_mode") && shownPage == SCENARIO_TAB;
+    }
+
+    private void labButtons(LinearLayout parent, String[] labels, String[] commands) {
+        List<Button> row = new ArrayList<Button>();
+        for (int i = 0; i < labels.length; i++) row.add(labAction(labels[i], commands[i]));
+        parent.addView(adaptiveButtons(row, veryCompactLayout ? 2 : labels.length, 42));
+    }
+
+    private Button labAction(String label, final String cmd) {
+        return plainButton(label, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (!labAllows(cmd)) return;
+                final int epoch = labEpoch;
+                final String action;
+                String question;
+                if ("aa240".equals(cmd)) {
+                    experiment(literalDpi ? "aa240 0" : "aa240 1");
+                    return;
+                }
+                if ("radio".equals(cmd)) {
+                    labDialog=titledDialog(t("AA 라디오 시험", "AA radio test")).setItems(radioModes(),
+                            new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface d, int i) {
+                                    if (epoch == labEpoch) experiment("radio " + i);
+                                }
+                            }).show();
+                    return;
+                }
+                if ("hudfork".equals(cmd)) {
+                    experiment(simpleFork ? "hudfork 0" : "hudfork 1");
+                    return;
+                }
+                if ("aa".equals(cmd) && !aaDestination) {
+                    action = "aaev 1";
+                    question = t("AA 목적지 전송을 켤까요? 지금은 전송하지 않습니다. 켠 뒤 장소를 확인하고 다시 누르세요.",
+                            "Enable AA destinations? Nothing will be sent now. Check the place, then press again.");
+                } else if ("aa".equals(cmd) || "cp".equals(cmd)) {
+                    if (labToken.isEmpty()) {
+                        showResult(t("충전소를 조회하거나 순정 목적지를 불러오세요.", "Find a station or load the destination first."), true);
+                        return;
+                    }
+                    if ("cp".equals(cmd)) {
+                        chooseMap(epoch, labPlace, labToken);
+                        return;
+                    }
+                    action = "send aa " + labToken;
+                    question = labPlace + "\n" + t("10초 뒤 AA에 장소를 보낼까요? AA로 돌아가 검색 결과와 기존 경로를 확인하세요.",
+                            "Send this place to AA in 10 s? Return to AA to check the result and current route.");
+                } else if ("test".equals(cmd)) {
+                    action = cmd;
+                    question = t("순정 충전소 검색을 열까요? 급속 충전소를 목적지로 직접 선택하면 기존 경로가 바뀔 수 있습니다.",
+                            "Open stock search? Choosing a DC charger may replace the existing route.");
+                } else if ("energy".equals(cmd)) {
+                    if (shareEnergy) { experiment("energy 0"); return; }
+                    action = "energy 1";
+                    question = t("다음 AA 센서 연결 시 배터리 정보를 한 번 보내고, 이후 휴대전화가 요청한 항목을 공유할까요?",
+                            "Send battery data once when AA sensors connect and share subsequent updates when requested by the phone?");
+                } else if ("aaev".equals(cmd)) {
+                    action = aaDestination ? "aaev 0" : "aaev 1";
+                    question = t("AA 목적지 전송 설정을 바꿀까요? 대기 중인 AA 전송은 취소됩니다.", "Change AA delivery and cancel pending AA requests?");
+                } else { experiment(cmd); return; }
+                confirmLab(epoch, action, question);
+            }
+        });
+    }
+
+    private void chooseMap(final int epoch, final String place, final String token) {
+        final String[] labels = {t("Apple 지도 · 경로", "Apple Maps · Directions"),
+                t("네이버 지도 · 검색 (시험)", "NAVER Map · Search (test)"),
+                t("카카오맵 · 검색 (시험)", "KakaoMap · Search (test)"),
+                t("Google 지도 · 경로 (시험)", "Google Maps · Directions (test)")};
+        final String[] targets = {"cp", "naver", "kakao", "google"};
+        labDialog = titledDialog(t("무선 CarPlay 지도 선택", "Wireless CarPlay map")).setItems(labels,
+                new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int i) {
+                if (epoch != labEpoch || !labAllows("cp") || i < 0 || i >= targets.length) return;
+                if (!token.equals(labToken)) { showResult(Scenarios.result("expired"), true); return; }
+                String prompt = place + "\n" + labels[i] + "\n" + t(
+                        "10초 뒤 이 앱으로 요청할까요? 무선 CarPlay로 돌아가 장소와 경로를 확인하세요.",
+                        "Send to this app in 10 s? Return to wireless CarPlay to verify the place and route.");
+                prompt += i == 0 ? t(" iOS 18.4 이상용입니다.", " Requires iOS 18.4 or later.")
+                        : t(" 앱을 설치해도 iPhone이 요청을 무시할 수 있습니다.",
+                            " The iPhone may ignore this request even if the app is installed.");
+                confirmLab(epoch, "send " + targets[i] + " " + token, prompt);
+            }
+        }).show();
+    }
+
+    private void confirmLab(final int epoch, final String action, String question) {
+        labDialog = titledDialog(t("시험 확인", "Confirm test")).setMessage(question)
+                .setNegativeButton(t("취소","Cancel"), null)
+                .setPositiveButton(t("실행","Run"), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int i) {
+                        if (epoch != labEpoch || !labAllows(action)) return;
+                        if (action.startsWith("send ") && (labToken.isEmpty() || !action.endsWith(" " + labToken))) {
+                            showResult(Scenarios.result("expired"), true);
+                            return;
+                        }
+                        experiment(action);
+                    }
+                }).show();
+    }
+
+    private void experiment(final String cmd) {
+        if (!labAllows(cmd)) return;
+        final int epoch = labEpoch;
+        final boolean sending = cmd.startsWith("send ");
+        Bridge channel = sending ? deliveryBridge : "mode 4".equals(cmd) ? watchBridge : labBridge;
+        final EvReply receiver;
+        try {
+            boolean route = "route".equals(cmd);
+            receiver = route || "lookup".equals(cmd) || "mode 4".equals(cmd)
+                    ? new EvReply(getApplicationContext(), route) : null;
+        } catch (RuntimeException unavailable) {
+            clearPlace.run();
+            showResult(Scenarios.lookup("unavailable", 13), true);
+            return;
+        }
+        boolean started = false;
+        try {
+            started = channel.run("lab " + cmd + (receiver == null ? "" : " " + receiver.id), new Bridge.Listener() {
+                @Override public void finished(String action, int rc, String output) {
+                    if (receiver != null) receiver.close();
+                    if (!alive()) return;
+                    if (epoch != labEpoch || !labAllows(cmd)) return;
+                    StatusModel response = StatusModel.parse(output);
+                    String result = response.get("ev_result", response.get("lab_result", "failed"));
+                    if ("mode 4".equals(cmd) && rc != 0 && ("cancelled".equals(result) || "failed".equals(result))) {
+                        experiment("inspect");
+                        return;
+                    }
+                    if (!"inspect".equals(cmd)) {
+                        String message = "aaev 1".equals(cmd) && "ok".equals(result)
+                                ? Scenarios.result("aa_enabled") : Scenarios.result(result, labHasEv);
+                        if (labHasEv) labNote.setText(message);
+                        showResult(message, rc != 0 || "blocked".equals(result) || "unavailable".equals(result) || "unsupported".equals(result) || "timeout".equals(result));
+                    }
+                    if ("status".equals(cmd) || "test".equals(cmd))
+                        labStatus.setText(Scenarios.telemetry(response));
+                    if ("inspect".equals(cmd)) {
+                        if (rc == 0) renderLab(response);
+                        else resetLab();
+                    } else {
+                        experiment("inspect");
+                    }
                 }
             });
-            scenarioRows[i].setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
-            scenarioRows[i].setTextSize(compactLayout ? 12.5f : 13f);
-            scenarioRows[i].setSingleLine(true);
-            scenarioRows[i].setEllipsize(TextUtils.TruncateAt.END);
-            scenarioRows[i].setMinHeight(dp(36));
-            scenarioRows[i].setMinimumHeight(dp(36));
-            if (compactLayout) {
-                scenario.addView(scenarioRows[i], weighted(36, true));
-            } else {
-                if (i % 2 == 0) {
-                    pairRow = new LinearLayout(this);
-                    pairRow.setOrientation(LinearLayout.HORIZONTAL);
-                    pairRow.setBaselineAligned(false);
-                    scenario.addView(pairRow, new LinearLayout.LayoutParams(-1, -2));
-                }
-                pairRow.addView(scenarioRows[i], weighted(36));
-            }
+        } finally {
+            if (!started && receiver != null) receiver.close();
         }
-        if (!compactLayout && pairRow != null && scenarioRows.length % 2 == 1) {
-            pairRow.addView(new View(this), weighted(36));
+        if (!started) {
+            if (!"inspect".equals(cmd)) showResult(Scenarios.result("busy"), true);
+            return;
         }
+        if ("mode 4".equals(cmd)) {
+            labMode.setText(Scenarios.modeName(4) + "   ▼");
+            labHint.setText(Scenarios.modeHint(4));
+            clearPlace.run();
+            labKey.setText(t("최대 90초 대기 · 폰 화면으로 돌아가서 키를 누르세요.", "Up to 90 s. Return to the phone screen and press the key."));
+        }
+        if (sending) {
+            labDelivery.setText(Scenarios.result("waiting"));
+            clearPlace.run();
+        }
+        if ("lookup".equals(cmd) || "route".equals(cmd) || "clear".equals(cmd) || "search".equals(cmd)) {
+            labPlace = labToken = "";
+            labStation.setText(t("처리 중…","Working…"));
+        }
+    }
+
+    private final Runnable clearPlace = new Runnable() {
+        @Override public void run() {
+            MAIN.removeCallbacks(this);
+            labPlace = labToken = "";
+            if (labHasEv && labStation != null) labStation.setText(t("조회·입력 확인으로 저장 상태를 확인하세요.", "Check the saved station with Read input."));
+        }
+    };
+
+    private void resetLab() {
+        MAIN.removeCallbacks(clearPlace);
+        labPlace = labToken = "";
+        aaDestination = shareEnergy = false;
+        if (labStation == null) return;
+        literalDpi = false;
+        labDensityCard.setVisibility(View.GONE);
+        simpleFork = false;
+        labFork.setText(t("HUD 단순 화살표 · 꺼짐", "Simple HUD arrows · Off"));
+        labStation.setText("");
+        labAa.setText("");
+        labEnergy.setText("");
+        labRadio.setText(radioModes()[0] + "   ▼");
+        labMode.setText(Scenarios.modeName(0) + "   ▼");
+        labHint.setText(Scenarios.modeHint(0));
+        labStatus.setText("");
+        labKey.setText("");
+        labDelivery.setText("");
+        labNote.setText("");
+    }
+
+    private void renderLabSummary(StatusModel m) {
+        literalDpi = m.on("lab_aa240");
+        labDensityCard.setVisibility(displayProfile.mode == ClimateLayoutSpec.DisplayProfile.MODE_COMPACT_HERO
+                ? View.VISIBLE : View.GONE);
+        labDensity.setText(t("고해상도 240 DPI · ", "High resolution 240 DPI · ") + onOff(literalDpi));
+        int radio = m.number("lab_radio",0);
+        labRadio.setText(radioModes()[radio==1 || radio==2 ? radio : 0] + "   ▼");
+        simpleFork = "1".equals(m.get("lab_hudfork","0"));
+        labFork.setText(simpleFork ? t("HUD 단순 화살표 · 켜짐", "Simple HUD arrows · On")
+                : t("HUD 단순 화살표 · 꺼짐", "Simple HUD arrows · Off"));
+        int mode = m.number("lab_mode", 0);
+        int visibleMode = !labHasEv && mode == 4 ? 0 : mode;
+        labMode.setText(Scenarios.modeName(visibleMode) + "   ▼");
+        labHint.setText(Scenarios.modeHint(visibleMode));
+        if (!labHasEv) {
+            String key = m.get("lab_key","");
+            labKey.setText(Scenarios.event(mode == 4 || key.endsWith(",near") || key.endsWith(",select") ? "" : key));
+            return;
+        }
+        shareEnergy = m.on("lab_energy");
+        labEnergy.setText(t("AA 배터리 공유 · ", "AA battery sharing · ") + onOff(shareEnergy));
+        aaDestination = m.on("lab_aaev");
+        labAa.setText(t("AA 목적지 서비스  ", "AA destinations  ") + onOff(aaDestination));
+        labKey.setText(Scenarios.event(m.get("lab_key","")) + (m.on("lab_wait") ? t("  ·  누름 대기 중","  ·  Waiting") : ""));
+        String delivery = m.get("lab_delivery","");
+        labDelivery.setText(delivery.isEmpty() ? "" : Scenarios.result(delivery));
+    }
+
+    private void renderLab(StatusModel m) {
+        renderLabSummary(m);
+        if (!labHasEv) return;
+        MAIN.removeCallbacks(clearPlace);
+        labPlace = Scenarios.station(m.get("lab_station",""));
+        if (!labPlace.isEmpty()) MAIN.postDelayed(clearPlace, 1000L * Math.max(1,Math.min(120,m.number("lab_ttl",120))));
+        labToken = labPlace.isEmpty() ? "" : m.get("lab_token","");
+        String last = m.get("lab_query","");
+        String empty = last.isEmpty() || "ok".equals(last) ? t("임시 저장된 장소 없음", "No saved place") : Scenarios.lookup(last, m.number("lab_step", 0));
+        labStation.setText(labPlace.isEmpty() ? empty : labPlace);
     }
 
     /** 정보: licence, fork notice and credits from About, plus the build DCore ctl reports and the update. */
@@ -3639,7 +4029,7 @@ public final class MainActivity extends Activity {
                 button(t("업데이트", "Update"), new View.OnClickListener() {
                     @Override public void onClick(View v) { update.press(); }
                 }),
-                button(t("새 기능 다시 보기", "What’s new"), new View.OnClickListener() {
+                button(t("새 기능과 수정 사항", "What’s new and fixed"), new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         if (visible && alive() && !jobActive()) news.show(status, true, viewportHeightDp);
                     }
@@ -3711,69 +4101,6 @@ public final class MainActivity extends Activity {
         unrelated.setTextColor(DanpungColors.TEXT_MUTED);
         unrelated.setPadding(0, dp(2), 0, 0);
         legal.addView(unrelated);
-    }
-
-    /** Whether a run is going is DCore ctl's to say. Nothing is sent from a state it did not give. */
-    private boolean scenarioKnown() {
-        if (!statusValid) showResult(t("상태를 읽지 못했습니다. 기록 탭의 상태 확인을 누르세요.", "Could not read status. Tap Refresh on the Logs tab."), true);
-        return statusValid;
-    }
-
-    private void scenarioStart() {
-        if (!scenarioKnown()) return;
-        if (status.scenarioActive()) {
-            showResult(status.scenario() + t("번이 진행 중입니다. 성공이나 실패를 먼저 누르세요.", " is running. Tap Pass or Fail first."));
-        } else {
-            final int shown = status.scenarioShown(scenarioChosen);
-            int save = status.saveDue(shown);
-            if (save == 0) {
-                mark("scenario " + shown + " 1 0");
-                return;
-            }
-            dialogBuilder().setMessage(t("시험지의 저장 ", "USB save ") + save + t(" 차례입니다. ", " is due. Before test ") + shown + t("번 전에 기록 탭에서 USB 저장을 합니다. ", ", save to USB from Logs. ")
-                    + t("저장했으면 시작을 누르세요.", "Tap Start when done."))
-                .setNegativeButton(t("취소", "Cancel"), null)
-                .setPositiveButton(t("시작", "Start"), new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface dialog, int which) { mark("scenario " + shown + " 1 0"); }
-                }).show();
-        }
-    }
-
-    private void scenarioEnd(int result) {
-        if (!scenarioKnown()) return;
-        if (status.scenarioActive()) {
-            mark("scenario " + status.scenario() + " " + status.scenarioStep() + " " + result);
-        } else {
-            showResult(t("진행 중인 시나리오가 없습니다.", "No test is running."));
-        }
-    }
-
-    private void scenarioNext() {
-        if (!scenarioKnown()) return;
-        if (status.scenarioActive()) {
-            String next = status.scenarioNext();
-            if (next != null) mark(next); else showResult(t("마지막 단계입니다. 성공이나 실패를 누르세요.", "Last step. Tap Pass or Fail."));
-        } else {
-            scenarioChosen = Math.min(status.scenarioShown(scenarioChosen) + 1, Scenarios.count());
-            renderScenario();
-        }
-    }
-
-    /** DCore ctl requires a recording before accepting a scenario start. The press is lost to the answer, so age 0 is honest. */
-    private void scenarioConfirm(final String start) {
-        if (jobActive()) {
-            showResult(t("진행 중인 작업이 끝나면 시나리오 기록을 시작하세요.", "Wait for the current task before starting a test."));
-            return;
-        }
-        dialogBuilder().setMessage(t("시나리오 기록을 시작합니다. 경로, 목적지, 기기 이름, 알림 내용, CP와 연결 로그가 저장될 수 있습니다. ", "Start test recording? Logs may contain routes, destinations, device names, notifications and CarPlay connection data. ")
-                + t("이 기록은 다른 사람과 공유하면 안 됩니다. 시험이 끝나면 기록 탭에서 종료하세요.", "Do not share these logs. Tap Stop under Logs when finished."))
-            .setNegativeButton(t("취소", "Cancel"), null)
-            .setPositiveButton(t("실행", "Run"), new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface dialog, int which) {
-                    scenarioPending = start;
-                    call("scenario-arm");
-                }
-            }).show();
     }
 
     private View.OnClickListener buildInfo() {
@@ -4344,9 +4671,17 @@ public final class MainActivity extends Activity {
             bootNotice.setText(startupResult(statusValid ? status.get("boot_notice", "") : ""));
         }
         if (statusValid) {
-            String base = status.on("ar_speed") ? t("속도 연동", "By speed") : t("고정 ", "Fixed ") + savedArDistM + "m";
-            if (!arDraftDirty && !compactLayout) base = base + t(" · 팝업 ", " · Popup ") + onOff(status.on("media_auto_popup"));
-            navText(COMMON_TAB, base);
+            boolean speed = status.on("ar_speed");
+            // The wide tab also carries the NEW badge. Keep both values on
+            // one line, even with a four-digit distance and the English label.
+            String note;
+            if (compactLayout || arDraftDirty) {
+                note = speed ? t("속도 연동", "By speed") : t("고정 ", "Fixed ") + savedArDistM + "m";
+            } else {
+                note = (speed ? t("속도별", "Speed") : savedArDistM + "m")
+                        + t(" · 팝업 ", " · Popup ") + onOff(status.on("media_auto_popup"));
+            }
+            navText(COMMON_TAB, note);
         } else {
             navText(COMMON_TAB, navNotes[COMMON_TAB]);
         }
@@ -4372,7 +4707,7 @@ public final class MainActivity extends Activity {
         value.setSpan(new StyleSpan(Typeface.BOLD), 0, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         if (index == SCENARIO_TAB) {
             value.append(t("  개발용", "  Dev"));
-            value.setSpan(new RelativeSizeSpan(0.78f), titleEnd, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            value.setSpan(new RelativeSizeSpan(veryCompactLayout ? 0.72f : 0.78f), titleEnd, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             value.setSpan(new ForegroundColorSpan(DanpungColors.AMBER), titleEnd, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         int subStart = value.length();
@@ -4383,7 +4718,9 @@ public final class MainActivity extends Activity {
                 : index == shownPage ? DanpungColors.TEXT_SOFT : DanpungColors.TEXT_MUTED;
         value.setSpan(new ForegroundColorSpan(tint), subStart, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         if (dirty) value.setSpan(new StyleSpan(Typeface.BOLD), subStart, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        tabs[index].setContentDescription(UiText.label(TABS[index]) + " · " + under + (dirty ? " · " + pending : ""));
+        tabs[index].setContentDescription(UiText.label(TABS[index]) + announcement(TAB_CHANGES[index])
+                + (index == SCENARIO_TAB ? t(" · 개발용", " · Developer") : "")
+                + " · " + under + (dirty ? " · " + pending : ""));
         tabs[index].setText(value);
     }
 
@@ -4500,15 +4837,22 @@ public final class MainActivity extends Activity {
         if (changed && shownPage == DIAG_TAB) clearTransientDiagnostics();
         if (changed && pageScroll != null) pageScroll.scrollTo(0, 0);
         shownPage = index;
+
         if (index == DIAG_TAB && statusValid) renderDModules();
         scrollNavToTab(index);
         float d = density();
         for (int i = 0; i < pages.length; i++) {
             pages[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
             boolean chosen = i == index;
+            Drawable mark = marker(TAB_CHANGES[i]);
+            // On narrow displays keep both lines of text by using the existing icon slot.
+            boolean replaceIcon = compactLayout && mark != null;
             tabs[i].setCompoundDrawablesWithIntrinsicBounds(
-                    DanpungIcons.navIcon(i, d, compactLayout, chosen), null,
-                    i == SCENARIO_TAB ? DanpungIcons.dot(dp(7), DanpungColors.AMBER, false) : null, null);
+                    replaceIcon ? mark : i == SCENARIO_TAB && mark != null
+                            ? DanpungIcons.dot(dp(7), DanpungColors.AMBER, false)
+                            : DanpungIcons.navIcon(i, d, compactLayout, chosen), null,
+                    replaceIcon ? null : mark != null ? mark
+                            : i == SCENARIO_TAB ? DanpungIcons.dot(dp(7), DanpungColors.AMBER, false) : null, null);
             tabs[i].setCompoundDrawablePadding(dp(compactLayout ? 5 : 7));
             Drawable normalBg = chosen
                     ? DanpungIcons.cardSurface(d, DanpungColors.SELECTED, DanpungColors.RULE, 8f, true)
@@ -4543,7 +4887,7 @@ public final class MainActivity extends Activity {
     }
 
     private static boolean conflictsWithJob(String action) {
-        return "start".equals(action) || "stop".equals(action) || "collect".equals(action) || "scenario-arm".equals(action)
+        return "start".equals(action) || "stop".equals(action) || "collect".equals(action)
                 || "erase-unsaved".equals(action) || action.startsWith("pattern ")
                 || action.startsWith("set log ") || "defaults".equals(action)
                 || "dev-from-usb".equals(action) || "dev-off".equals(action)
@@ -4594,13 +4938,6 @@ public final class MainActivity extends Activity {
             markSending = null;
             StatusModel result = StatusModel.parse(output);
             showResult(result.actionText(exitCode), exitCode != 0);
-            if (action.startsWith("scenario ")) {
-                if (exitCode == 0 && !result.on("scenario_need")) scenarioChosen = 0;
-                if (alive()) {
-                    if (result.on("scenario_need")) scenarioConfirm(action.substring(0, action.lastIndexOf(' ')));
-                    else call("ui-state");
-                }
-            }
             if (marks.isEmpty()) return;
             String oldest = marks.keySet().iterator().next();
             sendMark(oldest, marks.remove(oldest));
@@ -4738,11 +5075,6 @@ public final class MainActivity extends Activity {
                     showResultForTab(ownerTab, text, fault, !result.jobRunning());
                 }
             }
-        } else if ("scenario-arm".equals(action)) {
-            showResult(result.actionText(exitCode), exitCode != 0);
-            String start = scenarioPending;
-            scenarioPending = null;
-            if (exitCode == 0 && start != null) mark(start);
         } else if ("job-read".equals(action)) {
             if (exitCode == 0) {
                 acknowledgeJob.setVisibility(View.GONE);
@@ -4911,7 +5243,7 @@ public final class MainActivity extends Activity {
     private int climateColor(String key) {
         String state = status.channelState(key);
         if ("active".equals(state) || "ready".equals(state)) return DanpungColors.EMERALD;
-        if ("guarded".equals(state) || "preparing".equals(state) || "no_offer".equals(state)) return DanpungColors.AMBER;
+        if ("guarded".equals(state) || "preparing".equals(state) || "no_offer".equals(state) || "no_sync".equals(state)) return DanpungColors.AMBER;
         if ("idle".equals(state) || "waiting".equals(state) || "wait_first".equals(state)
                 || "declared".equals(state) || "setup_only".equals(state) || "not_ready".equals(state))
             return DanpungColors.SKY;
@@ -4939,7 +5271,8 @@ public final class MainActivity extends Activity {
                 : t("내 프리셋 ", "User preset ") + (filterSlot - 2) + " · r" + status.get("nav_revision", "?"));
         float d = density();
         displayProfile = ClimateLayoutSpec.DisplayProfile.resolve(
-                rawPanelWidthPx, rawPanelHeightPx, status.get("onebin_model", ""));
+                rawPanelWidthPx, rawPanelHeightPx, status.get("onebin_model", ""))
+                .withCompactDpi(status.on("dev_mode") && status.on("projection_climate") && status.on("lab_aa240"));
         compactHeroDisplay = displayProfile.compactHero;
 
         int recColor = recordingColor();
@@ -5087,7 +5420,7 @@ public final class MainActivity extends Activity {
         boolean appliedChanged = !appliedLayout.equals(lastAppliedCcLayout);
         lastAppliedCcLayout = appliedLayout;
         if (!draftDirty) {
-            draftLayout = ClimateLayoutSpec.parseOrDefault(appliedLayout);
+            draftLayout = ClimateLayoutSpec.parseOrDefault(appliedLayout).forEditor();
         } else if (appliedChanged) {
             updateDraftDirty();
         }
@@ -5099,7 +5432,10 @@ public final class MainActivity extends Activity {
         navText(DIAG_TAB, status.livepatchNavNote());
         navText(MANAGE_TAB, t("상시 기록 ", "Always record ") + onOff(status.on("log")));
         update.render();
-        renderScenario();
+        if (status.on("dev_mode")) {
+            renderLabSummary(status);
+            if (labReady()) experiment("inspect");
+        }
     }
 
     private void renderDeveloperMode(boolean dev) {
@@ -5112,19 +5448,12 @@ public final class MainActivity extends Activity {
         devEnable.setVisibility(statusValid && !dev ? View.VISIBLE : View.GONE);
         releaseSwitch.setVisibility(dev ? View.VISIBLE : View.GONE);
         tabs[SCENARIO_TAB].setVisibility(dev ? View.VISIBLE : View.GONE);
+        showLabEv(dev && statusValid && "1".equals(status.get("ev_module", "")));
+        if (!dev) resetLab();
         if (!dev && shownPage == SCENARIO_TAB) show(RECORD_TAB);
         memoryGroup.setVisibility(dev ? View.VISIBLE : View.GONE);
         if (!dev) memoryResult.setText(LibraryTrial.hint());
         patternGroup.setVisibility(dev && status.on("pattern_tools") ? View.VISIBLE : View.GONE);
-    }
-
-    private void renderScenario() {
-        int shown = status.scenarioShown(scenarioChosen);
-        scenarioLine.setText(status.scenarioLine(shown));
-        scenarioDetail.setText(status.scenarioDetail(shown) + t("\n기록 ", "\nLogs ") + (status.on("recording") ? t("켜짐", "On") : t("꺼짐", "Off"))
-                + t("  ·  가동 시간 ", "  ·  Uptime ") + status.number("uptime_s", 0) + t("초", " s")
-                + t("  ·  AA 요청 버전 ", "  ·  Requested AA version ") + status.get("aa_version", "?"));
-        for (int i = 0; i < scenarioRows.length; i++) scenarioRows[i].setEnabled(i + 1 != shown);
     }
 
     private void resetJobPoll() {
@@ -5160,8 +5489,6 @@ public final class MainActivity extends Activity {
 
     private void updateJobActions(boolean on) {
         boolean job = jobActive();
-        // A scenario mark can use its own bridge during a job. Starting a new recorder cannot.
-        scenarioStartButton.setEnabled(!job || (statusValid && status.on("recording")));
         boolean available = on && !job;
         for (View view : jobActions) {
             boolean enabled = available && (statusValid || !needStatus.contains(view));

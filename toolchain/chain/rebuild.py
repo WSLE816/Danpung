@@ -58,7 +58,7 @@ from common import (  # noqa: E402
     write_json,
 )
 from dex_stages import (  # noqa: E402
-    NATIVE_FILES,
+    NATIVE_FILE_HELPERS,
     run_bluetooth,
     run_delete,
     run_java_delete,
@@ -111,9 +111,9 @@ DEPENDS = {
     "delete": ("java-delete",),
     "lanes": ("java-lanes", "owner"),
     "usbwifi-existing": ("lanes",),
-    "dalvik-verify": ("delete", "lanes", "usbwifi-existing", "bluetooth"),
+    "dalvik-verify": ("delete", "lanes", "usbwifi-existing", "bluetooth", "components"),
     "porter-fp": ("dalvik-verify",),
-    # components와 manager는 커밋된 파일과의 대조다. ZIP도 커밋된 파일을 담으므로 기다리지 않는다. 하나라도 실패하면
+    # 독립 공조 JAR은 dalvik-verify에서 직접 대조한다. manager는 커밋된 파일과의 대조다. ZIP도 커밋된 파일을 담으므로 기다리지 않는다. 하나라도 실패하면
     # handover.json을 쓰지 않아 조립 결과를 넘길 수 없다.
     "package": (
         "delete", "lanes", "usbwifi-existing", "bluetooth",
@@ -275,7 +275,7 @@ def _run_components(tools: ToolEnv, out_dir: Path, propagate: bool) -> dict:
     env = tools.env_with_libs()
     run_cmd(cmd, log_path=out_dir.parent / "components.log", env=env)
     return {"pass": True, "built_sha256": {rel: sha256_file(out_dir / rel) for rel in (
-        "dp-manager/DClimateBinder.jar", "dp-manager/DTbtBinder.jar", "dp-usbwifi/provider.jar", "dp-manager/pattern.jar")}}
+        "dp-manager/DClimateBinder.jar", "dp-manager/DEvBinder.jar", "dp-manager/DTbtBinder.jar", "dp-usbwifi/provider.jar", "dp-manager/pattern.jar")}}
 
 
 def _run_manager(tools: ToolEnv, key_dir: Path, out_dir: Path, propagate: bool) -> dict:
@@ -444,6 +444,7 @@ def _run_dalvik_verify(stock_dir: Path, out: Path, stages: dict, jni_specs_by_ap
         dex_map,
         stock_dir,
         edited_methods_by_app=edited_by_app,
+        climate_binder=out / "components/dp-manager/DClimateBinder.jar",
         jni_specs_by_app=jni_specs_by_app,
         fail_on_error=False,
     )
@@ -1158,9 +1159,10 @@ def main() -> None:
         elif stage == "lanes":
             # DiPO takes the copy compiled with its owner. Every other
             # consumer takes the independently compiled lanes copy.
-            require(sha256_file(out / "java-lanes/compile/smali" / NATIVE_FILES)
-                    == sha256_file(out / "java-owner/smali" / NATIVE_FILES),
-                    "lanes: different pre-load file helpers in owner and lanes")
+            for helper in NATIVE_FILE_HELPERS:
+                require(sha256_file(out / "java-lanes/compile/smali" / helper)
+                        == sha256_file(out / "java-owner/smali" / helper),
+                        f"lanes: different pre-load file helpers in owner and lanes: {helper}")
             res = run_lanes(
                 tools, stock_dir,
                 {

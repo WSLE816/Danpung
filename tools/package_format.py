@@ -1623,10 +1623,10 @@ def check_livepatch_scripts(
             checked.append(name)
     return checked
 
-PUBLIC_SETTING_COUNT = 30
+PUBLIC_SETTING_COUNT = 31
 INTERNAL_SETTING_COUNT = 6
 RETIRED_SETTING_COUNT = 24
-CLEANUP_PROPERTY_COUNT = 61
+CLEANUP_PROPERTY_COUNT = 62
 
 
 def settings_contract(

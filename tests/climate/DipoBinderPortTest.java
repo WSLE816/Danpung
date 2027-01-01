@@ -91,6 +91,6 @@ public final class DipoBinderPortTest {
         if (args.length == 1) System.load(args[0]);
         kr.danpung.dclimate.BinderCompatibilityTest.verify(AaClimateMap.MOVING_OPS);
         cpOffFiveCharacteristics();
-        System.out.println("DCB1 46 methods, 24-byte HELLO, role gates, 10 fresh reads, listener lifecycle/unregister, self-detaching revocation, CP OFF 5-char, synchronous out arrays passed");
+        System.out.println("DCB1 46 methods, 24-byte HELLO, role gates, 10 fresh reads plus 2 final vetoes, listener lifecycle/unregister, self-detaching revocation, CP OFF 5-char, synchronous out arrays passed");
     }
 }

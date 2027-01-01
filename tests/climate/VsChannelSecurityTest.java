@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung.cpc;
 
+import kr.danpung.test.RuntimeFixture;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -79,7 +81,7 @@ public final class VsChannelSecurityTest {
             File emptyProcNet = new File(tempRoot, "proc-net");
             check(emptyProcNet.mkdirs(), "empty proc-net created");
             VsChannel.procNetDir = emptyProcNet;
-            VsChannel.setExpectedPeerForTest(null);
+            RuntimeFixture.pinPeer(null);
             VsChannel.clearSessionPeer();
 
             Inet6Address mappedPrivate = ipv4Mapped(192, 168, 43, 1);
@@ -130,7 +132,7 @@ public final class VsChannelSecurityTest {
             check(!VsChannel.sameIp(v4Peer, mappedOtherPrivate),
                     "sameIp distinguishes 192.168.43.1 from ::ffff:192.168.43.99");
 
-            VsChannel.setExpectedPeerForTest(v4Peer);
+            RuntimeFixture.pinPeer(v4Peer);
             check(VsChannel.acceptFrom(socketWithPeer(mappedPrivate)),
                     "pinned IPv4 192.168.43.1 accepts 16-byte ::ffff:192.168.43.1 socket");
             check(!VsChannel.acceptFrom(socketWithPeer(mappedOtherPrivate)),
@@ -141,12 +143,12 @@ public final class VsChannelSecurityTest {
                     "pinned peer still permits ::ffff:127.0.0.1 loopback");
 
             // Reverse direction: pinned 16-byte ::ffff:192.168.43.1 accepts 4-byte IPv4 192.168.43.1!
-            VsChannel.setExpectedPeerForTest(mappedPrivate);
+            RuntimeFixture.pinPeer(mappedPrivate);
             check(VsChannel.acceptFrom(socketWithPeer(v4Peer)),
                     "pinned ::ffff:192.168.43.1 accepts 4-byte IPv4 192.168.43.1");
 
             // A proc snapshot is deterministic and isolated from the host's own sockets.
-            VsChannel.setExpectedPeerForTest(null);
+            RuntimeFixture.pinPeer(null);
             if (java.nio.ByteOrder.nativeOrder() == java.nio.ByteOrder.LITTLE_ENDIAN) {
                 File tcp = new File(emptyProcNet, "tcp");
                 File tcp6 = new File(emptyProcNet, "tcp6");
@@ -163,7 +165,7 @@ public final class VsChannelSecurityTest {
             }
 
             // Loopback ::ffff:127.0.0.1 must never be pinned as sessionPeer.
-            VsChannel.setExpectedPeerForTest(null);
+            RuntimeFixture.pinPeer(null);
             VsChannel.sessionGen = 77;
             VsChannel.pinSessionPeer(77, mappedLoopback);
             check(VsChannel.acceptFrom(socketWithPeer(mappedOtherPrivate)),
@@ -173,7 +175,7 @@ public final class VsChannelSecurityTest {
                     && !VsChannel.acceptFrom(socketWithPeer(mappedOtherPrivate)),
                     "pinned ::ffff:192.168.43.1 sessionPeer matches IPv4 192.168.43.1 and rejects .99");
         } finally {
-            VsChannel.setExpectedPeerForTest(null);
+            RuntimeFixture.pinPeer(null);
             VsChannel.clearSessionPeer();
             VsChannel.procNetDir = savedProcNet;
             deleteTree(tempRoot);
@@ -307,7 +309,6 @@ public final class VsChannelSecurityTest {
                 "race test directories created");
 
         File savedProcNet = VsChannel.procNetDir;
-        boolean savedHostKeys = VsChannel.hostKeyFiles;
         File savedClimateDir = DanpungClimate.dir;
         File savedClimateFlag = DanpungClimate.activeClimateFlag;
         File savedThemeFlag = DanpungClimate.activeThemeFlag;
@@ -320,7 +321,6 @@ public final class VsChannelSecurityTest {
         try {
             CpStreamBridgeFixture.install();
             VsChannel.procNetDir = procNet;
-            VsChannel.hostKeyFiles = true;
             VsChannel.clearSessionPeer();
 
             DanpungClimate.dir = filesDir;
@@ -334,7 +334,7 @@ public final class VsChannelSecurityTest {
 
             int packedLayout = (127 << 22) | CpClimateCatalog.ALL;
             keyRing = HostDCarPlayBridgeTest.installKeyRingForTest(new File(tempRoot, "bridge"), packedLayout);
-            // Consume initial KeyRing keys so we can supply distinct per-connection keys via 76 B / 72 B host key files.
+            // Rearm each one-shot native selector with distinct test data on the next connection.
             DCarPlayBridge.takeVsKey(0, new byte[64]);
             DCarPlayBridge.takeStreamKey(3, new byte[64]);
 
@@ -354,7 +354,7 @@ public final class VsChannelSecurityTest {
             byte[] vsKeyB = distinctKey(2);
             check(!Arrays.equals(vsKeyA, vsKeyB), "distinct VS keys A and B");
 
-            writeHostVsKeyFile(filesDir, 0, vsKeyA, packedLayout);
+            keyRing.supply(0, vsKeyA);
             final DuplexPipeSocket vsSock1 = new DuplexPipeSocket(loopback, vsKeyA);
             synchronized (sharedState) {
                 ch0.current = vsSock1;
@@ -385,7 +385,7 @@ public final class VsChannelSecurityTest {
             int gen1Id = gen1Vs.sessionGen;
 
             // Now Connection 2 supersedes Connection 1 on lane 0 BEFORE Connection 1 exits!
-            writeHostVsKeyFile(filesDir, 0, vsKeyB, packedLayout);
+            keyRing.supply(0, vsKeyB);
             final DuplexPipeSocket vsSock2 = new DuplexPipeSocket(loopback, vsKeyB);
             synchronized (sharedState) {
                 ch0.current = vsSock2;
@@ -460,7 +460,7 @@ public final class VsChannelSecurityTest {
             byte[] themeKeyA = distinctKey(3);
             byte[] themeKeyB = distinctKey(4);
 
-            writeHostThemeKeyFile(filesDir, themeKeyA);
+            keyRing.supply(3, themeKeyA);
             final DuplexPipeSocket themeSock1 = new DuplexPipeSocket(loopback, themeKeyA);
             synchronized (syncListener) {
                 syncListener.current = themeSock1;
@@ -488,7 +488,7 @@ public final class VsChannelSecurityTest {
             check(VsChannel.be32(t1Reset, 4) == VsChannel.ASYNC, "Theme conn 1 RESET reply succeeded");
 
             // Connection 2 supersedes Connection 1 BEFORE Connection 1 exits!
-            writeHostThemeKeyFile(filesDir, themeKeyB);
+            keyRing.supply(3, themeKeyB);
             final DuplexPipeSocket themeSock2 = new DuplexPipeSocket(loopback, themeKeyB);
             synchronized (syncListener) {
                 syncListener.current = themeSock2;
@@ -539,11 +539,10 @@ public final class VsChannelSecurityTest {
         } finally {
             if (keyRing != null) keyRing.close();
             CpStreamBridgeFixture.uninstall();
-            VsChannel.setExpectedPeerForTest(null);
+            RuntimeFixture.pinPeer(null);
             VsChannel.clearSessionPeer();
             VsChannel.procNetDir = savedProcNet;
-            VsChannel.hostKeyFiles = savedHostKeys;
-            CarPlayPolicy.resetForTest();
+            RuntimeFixture.resetPolicy();
             DanpungClimate.dir = savedClimateDir;
             DanpungClimate.activeClimateFlag = savedClimateFlag;
             DanpungClimate.activeThemeFlag = savedThemeFlag;
@@ -555,24 +554,68 @@ public final class VsChannelSecurityTest {
         }
     }
 
-    private static void writeHostVsKeyFile(File dir, int lane, byte[] key64, int mask) throws IOException {
-        byte[] rec = new byte[76];
-        System.arraycopy(key64, 0, rec, 8, 64);
-        rec[72] = (byte) mask;
-        rec[73] = (byte) (mask >>> 8);
-        rec[74] = (byte) (mask >>> 16);
-        rec[75] = (byte) (mask >>> 24);
-        Files.write(new File(dir, "cpc-vs-" + lane + ".key").toPath(), rec);
+    static void testDiagnosticPublication() throws Exception {
+        java.nio.file.Path dir=Files.createTempDirectory("vs-diagnostic-");
+        java.nio.file.Path file=dir.resolve(VsChannel.VS_FILE);
+        java.nio.file.Path prior=dir.resolve(VsChannel.VS_PREV_FILE);
+        java.nio.file.Path next=dir.resolve(VsChannel.VS_TMP_FILE);
+        try {
+            VehicleState s=new VehicleState(null,false,false,0x3fffff,7);
+            s.sessionGen=4;
+            for (int n : new int[]{63,95}) {
+                s.traffic[0]=n;
+                int first=s.noteRx(0,199), second=s.noteRx(0,200);
+                check(first==3 && second==0 && s.traffic[0]==n+2,"each reader owns its checkpoint");
+            }
+            check(s.noteRx(0x636d6e64,201)==1,"command always checkpoints");
+            s.traffic[0]=-1; s.traffic[1]=Integer.MAX_VALUE; s.boundLanes=6;
+            VsChannel.writeVsSummary(dir.toFile(),s,true);
+            if(!dir.getFileSystem().supportedFileAttributeViews().contains("posix")) return;
+            String snapshot=new String(Files.readAllBytes(file),StandardCharsets.US_ASCII);
+            check("1 4 2 0 99999999 0 0 0 0\n".equals(snapshot),"bounded counters and wire order");
+            s.sessionGen=5;
+            // A stale directory at the temporary path must not rotate gen 4.
+            Files.createDirectory(next);
+            VsChannel.writeVsSummary(dir.toFile(),s,true);
+            check(Files.isDirectory(next) && !Files.exists(prior) && Files.isRegularFile(file),"cannot stage, no rotation");
+            Files.delete(next);
+            // An unusable previous slot must preserve the latest complete summary too.
+            Files.createDirectory(prior);
+            VsChannel.writeVsSummary(dir.toFile(),s,true);
+            check(Files.isDirectory(prior) && snapshot.equals(new String(Files.readAllBytes(file),
+                    StandardCharsets.US_ASCII)), "blocked previous slot preserves current generation");
+            Files.delete(prior);
+            VsChannel.writeVsSummary(dir.toFile(),s,true);
+            check(snapshot.equals(new String(Files.readAllBytes(prior),StandardCharsets.US_ASCII))
+                    && new String(Files.readAllBytes(file),StandardCharsets.US_ASCII).startsWith("1 5 ")
+                    && !Files.exists(next), "retry rotates exactly one generation");
+            check("rw-------".equals(java.nio.file.attribute.PosixFilePermissions.toString(
+                    Files.getPosixFilePermissions(file))),"private VS summary");
+        } finally { deleteTree(dir.toFile()); }
     }
 
-    private static void writeHostThemeKeyFile(File dir, byte[] key64) throws IOException {
-        byte[] rec = new byte[72];
-        System.arraycopy(key64, 0, rec, 8, 64);
-        Files.write(new File(dir, "danpung-theme.key").toPath(), rec);
+    private static void frameReader() throws IOException {
+        byte[] buf = new byte[VsChannel.MAX_FRAME_BYTES];
+        byte[] msg = new byte[buf.length];
+        msg[1] = 64;
+        InputStream split = new java.io.ByteArrayInputStream(msg) {
+            public int read(byte[] b, int off, int n) { return super.read(b, off, Math.min(1, n)); }
+        };
+        check(VsChannel.readFrame(split, buf) == msg.length && Arrays.equals(msg, buf), "one byte at a time");
+        check(VsChannel.readFrame(split, buf) == -1, "EOF between records");
+        for (int n : new int[]{1,2,17,18,msg.length-1,msg.length}) {
+            if (n == msg.length) msg[0] = 1;
+            try {
+                VsChannel.readFrame(new java.io.ByteArrayInputStream(msg,0,n), buf);
+                throw new AssertionError("accepted partial or oversized frame " + n);
+            } catch (IOException expected) { check(true, "closed"); }
+        }
     }
 
     public static void main(String[] args) throws Exception {
         System.load(args[0]);
+        frameReader();
+        testDiagnosticPublication();
         testIpv4MappedIpv6Normalization();
         testVsChannelAndThemeChannelsReconnectRaces();
         System.out.println("VsChannel IPv4-mapped IPv6 normalization and VsChannel/ThemeChannels reconnect AEAD/summary race defense: "

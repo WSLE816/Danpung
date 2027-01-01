@@ -4,6 +4,7 @@ package kr.danpung;
 import android.os.Handler;
 import android.os.Looper;
 import java.lang.ref.WeakReference;
+import kr.danpung.dnative.DLanesBridge;
 
 /** Live AA refresh on UI changes, return from Settings, and developer test boundaries. */
 public final class DanpungAaNight implements Runnable {
@@ -11,19 +12,22 @@ public final class DanpungAaNight implements Runnable {
     private static DanpungAaNight active;
     private final WeakReference<Object> receiver;
     private final WeakReference<Object> source;
-    private int mode;
-    private int selection;
-    private int lastRaw;
-    private int lastReplay = -1;
+    private final int[] policy = new int[9];
     private String cycle;
-    private boolean automatic, replaying;
+    private boolean replaying;
     private long revision;
     private Handler handler;
 
     private DanpungAaNight(Object owner, Object sensor, int ui) {
         receiver = new WeakReference<Object>(owner);
         source = new WeakReference<Object>(sensor);
-        mode = ui;
+        policy[0] = ui;
+        policy[3] = -1;
+    }
+
+    private int event(int op, int a, int b, int c, int d) {
+        policy[5]=a; policy[6]=b; policy[7]=c; policy[8]=d;
+        return DLanesBridge.guidance(212,policy,op,0);
     }
 
     /** Called at video preparation, before the stock initial night sample is queued. */
@@ -48,13 +52,8 @@ public final class DanpungAaNight implements Runnable {
                 return true;
             }
             active.cycle = currentCycle();
-            active.automatic = active.cycle != null;
-            active.lastRaw = raw ? 1 : 0;
-            // The stock callback is resolved by forAa after this hook returns.
-            // Its input alone cannot prove which value reached the phone.
-            active.lastReplay = -1;
-            active.selection = DanpungProjectionNight.aaSelection();
-            if (active.automatic) active.arm(active.selection);
+            int choice = DanpungProjectionNight.aaSelection();
+            if (active.event(0,choice,raw?1:0,active.cycle!=null?1:0,0)==1) active.arm(choice);
             else active.cancel();
             active.revision++;
             return false;
@@ -67,21 +66,17 @@ public final class DanpungAaNight implements Runnable {
     }
 
     // Under LOCK. A fresh live sensor report can establish a new ACC generation.
-    private boolean sameCycle() {
-        if (cycle != null && cycle.equals(currentCycle())) return true;
-        automatic = false;
+    private int sameCycle() { return cycle!=null && cycle.equals(currentCycle()) ? 1 : 0; }
+
+    private void retire() {
+        event(1,0,0,0,0);
         revision++;
         cancel();
-        return false;
     }
 
-    /** Any override transaction suspends refresh until another automatic report. */
     public static void suspend(Object sensor) {
         synchronized (LOCK) {
-            if (active == null || active.source.get() != sensor) return;
-            active.automatic = false;
-            active.revision++;
-            active.cancel();
+            if (active != null && active.source.get() == sensor) active.retire();
         }
     }
 
@@ -104,12 +99,9 @@ public final class DanpungAaNight implements Runnable {
     }
 
     private void arm(int choice) {
-        if (choice < 2) { cancel(); return; }
         try {
-            long age = DanpungProjectionNight.testAge();
-            long period = DanpungProjectionNight.TEST_INTERVAL_MS;
-            // If the phase changed while we were sampling, resolve the new phase promptly.
-            long delay = age < 0 || ((age / period) & 1) != (choice & 1) ? 1 : period - age % period;
+            int delay = DanpungProjectionNight.testDelay(choice);
+            if (delay<1) delay=1; // Reconcile a test cancelled between selection and arming.
             if (handler == null) handler = new Handler(Looper.getMainLooper());
             else handler.removeCallbacks(this);
             if (!handler.postDelayed(this, delay)) cancel();
@@ -121,9 +113,7 @@ public final class DanpungAaNight implements Runnable {
     }
 
     public static void changed(int uiMode) {
-        int mode = uiMode & 0x30;
-        if (mode != 0x10 && mode != 0x20) return;
-        refresh(mode, false, null);
+        refresh(uiMode, false, null);
     }
 
     /** The user may return to AA after changing the shared setting without any UI mode event. */
@@ -131,24 +121,28 @@ public final class DanpungAaNight implements Runnable {
         refresh(0, true, null);
     }
 
+    private boolean current(int step, int choice, int value, int info, boolean resume) {
+        int facts = sameCycle() | (DanpungProjectionNight.aaSelection()==choice?2:0) | (resume?4:0);
+        int plan = event(step, choice, value, info, facts);
+        if (plan==2) retire();
+        if (plan==3) arm(choice);
+        return plan==1;
+    }
+
     private static void refresh(int mode, boolean resume, DanpungAaNight trigger) {
         try {
             DanpungAaNight session;
             Object owner, sensor;
-            long revision;
-            int selection, restoreRaw;
+            long revision, order;
+            int selection;
             synchronized (LOCK) {
                 session = active;
                 if (session == null || (trigger != null && trigger != session)) return;
-                // A map render also invokes run() in automatic mode, without
-                // starting a timer. Manual choices ignore those callbacks.
-                if (trigger != null && trigger.handler == null && session.selection >= 0) return;
-                int prior = session.mode;
-                if (!resume) {
-                    if (prior == mode) return;
-                    session.mode = mode;
-                }
-                if (!session.automatic || !session.sameCycle() || (!resume && prior == 0)) return;
+                int flags = (resume?1:0) | (trigger!=null?2:0) | (session.handler!=null?4:0);
+                int plan = session.event(2,mode,flags,session.sameCycle(),0);
+                if (plan == 2) session.retire();
+                if (plan != 1) return;
+                mode = session.policy[0];
                 owner = session.receiver.get();
                 sensor = session.source.get();
                 if (owner == null || sensor == null || !DanpungProjectionNight.enabled()) {
@@ -157,18 +151,25 @@ public final class DanpungAaNight implements Runnable {
                     return;
                 }
                 selection = DanpungProjectionNight.aaSelection();
-                session.arm(selection);
-                // In automatic mode VideoSetup can change while AA is hidden,
-                // even if neither the UI theme nor the user's choice changed.
-                if (session.selection == selection && selection >= 0) return;
-                // Never leave a synthetic test phase latched after the test is disabled.
-                restoreRaw = session.selection >= 2 ? session.lastRaw : -1;
+                plan = session.event(3,selection,0,0,0);
+                if (plan < 0) return;
+                if ((plan&2) != 0) session.arm(selection); else session.cancel();
+                if ((plan&1) == 0) return;
+                // Reserve before the Binder read. A newer automatic sample
+                // or a new receiver must win even after the lock is released.
+                order = DanpungProjectionNight.beginAa();
+                if (order <= 0) return;
                 revision = ++session.revision;
             }
             // Read current OEM state without holding either the receiver or the session lock.
             int raw = DanpungProjectionNight.vehicleNight();
-            if (raw < 0 && selection < 0) raw = restoreRaw;
-            int out = DanpungProjectionNight.replayAa(raw, selection);
+            int actual = resume ? mode : DanpungProjectionNight.uiMode();
+            synchronized (LOCK) {
+                if (active != session || session.revision != revision ||
+                        !session.current(6, selection, raw, actual, resume)) return;
+                raw = session.policy[6];
+            }
+            int out = DanpungProjectionNight.replayAa(raw, selection, order);
             if (out != 0 && out != 1) return;
             if (!resume && selection < 0 && DanpungProjectionNight.uiMode() != mode) return;
             java.lang.reflect.Method report = sensor.getClass().getMethod("reportNightModeData", Boolean.TYPE);
@@ -176,24 +177,13 @@ public final class DanpungAaNight implements Runnable {
             // Only the original public reporting method applies overrides and calls JNI.
             synchronized (owner) {
                 synchronized (LOCK) {
-                    if (active != session || session.revision != revision || !session.automatic
-                            || !session.sameCycle()) return;
-                    if (DanpungProjectionNight.aaSelection() != selection) {
-                        if (selection >= 2) session.arm(selection);
-                        return;
-                    }
-                    if (resume && selection < 0 && session.selection == selection && session.lastReplay == out) {
-                        if (raw >= 0) session.lastRaw = raw;
-                        return;
-                    }
-                    // LOCK is reentrant and remains held until the call returns. A concurrent
-                    // stock sample cannot consume the exemption or take a second binder read here.
+                    if (active != session || session.revision != revision) return;
+                    if (!session.current(4, selection, out, raw, resume)) return;
                     session.replaying = true;
                     try {
                         report.invoke(sensor, Boolean.valueOf(out == 1));
-                        session.selection = selection;
-                        session.lastReplay = out;
-                        if (raw >= 0) session.lastRaw = raw;
+                        if (active == session && session.revision == revision)
+                            session.event(5,selection,out,raw,0);
                     }
                     finally { session.replaying = false; }
                 }

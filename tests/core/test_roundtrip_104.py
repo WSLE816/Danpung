@@ -30,7 +30,7 @@ public final class ViewSeed {
         DanpungClimate.lanes = new VsChannel[2];
         DanpungClimate.guard.admit(System.currentTimeMillis());
         DanpungClimate.guardBusy();
-        final long later = VehicleState.monoMs() + CrashGuard.WINDOW_MS;
+        final long later = VehicleState.monoMs() + 600000L;
         VehicleState.clock = new VehicleState.Clock() {
             @Override public long nowMs() { return later; }
         };
@@ -43,7 +43,8 @@ public final class ViewSeed {
 
 
 def view_rows():
-    from tools.build import SRC, compile_java, jdk, lane_host_sources
+    from tools.build import SRC, compile_java, jdk, lane_host_sources, ensure_wireless_host
+    ensure_wireless_host()
     jar = Path(os.environ["DANPUNG_ANDROID_JAR"])
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -90,11 +91,13 @@ class NewLinesTest(LogRoundTrip):
 
         # TD-021
         play = java_rows("AutoPlaySeed", autoplay.SEED, [ROOT / "src/kr-lanes/DanpungAutoProjection.java",
-                                                         ROOT / "tests/core/HostAutoProjectionTest.java"])
+                                                         ROOT / "tests/core/HostAutoProjectionTest.java",
+                                                         ROOT / "tests/lanes/HostNativeRunner.java",
+                                                         ROOT / "tests/lanes/HostLaneLibrary.java", ROOT / "tests/lanes/RuntimeFixture.java"], lane_jni=True)
         add(("events.txt", "detail.txt"), [row for row in play if "aaplay" in row[2]],
             lambda text: " src=aa " + text[text.index("aaplay"):])
         # TD-060. 호출한 메서드 이름은 전부터 가린다. 프레임을 되살리는 값은 mode=부터다.
-        add(("navlog.txt", "detail.txt"), [row for row in java_rows("LaneFrameSeed", frames.SEED)
+        add(("navlog.txt", "detail.txt"), [row for row in frames.frame_rows()
                                            if row[1] == "DanpungLane" and " len=" in row[2]],
             lambda text: text[text.index(" mode="):])
         # TD-057

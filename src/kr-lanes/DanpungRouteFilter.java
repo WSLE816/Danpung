@@ -9,49 +9,21 @@ import kr.danpung.dnative.DAaBridge;
  * Call confirm only after the owner actually sent a matching main.
  */
 final class DanpungRouteFilter {
-    static final int PASS = 0, NAME = 1, LOW = 2, PAIR = 3, RISE = 4, FAR_NAME = 5, KEEP = 6;
-    static final int OTHER = 0, TURN = 1, RENAME = 2, DESTINATION = 3;
-
-    static final class Input {
-        /** seconds: the time to go to the step, or -1. */
-        final long at, epoch, step, seconds;
-        final int kind, type, meters, speed;
-        /** bare: the step has no road list. */
-        final boolean position, bare;
-        /** The phone's complete state. Compared only, never logged. */
-        final DanpungNav.Snapshot state;
-
-        Input(long now, long route, long generation, int family, int code, int distance, int kmh, boolean sample,
-                long time, boolean noRoads, DanpungNav.Snapshot complete) {
-            at = now; epoch = route; step = generation; kind = family; type = code;
-            meters = distance; speed = kmh; position = sample;
-            seconds = time; bare = noRoads; state = complete;
-        }
-    }
+    static final int PASS = 0, RISE = 4, KEEP = 6;
 
     // Operation, sample, flags and policy occupy the first 32 words. DAA owns
     // the opaque tail. Each receiver has its own frame under DanpungLane.class.
     private static final int DECIDE = 1, CONFIRM = 2, PASSED = 3, BRIDGE = 4,
             EXPIRED = 5, CANCEL = 6, RESET = 7, FORGET = 8;
     private final int[] frame = new int[160];
-    private final DanpungNav.Snapshot[] states = new DanpungNav.Snapshot[9];
+    // Exact keys stay on the JVM. Rust sees only a slot, never text or
+    // a lossy hash. Seven retained keys and one input, with zero for absent.
+    private final java.nio.IntBuffer[] states = new java.nio.IntBuffer[9];
     int waiting;
     long deadline;
     boolean late;
     private long measured = -1;
     private int meters = -1, type = -1;
-
-    // Match the complete phone state, without sending text or a lossy hash.
-    // Seven live slots at most, plus one incoming state. Zero means absent.
-    private int intern(DanpungNav.Snapshot state) {
-        int free = 0;
-        for (int i = 1; i < states.length; ++i) {
-            if (states[i] == null) free = i;
-            else if (state.sameState(states[i])) return i;
-        }
-        if (free != 0) states[free] = state;
-        return free;
-    }
 
     private void put(int index, long value) {
         frame[index] = (int) value;
@@ -62,35 +34,25 @@ final class DanpungRouteFilter {
         return ((long) frame[index + 1] << 32) | (frame[index] & 0xffffffffL);
     }
 
-    private int call(int op, Input i, DanpungRoutePolicy policy, long now, int speed, long generation, int flags) {
+    private int call(int op, DanpungNav.Snapshot s, DanpungRoutePolicy policy, long now, int speed, long generation, int flags) {
         frame[0] = op;
         put(1, now);
         frame[3] = speed;
         put(6, generation);
-        if (i != null) {
-            put(4, i.epoch);
-            put(8, i.seconds);
-            frame[10] = i.kind;
-            frame[11] = i.type;
-            frame[12] = i.meters;
-            frame[13] = intern(i.state);
-            frame[14] = i.position ? 1 : 0;
-            frame[15] = i.bare ? 1 : 0;
+        int matched = 0;
+        if (s != null) {
+            matched = s.matchingSlot(states);
+            put(4, s.routeEpoch);
+            put(8, s.timeForStep(0));
+            frame[10] = s.measured() ? 1 : 0;
+            frame[11] = s.type(0);
+            frame[12] = s.currentDistance;
+            frame[13] = matched;
+            frame[15] = s.roadCount(0);
+            frame[31] = s.rawTotal();
         }
         frame[16] = flags;
-        if (policy != null) {
-            frame[17] = policy.paired ? 1 : 0;
-            frame[18] = policy.confirm ? 1 : 0;
-            frame[19] = policy.margin;
-            frame[20] = policy.base;
-            frame[21] = policy.longFrom;
-            frame[22] = policy.extra;
-            frame[23] = policy.pairMs;
-            frame[24] = policy.holdMs;
-            frame[25] = policy.gap;
-            frame[26] = policy.gapSeconds;
-            frame[27] = policy != DanpungRoutePolicy.OFF ? 1 : 0;
-        }
+        if (policy != null) policy.fill(frame);
         int result;
         try { result = DAaBridge.nativeRouteFilter(frame); }
         catch (LinkageError unavailable) { result = -1; }
@@ -104,6 +66,9 @@ final class DanpungRouteFilter {
             measured = meters = type = -1;
             return op == PASSED ? 1 : PASS;
         }
+        // Publish a new cursor only for a newly retained exact state.
+        if (s != null && matched == 0 && (frame[8] & (1 << frame[9])) != 0)
+            states[frame[9]] = s.stateKey();
         waiting = frame[0];
         deadline = get(1);
         late = frame[3] != 0;
@@ -124,17 +89,18 @@ final class DanpungRouteFilter {
     int distance() { return meters; }
     int maneuver() { return type; }
 
-    boolean confirm(Input i, DanpungRoutePolicy p, int total, boolean sameStamp) {
-        frame[31] = total;
-        return call(CONFIRM, i, p, i.at, i.speed, i.step, sameStamp ? 16 : 0) != 0;
+    boolean confirm(DanpungNav.Snapshot s, DanpungRoutePolicy p, boolean sameStamp) {
+        frame[14] = DanpungNav.POSITION;
+        return call(CONFIRM, s, p, s.positionAt, DanpungStandard.speedNow(s.positionAt),
+                s.stepGeneration, sameStamp ? 16 : 0) != 0;
     }
 
-    int decide(Input i, DanpungRoutePolicy p, boolean tunnel, boolean shown, boolean matchingRoad,
-            boolean kept, int total, DanpungNav.Snapshot queued) {
+    int decide(DanpungNav.Snapshot s, int status, long now, int speed, DanpungRoutePolicy p,
+            boolean tunnel, boolean shown, boolean matchingRoad, boolean kept, DanpungNav.Snapshot queued) {
+        frame[14] = status;
         put(28, queued == null ? 0 : queued.timeForStep(0));
-        frame[30] = queued == null ? OTHER : DanpungAaRoute.family(queued.steps.get(0).type());
-        frame[31] = total;
-        return call(DECIDE, i, p, i.at, i.speed, i.step,
+        frame[30] = queued == null ? 0 : queued.type(0);
+        return call(DECIDE, s, p, now, speed, s.stepGeneration,
                 (tunnel ? 1 : 0) | (shown ? 2 : 0) | (matchingRoad ? 4 : 0) | (kept ? 8 : 0));
     }
 

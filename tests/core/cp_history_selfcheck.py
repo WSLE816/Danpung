@@ -112,17 +112,19 @@ class HistoryChecker(unittest.TestCase):
 
     def test_declared_incident_ids_are_parsed_not_hardcoded(self):
         text = CONTRACT.read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("# ids=cp01..cp39,f01..f12\n"))
+        self.assertTrue(text.startswith("# ids=cp01..cp40,f01..f12\n"))
         ids = chk.declared_ids(text)
-        self.assertEqual(len(ids), 51)
-        self.assertEqual(ids, {f"cp{i:02}" for i in range(1, 40)} | {f"f{i:02}" for i in range(1, 13)})
+        self.assertEqual(len(ids), 52)
+        self.assertEqual(ids, {f"cp{i:02}" for i in range(1, 41)} | {f"f{i:02}" for i in range(1, 13)})
         self.assertEqual(chk.declared_ids("# ids=cp33..cp35,f09\n"), {"cp33", "cp34", "cp35", "f09"})
         for bad in ("# 설명\n# ids=cp01..cp32\n", "# ids=cp05..cp01\n", "# ids=cp01..f08\n", "cp01_x\n"):
             with self.assertRaises(ValueError):
                 chk.declared_ids(bad)
         # A declared incident without any variant is rejected; an extra declared id must be backed by a row.
         with self.assertRaises(ValueError):
-            required(text.replace("# ids=cp01..cp39", "# ids=cp01..cp40", 1))
+            required(text.replace("# ids=cp01..cp40", "# ids=cp01..cp41", 1))
+        with self.assertRaises(ValueError):
+            required(text.replace("cp40_carplay_service_knob_boolean_arguments\n", "", 1))
 
     def test_strict_all_engines_requires_private_ledger(self):
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as ctx:
@@ -445,6 +447,7 @@ class HistoryChecker(unittest.TestCase):
         derived = chk.shipped_java_inputs()
         self.assertEqual(sorted(derived), [
             ("src/dp-climate-binder/kr", "rglob", "*.java"),
+            ("src/dp-ev-binder/kr", "rglob", "*.java"),
             ("src/dp-tbt-binder/kr", "rglob", "*.java"),
             ("src/dp-usbwifi/kr", "rglob", "*.java"),
             ("src/kr-cluster-pattern-r2/kr", "rglob", "*.java"),
@@ -457,10 +460,13 @@ class HistoryChecker(unittest.TestCase):
             ("src/kr-projection-delete/DanpungProjectionDelete.java", "file", None),
             ("src/kr-projection-owner/DanpungProjectionOwner.java", "file", None),
             ("src/kr-usbwifi-existing", "rglob", "*.java"),
+            # The standalone AP provider also compiles the shared Rust JNI bridge.
+            ("src/kr-usbwifi-existing/kr/danpung/usbexisting/WirelessPolicy.java", "file", None),
         ])
         root = Path(chk.ROOT)
         self.assertTrue(chk.is_shipped_java("src/dp-climate-binder/kr/danpung/dclimate/DClimateBinderMain.java"))
         self.assertFalse(chk.is_shipped_java("src/dp-climate-binder/tests/DClimateBinderFixture.java"))
+        self.assertTrue(chk.is_shipped_java("src/dp-ev-binder/kr/danpung/dclimate/DEvBinderMain.java"))
         self.assertTrue(chk.is_shipped_java("src/dp-tbt-binder/kr/danpung/dtbt/DTbtBinderMain.java"))
         self.assertFalse(chk.is_shipped_java("tests/core/dtbt/DTbtFixture.java"))
         self.assertTrue(chk.is_shipped_java("src/kr-lanes/DanpungNav.java"))

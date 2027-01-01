@@ -170,6 +170,7 @@ struct Mounts {
     farmed: u32,
     farms: u32,
     missing: u32,
+    stock_kept: bool,
 }
 
 const FEATURE_SET: &str = "/system/onebin/*/featurexml.cfg";
@@ -221,6 +222,12 @@ fn mount_counts<'a>(status: &'a str, targets: &str) -> (&'a str, &'a str, Mounts
             return (wrapper, safe, Mounts::default());
         }
         if kind == "mounted" {
+            if wrapper == "1" && safe == "0" && target == integrity::UTILS
+                && !rows.contains_key(target) && integrity::quick_retained(targets)
+            {
+                counts.stock_kept = true;
+                continue;
+            }
             counts.mounts += 1;
             let applied = if target == FEATURE_SET {
                 wrapper != "unknown" && featurexml(&rows, safe)
@@ -243,7 +250,7 @@ fn patch_targets() -> String {
 }
 
 /// Only the package's own targets are meaningful across a manual rebuild.
-/// No file hashing on the pre-check or on periodic manager refreshes.
+/// Ordinary mounts use the status report alone. A retained converter must be verified.
 pub(super) fn before_repair() -> String {
     let targets = patch_targets();
     let status = live_status();
@@ -256,11 +263,58 @@ pub(super) fn before_repair() -> String {
     }
 }
 
+// A package job can run while Safe mode has been requested but other
+// outputs are still visible. Check all packages in one NEMESIS reply. This
+// is a report of mount state only, never an authorization to write /system.
+fn maintenance(status: &str, targets: &str, c: &Mounts) -> &'static str {
+    let (wrapper, safe, rows) = reports(status);
+    if wrapper != "1" || rows.is_empty() || rows.len() != status.lines().skip(1).count() {
+        return "unknown";
+    }
+    let mut active = false;
+    let mut library = false;
+    let mut xml = false;
+    for (&target, &state) in &rows {
+        if !target.starts_with("/system/") || target.contains("..") || target.contains(char::is_whitespace) {
+            return "unknown";
+        }
+        let lib = target.starts_with("/system/lib/");
+        let permission = target.starts_with("/system/etc/permissions/");
+        match state {
+            "unmounted" => (),
+            "farmed" | "mounted" => {
+                active = true;
+                library |= lib && (state == "farmed" || target == "/system/lib/libhardware_legacy.so");
+                xml |= permission;
+            }
+            _ => return "unknown",
+        }
+    }
+    match (library, xml, active) {
+        (true, true, _) => "both",
+        (true, false, _) => "lib",
+        (false, true, _) => "xml",
+        (_, _, true) => "active",
+        _ if safe == "1" && c.farms > 0 && c.farmed + c.mounted == 0
+            && target_rows(targets).all(|row| match target_fields(row) {
+                Some(("farmed", target, _)) => rows.get(target) == Some(&"unmounted"),
+                Some(("mounted", _, _)) => true,
+                _ => false,
+            }) => "paused",
+        _ => "unknown",
+    }
+}
+
 pub(super) fn print_status(prefix: &str) {
     let status = live_status();
-    let (wrapper, safe, c) = mount_counts(&status, &patch_targets());
+    let targets = patch_targets();
+    let (wrapper, safe, c) = mount_counts(&status, &targets);
     replyln!("{prefix}wrapper={wrapper}\n{prefix}safe={safe}\n{prefix}mounted_ok={}\n{prefix}mounted_total={}\n{prefix}farmed_ok={}\n{prefix}farmed_total={}\n{prefix}unmounted={}",
              c.mounted, c.mounts, c.farmed, c.farms, c.missing);
+    replyln!("{prefix}maintenance={}", maintenance(&status, &targets, &c));
+    if c.stock_kept {
+        replyln!("{prefix}stock_kept=CarPlayUtils");
+    }
 }
 const QUEUE: &str = "/data/nemesis/queue";
 
@@ -471,6 +525,30 @@ pub(super) use integrity::{diag_integrity, integrity_line, integrity_report, pos
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safe_flag_is_not_a_directory_release_receipt() {
+        let targets = "farmed /system/lib/libDCarPlay.so a\nfarmed /system/etc/permissions/wifi.xml b\n";
+        let state = |safe, first: &str, second: &str, extra: &str| {
+            let text = format!("wrapper=1 safe={safe}\n/system/lib/libDCarPlay.so {first}\n/system/etc/permissions/wifi.xml {second}\n{extra}");
+            let (_, _, c) = mount_counts(&text, targets);
+            maintenance(&text, targets, &c)
+        };
+        assert_eq!(state(0, "farmed", "farmed", ""), "both");
+        assert_eq!(state(0, "unmounted", "farmed", ""), "xml");
+        assert_eq!(state(1, "farmed", "unmounted", ""), "lib");
+        assert_eq!(state(1, "unmounted", "unmounted", ""), "paused");
+        assert_eq!(state(1, "unmounted", "unmounted", "/system/lib/other.so farmed\n"), "lib");
+        assert_eq!(state(1, "unmounted", "unmounted", "/system/app/x.odex mounted\n"), "active");
+        assert_eq!(state(1, "unmounted", "unmounted", "/system/lib/libDCarPlay.so unmounted\n"), "unknown");
+        assert_eq!(state(1, "unmounted", "unmounted", "bad row\n"), "unknown");
+        assert_eq!(state(1, "unmounted", "missing", ""), "unknown");
+        assert_eq!(state(0, "unmounted", "unmounted", ""), "unknown");
+        let other = "wrapper=1 safe=1\n/system/lib/a.so unmounted\n/system/etc/permissions/b.xml unmounted\n";
+        assert_eq!(maintenance(other, targets, &mount_counts(other,targets).2), "unknown");
+        assert_eq!(maintenance("wrapper=1 safe=1\n", targets, &Mounts::default()), "unknown");
+        assert_eq!(maintenance("wrapper=1 safe=1\n/system/lib/other.so unmounted\n", targets, &Mounts::default()), "unknown");
+    }
 
     #[test]
     fn safemode_header_first_line_only() {

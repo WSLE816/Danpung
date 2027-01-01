@@ -336,6 +336,8 @@ keys! {
     uuid = c"uuid";
     ui_update = c"uiAppearanceUpdate";
     map_update = c"mapAppearanceUpdate";
+    zoom = c"changeMapZoomLevel";
+    direction = c"zoomDirection";
     appearance_mode = c"appearanceMode";
     appearance_setting = c"appearanceSetting";
     ui_mode = c"uiAppearanceMode";

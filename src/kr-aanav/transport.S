@@ -157,11 +157,12 @@ danpung_nav_transport:
     mov r0, r4
 .Lstock_counted:
 .endif
-    /* 0x8008 from 5.1 up. Without this the caller answers -253 with 00 FF. */
+    /* Keep an unsupported forecast or full route from closing the navigation channel. */
     ldr r1, [sp, #16]
     movw r2, #0x8008
-    cmp r1, r2
-    bne .Lstock_done
+    subs r1, r1, r2
+    cmp r1, #1
+    bhi .Lstock_done
     cmn.w r0, #253
     bne .Lstock_done
     mov r4, r0
@@ -369,6 +370,16 @@ danpung_aa_request:
     adr.w r3, .Laa_format
     call_plt danpung_log_plt
 .if DANPUNG_RAW_TAP
+    load_anchor_ctx r0
+    cbz r0, .Llink_mark
+    dmb ish
+    ldr r12, [r0, #20]
+    orr.w r3, r6, r5, lsl #8
+    movs r0, #0
+    movs r1, #0
+    movs r2, #0
+    blx r12
+.Llink_mark:
     /* One new link: raise the epoch so the raw-tap counter line can separate sessions.
      * The raw files do not carry it per record (the 24-byte header has no room); the line does. */
     raw_state r2
@@ -385,7 +396,7 @@ danpung_aa_request:
 .Laa_high_offset:
     .word danpung_session_high - (.Laa_high_pc + 4)
 .Laa_table:
-    .hword 0x0106, 0x0107, 0x0200, 0x0300, 0x0403, 0x0405, 0x0500, 0x0501, 0x0600, 0x0601, 0
+    .hword 0x0106, 0x0107, 0x0200, 0x0300, 0x0403, 0x0405, 0x0500, 0x0501, 0x0600, 0x0601, 0x0602, 0
 .Laa_path:
     .asciz "/data/nemesis/danpung-control/aa_version"
 .Laa_tag:
@@ -442,6 +453,124 @@ danpung_sink_default:
 .if DANPUNG_RAW_TAP
  
 .align 2
+/* The source builder and the device porter both match the call sites
+ * inside their named caller and verify the original callee. Never change
+ * an AudioTrack write, decoder flag, timestamp, byte count or return code.
+ * The caller's stack is restored before entering the original method. */
+.macro av_tail symbol
+    pop.w {r0-r4, lr}
+    ldr.w r12, 1f
+2:
+    add r12, pc
+    bx r12
+    .balign 4
+1:
+    .word \symbol - (2b + 4)
+.endm
+
+.macro av_begin mask=1
+    push {r0-r4, lr}
+    load_anchor_ctx r4
+    cbz r4, 9f
+    dmb ish
+    ldr r12, [r4, #24]
+    /* Inactive includes a phone that never requested sync. Skip all four
+     * callbacks before reading an OEM frame or walking the player chain.
+     * Rust rechecks the atomic, generation and gate inside the callback. */
+    ldr r4, [r4, #32]
+    ldrb r4, [r4]
+    tst r4, #\mask
+    beq 9f
+.endm
+
+.balign 4
+.type danpung_video_input, %function
+.thumb_func
+danpung_video_input:
+    av_begin
+    mov r1, r0
+    movs r0, #0
+    add r2, sp, #24                /* codec timestamp from queueInputBuffer */
+    ldr r3, [sp, #(24 + 36)]       /* VideoFrame with the original AA PTS */
+    blx r12
+9:
+    av_tail danpung_video_queue
+.size danpung_video_input, .-danpung_video_input
+
+.type danpung_video_output, %function
+.thumb_func
+danpung_video_output:
+    av_begin
+    cmp r2, #1
+    bne 9f
+    mov r1, r0
+    movs r0, #1
+    add r2, sp, #(24 + 32)         /* GalBufferInfo.presentationTimeUs */
+    ldr r3, .Lvideo_wait
+.Lvideo_wait_pc:
+    add r3, pc
+    blx r12
+9:
+    av_tail danpung_video_release
+.Lvideo_wait:
+    .word danpung_usleep_plt - (.Lvideo_wait_pc + 4)
+.size danpung_video_output, .-danpung_video_output
+
+/* Each player is read on its own worker. A voice callback borrows the
+ * same AudioTrack as the OEM write, plus the player and the byte count.
+ * Only the PCM/AAC music paths may submit a playback timestamp. */
+.macro media_track thread, expected, voice
+    av_begin (1 | \voice)
+    .ifc \thread,r4
+    ldr r1, [sp, #16]              /* caller's r4 saved before loading ctx */
+    ldr r1, [r1, #24]
+    .else
+    ldr r1, [\thread, #24]
+    .endif
+    cbz r1, 9f
+    mov r2, r1
+    ldr r1, [r1, #16]
+    cbz r1, 9f
+    ldrb r1, [r1, #12]
+    cmp r1, #(\expected + 1)
+    bne 8f
+    tst r4, #\voice
+    beq 9f
+    mov r1, r0
+    movs r0, #(\expected + 1)
+    ldr r3, [sp, #8]
+    blx r12
+    b 9f
+8:
+    cmp r1, #\expected
+    bne 9f
+    tst r4, #1
+    beq 9f
+    mov r1, r0
+    movs r0, #\expected
+.endm
+
+.type danpung_aac_output, %function
+.thumb_func
+danpung_aac_output:
+    media_track r6, 20, 4
+    add r2, sp, #(24 + 88)         /* decoded audio PTS, never video input time */
+    ldr r3, [sp, #(24 + 36)]
+    blx r12
+9:
+    av_tail danpung_track_write_plt
+.size danpung_aac_output, .-danpung_aac_output
+
+.type danpung_pcm_output, %function
+.thumb_func
+danpung_pcm_output:
+    media_track r4, 4, 2
+    mov r2, r3                     /* AudioBuffer begins with the phone PTS */
+    blx r12
+9:
+    av_tail danpung_track_write_plt
+.size danpung_pcm_output, .-danpung_pcm_output
+
 .type danpung_route_tap, %function
 .thumb_func
 danpung_route_tap:
@@ -479,7 +608,69 @@ danpung_route_tap:
 .Ltap_keep:
     adds r5, #2
     subs r6, #2
+    /* Protocol controls are handled even when raw recording is disabled.
+     * Type 0/1 media frames never reach this point on media channels. */
+    mov r10, r3
+    cmp.w r7, #0x8000
+    blo .Ltap_control_done
+    load_anchor_ctx r4
+    cmp r4, #0
+    beq.w .Ltap_control_done
+    dmb ish
+    ldrb r0, [r10, #12]
+    cmp r0, #3
+    bne .Ltap_regular
+    /* Only a new, explicitly advertised subscription on the active sensor
+     * channel can be consumed. The original endpoint owns all other types. */
+    movw r2, #0x8001
+    cmp r7, r2
+    bne .Ltap_control_done
+    ldrb r0, [r10, #4]
+    cmp r0, #1
+    bne .Ltap_control_done
+    ldrb r0, [r10, #5]
+    cmp r0, r8
+    bne .Ltap_control_done
+    ldr r1, [sp, #12]        /* current MessageRouter */
+    ldr r2, [r10, #8]
+    cmp r2, r1
+    bne .Ltap_control_done
+    mov r2, r5
+    mov r3, r6
+    ldr r12, [r4, #28]
+    blx r12
+    cmp r0, #1
+    bne .Ltap_control_done
+    add sp, #12
+    pop.w {r0-r2, r4-r10, lr}
+    movs r0, #0
+    bx lr
+.Ltap_regular:
+    load_session_high
+    ldrb r0, [r10, #12]
+    orr.w r0, r0, r1, lsl #8
+    mov r1, r7
+    mov r2, r5
+    mov r3, r6
+    ldr r12, [r4, #20]
+    blx r12
+.Ltap_control_done:
+    mov r3, r10
     mov.w r9, #0
+    /* Even a malformed forecast/route may include a private authorization
+     * or encoded track. Keep only its length in LAR, even with logging on. */
+    ldrb r0, [r3, #12]
+    cmp r0, #23            /* Radio search text is never logged. */
+    it eq
+    orreq r9, r9, #RAW_F_WITHHELD
+    cmp r0, #9
+    bne .Ltap_not_route
+    movw r0, #0x8008
+    sub.w r0, r7, r0
+    cmp r0, #1
+    it ls
+    orrls r9, r9, #RAW_F_WITHHELD
+.Ltap_not_route:
     ldrb r0, [r3, #16]
     cbz r0, .Ltap_cooked
     orr r9, r9, #RAW_F_RAW
@@ -1373,10 +1564,57 @@ danpung_ctrl_tap:
 .thumb_func
 danpung_tx_enc_entry:
     push.w {r0-r3, r4-r10, lr}
-    cmp r1, #0
-    bne .Lsdp_skip
     tst r2, #0xFF
+    bne.w .Lsdp_skip
+    cmp r1, #0
+    beq .Lsdp_begin
+    /* The normal SensorBatch is a synchronous send opportunity. Use the
+     * live router while still outside ChannelManager's outgoing mutex. */
+    cmp r1, #255
+    bhi.w .Lsdp_skip
+    cmp r3, #0
+    beq.w .Lsdp_skip
+    ldr r4, [sp, #48]
+    cmp r4, #2
+    blo.w .Lsdp_skip
+    ldrb r4, [r3]
+    cmp r4, #128
+    bne.w .Lsdp_skip
+    ldrb r4, [r3, #1]
+    cmp r4, #3
+    bne.w .Lsdp_skip
+    cmp r0, #0
+    beq .Lsdp_skip
+    ldr.w r6, [r0, #0x800]
+    cmp r6, #0
+    beq .Lsdp_skip
+    ldrb r4, [r6, r1]
+    cmp r4, #3
     bne .Lsdp_skip
+    ldr.w r5, [r6, #268]
+    cmp r5, #0
+    beq .Lsdp_skip
+    ldrb r4, [r5, #4]
+    cmp r4, #1
+    bne .Lsdp_skip
+    ldrb r4, [r5, #5]
+    cmp r4, r1
+    bne .Lsdp_skip
+    ldr r4, [r5, #8]
+    cmp r4, r6
+    bne .Lsdp_skip
+    load_anchor_ctx r4
+    cmp r4, #0
+    beq .Lsdp_skip
+    dmb ish
+    orr.w r0, r1, #0x100
+    mov r1, r6
+    movs r2, #0
+    movs r3, #0
+    ldr r12, [r4, #28]
+    blx r12
+    b .Lsdp_skip
+.Lsdp_begin:
     cmp r3, #0
     beq .Lsdp_skip
     ldr r1, [sp, #48]
@@ -1391,7 +1629,17 @@ danpung_tx_enc_entry:
     cmp r0, #6
     bne .Lsdp_skip
     mov r0, r3
-    bl danpung_sdp_rewrite
+    bl danpung_sdp_with_intent
+    load_anchor_ctx r4
+    cbz r4, .Lsdp_length
+    dmb ish
+    mov r3, r0
+    ldr r2, [sp, #12]
+    ldr r1, [sp, #48]       /* original capacity, not the compacted length */
+    movs r0, #0
+    ldr r12, [r4, #28]
+    blx r12
+.Lsdp_length:
     str r0, [sp, #48]
 .Lsdp_skip:
     b.w .Ltx_common
@@ -1757,6 +2005,143 @@ danpung_sdp_ours:
     orr.w r10, r10, #RAW_F_RAW
     b.w .Ltx_store
 .align 2
+
+/* Reserve 22 for CarIntent. Wireless AAC media and guidance already occupy
+ * 20 and 21 in both receiver generations. Keep the numeric service ID in
+ * sync with DanpungCarControl.CarIntent. SDP field 18 stays unchanged.
+ * EV developer sessions publish capability at initialization. User permission
+ * is checked separately on each delivery. Finish the climate pass first. This
+ * pass has no variable marker or user-controlled payload. Replace exactly
+ * one canonical 14/20-byte private declaration with a 7-byte standard entry.
+ * The longer form reserves enough space for two real SensorSource types.
+ * No stores until the complete top-level response and all IDs are checked.
+ * On ambiguity leave the climate result intact, including its length. */
+.align 2
+.type danpung_sdp_with_intent, %function
+.thumb_func
+danpung_sdp_with_intent:
+    push {r4, lr}
+    mov r4, r0
+    bl danpung_sdp_rewrite
+    mov r1, r0
+    mov r0, r4
+    pop.w {r4, lr}
+    b.w danpung_sdp_intent
+.size danpung_sdp_with_intent, .-danpung_sdp_with_intent
+
+.align 2
+.type danpung_sdp_intent, %function
+.thumb_func
+danpung_sdp_intent:
+    push.w {r4-r11, lr}
+    sub sp, #4
+    mov r5, r1
+    cmp r1, #2
+    blo .Lci_end
+    add.w r6, r0, r1
+    adds r7, r0, #2
+    mov.w r8, #0
+.Lci_scan:
+    cmp r7, r6
+    bhs .Lci_checked
+    mov r0, r7
+    mov r1, r6
+    bl danpung_sdp_field
+    cmp r0, #0
+    beq .Lci_end
+    mov r4, r7
+    mov r7, r0
+    cmp r2, #0x0a
+    bne .Lci_scan
+    mov r9, r3
+    mov.w r10, #0
+.Lci_service:
+    cmp r9, r7
+    bhs .Lci_next
+    mov r0, r9
+    mov r1, r7
+    bl danpung_sdp_field
+    cmp r0, #0
+    beq .Lci_end
+    mov r11, r9
+    mov r9, r0
+    cmp r2, #8
+    bne .Lci_service
+    cmp.w r10, #0
+    bne .Lci_end
+    /* Every registered endpoint of this receiver has a one-byte service ID. */
+    sub.w r0, r9, r11
+    cmp r0, #2
+    bne .Lci_end
+    ldrb.w r10, [r11, #1]
+    cmp.w r10, #0
+    beq .Lci_end
+    b .Lci_service
+.Lci_next:
+    cmp.w r10, #0
+    beq .Lci_end
+    cmp.w r10, #22
+    bne .Lci_scan
+    cmp.w r8, #0
+    bne .Lci_end
+    subs r0, r7, r4
+    str r0, [sp]
+    cmp r0, #20
+    beq .Lci_large
+    cmp r0, #14
+    bne .Lci_end
+    adr.w r3, .Lci_carrier
+    b .Lci_len
+.Lci_large:
+    adr.w r3, .Lci_energy
+.Lci_len:
+    mov r11, r0
+    movs r2, #0
+.Lci_match:
+    ldrb r0, [r4, r2]
+    ldrb r1, [r3, r2]
+    cmp r0, r1
+    bne .Lci_end
+    adds r2, #1
+    cmp r2, r11
+    blo .Lci_match
+    mov r8, r4
+    b .Lci_scan
+.Lci_checked:
+    cmp.w r8, #0
+    beq .Lci_end
+    adr.w r3, .Lci_declaration
+    movs r2, #7
+    ldr r11, [sp]
+    add.w r7, r8, r11
+.Lci_copy:
+    ldrb r0, [r3], #1
+    strb r0, [r8], #1
+    subs r2, #1
+    bne .Lci_copy
+.Lci_tail:
+    cmp r7, r6
+    bhs .Lci_done
+    ldrb r0, [r7], #1
+    strb r0, [r8], #1
+    b .Lci_tail
+.Lci_done:
+    sub.w r5, r5, r11
+    adds r5, #7
+.Lci_end:
+    mov r0, r5
+    add sp, #4
+    pop.w {r4-r11, pc}
+.size danpung_sdp_intent, .-danpung_sdp_intent
+.Lci_carrier:
+    .byte 0x0a, 0x0c, 0x08, 22, 0x62, 8, 0x0a, 6
+    .ascii "dpea1:"
+.Lci_energy:
+    .byte 0x0a, 18, 0x08, 22, 0x62, 14, 0x0a, 12
+    .ascii "dpea1:energy"
+.Lci_declaration:
+    .byte 0x0a, 5, 8, 22, 0x92, 1, 0
+.align 2
 .endif
 
 .align 2
@@ -1770,7 +2155,7 @@ danpung_transport_marker:
 .space 4
 danpung_entry_table:
 .if DANPUNG_RAW_TAP
-    .ascii "LFE3"
+    .ascii "LFE4"
 .else
     .ascii "LFE1"
 .endif
@@ -1783,12 +2168,16 @@ danpung_entry_table:
     .word danpung_tx_tap_unenc - danpung_nav_transport
     .word danpung_tx_tap_enc - danpung_nav_transport
     .word danpung_ctrl_tap - danpung_nav_transport
+    .word danpung_video_input - danpung_nav_transport
+    .word danpung_video_output - danpung_nav_transport
+    .word danpung_aac_output - danpung_nav_transport
+    .word danpung_pcm_output - danpung_nav_transport
 .endif
 .balign 8
 .Lfooter:
     .ascii "DPTRMP02"
     .word 2, 3
-    .ascii "DAA097r3"
+    .ascii "DAA105i9"
     .word .Lhost_table - .Lfooter
     .word danpung_anchor - .Lfooter
 .section .note.GNU-stack,"",%progbits

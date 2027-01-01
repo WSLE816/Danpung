@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package kr.danpung;
 
+import kr.danpung.dnative.DLanesCodec;
 import android.content.Intent;
 import android.os.SystemProperties;
 import java.lang.reflect.Method;
@@ -13,7 +14,6 @@ public final class DanpungStockArrival extends DanpungApproach implements Runnab
     private static long stockAt = -1;
     private final String token;
     private final int role, generation, icon;
-    private int lastMain = -1;
     private final Object cluster;
     private DanpungStockArrival(Intent msg, Object target) {
         super("stocknavi", msg.getLongExtra("at", -1), msg.getIntExtra("meters", -1),
@@ -32,7 +32,7 @@ public final class DanpungStockArrival extends DanpungApproach implements Runnab
 
     private boolean valid(long now) {
         try {
-            return owns(now) && "1".equals(SystemProperties.get("persist.danpung.arrival", ""))
+            return owns(now) && DanpungMainOwner.explicitArrival()
                     && token.equals(SystemProperties.get(DanpungMainOwner.ARRIVAL, ""));
         } catch (Throwable ignored) { return false; }
     }
@@ -58,8 +58,7 @@ public final class DanpungStockArrival extends DanpungApproach implements Runnab
 
     static synchronized boolean hold() {
         long now = DanpungGuide.now();
-        return active != null && active.valid(now) && (active.shown < 0
-                ? active.approaching(now) : active.shownDelay(now) > 0);
+        return active != null && active.valid(now) && active.holding(now);
     }
 
     public static synchronized boolean allow(int type) {
@@ -78,30 +77,23 @@ public final class DanpungStockArrival extends DanpungApproach implements Runnab
     private boolean write(int type) {
         try {
             long now = DanpungGuide.now();
-            int raw = type == icon ? (painted ? nextDistance(now) : display) : 0;
-            if (raw < 0) return true;
-            int distance = mainDistance(raw);
-            if (type != icon || distance != lastMain) {
+            int plan = plan(now, type);
+            if (plan <= 0) return plan == 0;
+            if ((plan & MAIN) != 0) {
                 Method api = DanpungStandard.localClearTarget(cluster);
                 if (!canWrite(type)) return false;
                 if (type == 0) DanpungStandard.clearLocally(api, cluster);
-                else if (type == 3) api.invoke(cluster, 3, 0, 0f, 0f, 0, 0, 0, 0, -1);
-                else api.invoke(cluster, type, 65535, 0f, (float) distance, 0, 0, 0, 0, 0);
-                lastMain = distance;
+                else if (type == 3) DanpungStandard.writeTurn(api, cluster, 3, 0, 0f, 0f, 0, 0, -1);
+                else DanpungStandard.writeTurn(api, cluster, type, 65535, 0f, distance(), 0, 0, 0);
             }
             // DiPO already cleared its turn list. Restore the icon only on
             // transitions, and thereafter update just the HUD distance.
-            if ((type != icon || !painted) && canWrite(type))
-                DanpungResend.arrivalList(cluster, type);
-            boolean hud = canWrite(type) && hudDistance(cluster, raw);
-            if (DanpungLog.developer()) {
-                DanpungLane.note("stocknavi", "arrival v=1 type=" + type + " step=" + display
-                        + " target=" + meters + " elapsed=" + (now - requested)
-                        + " travelled=" + (travelled()) + " kmh=" + observedSpeed()
-                        + " initial=" + initialSpeed + " pause_ms=" + pauseMs()
-                        + " role=" + role + " stop_ms=" + stoppedMs() + " parked=" + parked()
-                        + " left=" + raw + " main=" + distance + " hud=" + (hud ? 1 : 0));
+            if ((plan & LIST) != 0) {
+                byte[] frame = DLanesCodec.arrivalFrame(type);
+                if (canWrite(type)) writeArrivalList(cluster,frame);
             }
+            boolean hud = canWrite(type) && hudDistance(cluster, raw());
+            trace(now, type, hud ? 1 : 0, role);
             return true;
         } catch (Throwable unavailable) { return false; }
     }
@@ -114,35 +106,18 @@ public final class DanpungStockArrival extends DanpungApproach implements Runnab
             boolean projecting;
             try { projecting = DanpungStandard.projection(); }
             catch (Throwable unknown) { cancel(); return; }
-            int action = schedule(now, projecting);
-            if (action < 0 || action == 3) { cancel(); return; }
-            if (projecting) {
-                if (action == 2 && valid(now)
-                        && DanpungTrapBar.postNavi(this, 100L)) return;
-                cancel();
-                return;
-            }
-            if (valid(now)) {
-                if (shown < 0 && action == 1) {
-                    boolean done = advance(now);
-                    // Reserve the next callback before painting anything. A lost
-                    // handler must never leave an arrow without a cleanup path.
-                    if ((done || approaching(now)) && DanpungTrapBar.postNavi(this, 100L)) {
-                        if (done && write(3)) {
-                            painted = true;
-                            shown = DanpungGuide.now();
-                            return;
-                        } else if (!done && write(icon)) {
-                            painted = true;
-                            return;
-                        }
-                    }
-                } else if (shown >= 0) {
-                    int delay = shownDelay(now);
-                    if (delay > 0 && DanpungTrapBar.postNavi(this, delay)) return;
+            int action = poll(now, true, projecting, valid(now));
+            if (action < 0 || action == ABANDON) { cancel(); return; }
+            if (action == SAMPLE) {
+                int frame = advance(now);
+                // Reserve cleanup before the Binder call. A failed post never paints.
+                if (frame > 0 && DanpungTrapBar.postNavi(this, frame & 255)) {
+                    boolean done = (frame & FINAL) != 0;
+                    if (write(done ? 3 : icon) && painted(done)) return;
                 }
-            }
-            if (painted) write(0);
+            } else if (action > 0 && DanpungTrapBar.postNavi(this, action)) return;
+            if (projecting) { cancel(); return; }
+            write(0);
             cancel();
         }
         // Avoid nesting the cache lock under the arrival monitor.

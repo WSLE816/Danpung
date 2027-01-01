@@ -135,6 +135,9 @@ public final class FirstAttachOrder {
 
     /** Two reboots of the same car in which the first connection stayed on the standard screen. */
     static void phoneFirst() throws Exception {
+        wakeAfterSettings();
+        wakeBeforeSleep();
+
         long[][] boots = { { 37772L, 38326L, 41176L }, { 38826L, 39177L, 41000L } };
         for (long[] b : boots) {
             for (long prepare : new long[] { 110L, 330L, 550L }) {
@@ -155,6 +158,72 @@ public final class FirstAttachOrder {
         Bridge.onSppUp(A);
         until(90600L);
         check(delay(90476L) == 0L && gates.equals(Collections.singletonList(true)), "a ready theme never waits");
+    }
+
+    static void wakeAfterSettings() throws Exception {
+        // The worker saw feature flags off on its first pass and entered
+        // the one-second sleep. At the first SPP offer both are now enabled.
+        boot(37772L,330L,false);
+        DanpungClimate.publishScreenWidth(worker.context);
+        worker.selectExpected(DanpungClimate.expectedWidth());
+        Files.delete(themeFlag.toPath());
+        worker.setDaemon(true);
+        worker.start();
+        try {
+            long end=System.nanoTime()+3000000000L;
+            while (System.nanoTime()<end && worker.getState()!=Thread.State.TIMED_WAITING)
+                Thread.sleep(1);
+            synchronized (worker) {
+                check(worker.getState()==Thread.State.TIMED_WAITING && worker.lastState==0,"initial disabled pass");
+                clock(38326L);
+                Files.write(themeFlag.toPath(),new byte[]{'1','\n'});
+                check(DanpungTheme.attachMayWait(),"wide eligible offer");
+                check(worker.armed==38326L,"wake eligible first offer immediately, armed="+worker.armed);
+            }
+        } finally {
+            DanpungTheme.attachHeld(0L,false,0);
+            worker.close();
+            worker.join(2000L);
+        }
+    }
+
+    /** The first SPP offer can arrive between a disabled pass and its wait.
+     * Hold that exact interval open from the diagnostic callback. */
+    static void wakeBeforeSleep() throws Exception {
+        boot(37772L,330L,false);
+        DanpungClimate.publishScreenWidth(worker.context);
+        worker.selectExpected(DanpungClimate.expectedWidth());
+        Files.delete(themeFlag.toPath());
+        final java.util.concurrent.CountDownLatch seen = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        CpLayoutDiag.Sink prior = CpLayoutDiag.sink;
+        CpLayoutDiag.sink = new CpLayoutDiag.Sink() {
+            public void prop(String k,String v) {}
+            public void line(String text) {
+                if (!text.startsWith("cptheme v=2 ") || !text.contains(" st=0 ")) return;
+                seen.countDown();
+                try { release.await(); } catch (InterruptedException stop) { Thread.currentThread().interrupt(); }
+            }
+        };
+        worker.setDaemon(true);
+        worker.start();
+        try {
+            check(seen.await(3, java.util.concurrent.TimeUnit.SECONDS), "disabled pass not observed");
+            clock(38326L);
+            Files.write(themeFlag.toPath(),new byte[]{'1','\n'});
+            check(DanpungTheme.attachMayWait(),"eligible before timed wait");
+            check(worker.armed == 38326L, "offer lost before sleep, armed=" + worker.armed);
+            release.countDown();
+            long end = System.nanoTime()+800000000L;
+            while (worker.lastState==0 && System.nanoTime()<end) Thread.sleep(2L);
+            check(worker.lastState!=0,"waiting a full second after an eligible offer");
+        } finally {
+            release.countDown();
+            worker.close();
+            worker.join(2000L);
+            CpLayoutDiag.sink = prior;
+            DanpungTheme.attachHeld(0L,false,0);
+        }
     }
 
     static void sent(String reason, long spp, boolean theme) throws Exception {

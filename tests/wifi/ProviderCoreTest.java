@@ -18,7 +18,14 @@ public final class ProviderCoreTest {
         int builtin = ProviderCore.BUILTIN_NO, reads;
         ProviderCore.Sample sample = new ProviderCore.Sample(candidate("100:1/101:2/102:3/5", PSK));
         public int builtin() { return builtin; }
-        public ProviderCore.Sample ap() { reads++; return sample; }
+        Runnable duringProbe;
+        public ProviderCore.Sample ap() {
+            reads++;
+            Runnable change=duringProbe;
+            duringProbe=null;
+            if (change!=null) change.run();
+            return sample;
+        }
     }
     static void check(String name, boolean pass) {
         checks++;
@@ -54,7 +61,7 @@ public final class ProviderCoreTest {
         }
     }
     public static void main(String[] args) throws Exception {
-        builtin(); leases(); transitions(); lateArrival(); authorization(); formats(); wire(); powerPause();
+        builtin(); leases(); transitions(); afterProbe(); lateArrival(); authorization(); formats(); wire(); powerPause();
         externalHoldAndEscapingAndBoundaries();
         System.out.println("ProviderCoreTest " + checks + "/" + checks);
     }
@@ -89,6 +96,30 @@ public final class ProviderCoreTest {
         check("stable-negative-allows-first-read-only-probe", p.reads == 1 && core.snapshot().status == ProviderCore.TRANSITION);
         p.builtin = ProviderCore.BUILTIN_YES; c.time += 1000; core.refresh();
         check("positive-during-start-cancels-pending-credentials", core.snapshot().candidate == null && p.reads == 1);
+    }
+    static void afterProbe() throws Exception {
+        check("native status key", "ready".equals(ProviderCore.statusName(0))
+                && "stopping".equals(ProviderCore.statusName(10))
+                && "invalid-source".equals(ProviderCore.statusName(-1)));
+        String stale="";
+        for (final int mode:new int[]{0,1,2,3,4}) {
+            final Probe p=new Probe();
+            final Clock c=new Clock();
+            final ProviderCore core=start(p,c);
+            c.time+=1000L;
+            p.duringProbe=new Runnable() { public void run() {
+                if (mode==1) p.builtin=ProviderCore.BUILTIN_YES;
+                if (mode==2) p.builtin=ProviderCore.BUILTIN_UNCERTAIN;
+                if (mode==3) core.stop();
+                if (mode==4) core.park();
+            }};
+            ProviderCore.Snapshot s=core.refresh();
+            int expected=mode==0?ProviderCore.READY:mode==1?ProviderCore.BUILTIN_PRESENT:
+                    mode==3?ProviderCore.STOPPING:ProviderCore.BUILTIN_UNKNOWN;
+            if (s.status!=expected || s!=core.snapshot() || mode!=0 && (s.candidate!=null || encode(s).length!=44))
+                stale+=" "+mode+"/"+s.status;
+        }
+        check("probe publication status"+stale,stale.isEmpty());
     }
     static void leases() throws Exception {
         Probe p = new Probe(); Clock c = new Clock(); ProviderCore core = start(p, c);

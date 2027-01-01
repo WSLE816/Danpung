@@ -19,6 +19,45 @@ fn failure(why: i32) -> Words {
     words
 }
 
+// The Java adapter supplies the raw setting and ignition stop flag. Both
+// a write and a subscription have to be admitted before opening a socket.
+// -1 belongs to the JNI error path. -2 is a malformed public request.
+pub(super) fn admission(data: &[i32], op: i64, expected: i64) -> Option<i32> {
+    let &[setting, stopped, listener] = data else {
+        return None;
+    };
+    let op = i32::try_from(op).ok()?;
+    let expected = i32::try_from(expected).ok()?;
+    let valid = match listener {
+        0 => request_op(op, expected).is_some(),
+        1 => op == i32::from(dcc4::ops::READ) && expected == WAIT_CHANGE,
+        _ => false,
+    };
+    Some(if !valid {
+        -2
+    } else {
+        i32::from(setting == 1 && stopped != 1)
+    })
+}
+
+// Never interpret an unknown status, truncated reply or stray refusal as
+// a change. A request refusal disables notices, not ordinary polling.
+pub(super) fn observation(words: &[i32], notice: bool) -> i32 {
+    let Ok(row) = <&Words>::try_from(words) else {
+        return if notice { -1 } else { 0 };
+    };
+    let status = row[dcc4::word::STATUS];
+    if !notice {
+        return i32::from((0..=2).contains(&status));
+    }
+    match (status, row[dcc4::word::WHY]) {
+        (0..=2, _) => 1,
+        (3, dcc4::WHY_TIMEOUT) => 0,
+        (3, dcc4::WHY_REQUEST) => -2,
+        _ => -1,
+    }
+}
+
 fn request_op(op: i32, expected: i32) -> Option<u8> {
     let op = u8::try_from(op).ok()?;
     (op <= dcc4::ops::SET_STEER_HEAT
@@ -86,8 +125,7 @@ pub(crate) mod unix {
     use d_kitkat_rt::abi_generated::D_MICRO_ABI_VERSION;
     use d_projection_ipc::local::{connect_climate, fill, now_ms, Deadline, Fd};
 
-    const MAX_INITIAL_MS: i32 = 350;
-    const MAX_REQUEST_MS: i32 = 600;
+    use d_climate_wire::{MAX_INITIAL_MS, MAX_REQUEST_MS};
     const CLOSED: i32 = -1;
     const BORROWED: i32 = -2;
     // DCL1 응답 중 가장 큰 HELLO_OK와 EVT의 크기다 (번호 + caps_mask + 26 words).
@@ -190,11 +228,7 @@ pub(crate) mod unix {
         F: FnMut(Deadline) -> Option<Fd>,
     {
         let start = now_ms()?;
-        let timeout = if timeout > 0 {
-            timeout.min(MAX_REQUEST_MS)
-        } else {
-            MAX_REQUEST_MS
-        };
+        let timeout = d_climate_wire::request_budget(timeout);
         let until = Deadline(start.saturating_add(i64::from(timeout)));
         let cached = SOCKET.swap(BORROWED, Ordering::Acquire);
         if cached == BORROWED {
@@ -634,6 +668,37 @@ pub(crate) mod unix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listener_and_public_requests_keep_distinct_access() {
+        for op in -1..=33 {
+            for value in [-3, -2, -1, 0, 1, 2] {
+                let allow = request_op(op, value).is_some();
+                assert_eq!(
+                    admission(&[1, 0, 0], op.into(), value.into()),
+                    Some(if allow { 1 } else { -2 })
+                );
+                for flags in [[1, 1, 0], [0, 0, 0]] {
+                    assert_ne!(admission(&flags, op.into(), value.into()), Some(1));
+                }
+                assert_eq!(
+                    admission(&[1, 0, 1], op.into(), value.into()) == Some(1),
+                    op == 0 && value == -2
+                );
+            }
+        }
+        let mut words = [0; dcc4::REPLY_WORDS];
+        for status in [-1, 0, 1, 2, 3, 4, i32::MAX] {
+            words[0] = status;
+            let ok = (0..=2).contains(&status);
+            assert_eq!(observation(&words, false), i32::from(ok));
+            assert_eq!(observation(&words, true), if ok { 1 } else { -1 });
+            assert_eq!(observation(&words[..25], true), -1);
+            assert_eq!(observation(&words[..25], false), 0);
+        }
+        assert_eq!(observation(&failure(dcc4::WHY_TIMEOUT), true), 0);
+        assert_eq!(observation(&failure(dcc4::WHY_REQUEST), true), -2);
+    }
 
     #[test]
     fn request_bounds_and_unavailable_words() {

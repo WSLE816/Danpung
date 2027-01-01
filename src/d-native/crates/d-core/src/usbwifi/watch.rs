@@ -137,17 +137,32 @@ pub(crate) struct Status {
     aa: State,
     cp: State,
     family: u8,
+    // A fixed class only: never publish a driver name containing a MAC.
+    interface: &'static str,
+}
+
+fn interface_class(iface: &str) -> &'static str {
+    match iface {
+        "wlan0" => "wlan0",
+        "tether" => "tether",
+        _ => "other",
+    }
 }
 
 impl Status {
     fn encode(self, now: u64) -> String {
-        format!(
+        let mut text = format!(
             "1;{now};{};{};{};{}",
             self.mode,
             self.aa.code(),
             self.cp.code(),
             self.family
-        )
+        );
+        if !self.interface.is_empty() {
+            text.push(';');
+            text.push_str(self.interface);
+        }
+        text
     }
 
     fn parse(s: &str, now: u64) -> Option<Self> {
@@ -173,6 +188,11 @@ impl Status {
             "6" => 6,
             _ => return None,
         };
+        let interface = match (mode, parts.next()) {
+            (_, None) => "", // also accept the previous six-field status
+            ("usb", Some(v @ ("wlan0" | "tether" | "other"))) => interface_class(v),
+            _ => return None,
+        };
         if parts.next().is_some() || matches!(mode, "stock" | "usb") != (family != 0) {
             return None;
         }
@@ -181,6 +201,7 @@ impl Status {
             aa,
             cp,
             family,
+            interface,
         })
     }
 
@@ -189,13 +210,18 @@ impl Status {
     }
 
     pub(crate) fn log(self) -> String {
-        format!(
+        let mut line = format!(
             "wifiproj v=1 ap={} aa={} cp={} cpip={}",
             self.mode,
             self.aa.code(),
             self.cp.code(),
             self.family
-        )
+        );
+        if !self.interface.is_empty() {
+            line.push_str(" iface=");
+            line.push_str(self.interface);
+        }
+        line
     }
 
     pub(crate) fn missing(self) -> bool {
@@ -209,13 +235,19 @@ impl Status {
                  out=JMK Wi-Fi Driver (jmk-wifi)\nout={GUIDE}\n"
             ),
             "stock" | "usb" => {
-                let ap = if self.mode == "stock" {
-                    "순정 관리"
+                let ap = match (self.mode, self.interface) {
+                    ("stock", _) => "순정 관리",
+                    (_, "wlan0") => "외부 USB · wlan0",
+                    (_, "tether") => "외부 USB · tether",
+                    _ => "외부 USB",
+                };
+                let hint = if self.interface == "other" {
+                    "out=CP 소리가 휴대폰에 남으면 어댑터의 wlan0·tether 지원을 확인하세요.\n"
                 } else {
-                    "외부 USB"
+                    ""
                 };
                 format!(
-                    "out={ap} AP · 수신 정책\nout=AA {} · CP {} (IPv{})\n",
+                    "out={ap} AP · 수신 정책\nout=AA {} · CP {} (IPv{})\n{hint}",
                     self.aa.display(),
                     self.cp.display(),
                     self.family
@@ -261,6 +293,7 @@ impl Monitor {
         let confirmed = self.absent.confirmed(now, missing);
         let mut access = Access::default();
         let mut family = 0;
+        let mut interface = "";
         let mode = match pulse {
             Pulse::Ap(iface, usb, index) => {
                 if let Some(local) = addresses(iface, index) {
@@ -271,6 +304,7 @@ impl Monitor {
                     access = Access::new(iface, local);
                     family = if local.v6.is_some() { 6 } else { 4 };
                     if usb {
+                        interface = interface_class(iface);
                         "usb"
                     } else {
                         "stock"
@@ -299,6 +333,7 @@ impl Monitor {
             aa,
             cp,
             family,
+            interface,
         };
         if self
             .published
